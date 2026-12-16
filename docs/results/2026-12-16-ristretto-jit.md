@@ -39,6 +39,15 @@ real JVM (16 workloads, `LambdaRules` included, and 479 conformance checks, inte
   background compiler thread: 7% less time over all workloads here, with `LambdaRules` 3 times
   faster but Lucene only 8%, so on two cores most of the gap is not compile waits. It is not
   applied by default; measure it on the owner's machine, which has more cores.
+- **Methods with loops compile at their first call.** Outside the JDK, Ristretto compiles any
+  method that contains a loop the first time it runs, so long loops in a method called once are
+  fast. For load-time library code that is mostly wasted work. An experiment (with patch 0008)
+  that left those methods to the usual 16-call threshold, relying on Ristretto's on-stack
+  replacement (after 4,096 loop iterations) for long loops, made javassist 2.7 times faster
+  (3.8 s to 1.4 s), night-config 30% faster and Kotlin's JSON 23% faster, but `Sieve` 9 times
+  and `Alloc` 18 times slower: on-stack replacement does not yet rescue a hot loop as well as an
+  early compile. Load-time code and hot loops need a better signal than "has a loop", such as
+  counting loop iterations before compiling, as HotSpot does.
 - **Lambda set-up with the JIT on.** Patch 0007 brought a new lambda call site down to 0.19 ms
   in the interpreter, but with the JIT it still takes 1.6 ms here, because the JDK methods that
   define each class get compiled on the calling thread (the first point). The 13 Minecraft 26.x
