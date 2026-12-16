@@ -30,7 +30,7 @@ index 0648490..edde9f8 100644
                      &thread,
                      &caller_class,
 diff --git a/ristretto_vm/src/instruction/invokedynamic.rs b/ristretto_vm/src/instruction/invokedynamic.rs
-index 71ae7cc..12bc0db 100644
+index 71ae7cc..a74f89e 100644
 --- a/ristretto_vm/src/instruction/invokedynamic.rs
 +++ b/ristretto_vm/src/instruction/invokedynamic.rs
 @@ -143,7 +143,8 @@ use ristretto_intrinsics::java::lang::invoke::methodhandlenatives::{
@@ -43,7 +43,7 @@ index 71ae7cc..12bc0db 100644
  use tracing::debug;
  
  /// **Step 1.3** Resolve the `CONSTANT_InvokeDynamic_info` entry at that index
-@@ -912,6 +913,319 @@ async fn invoke_call_site_bootstrap(
+@@ -912,6 +913,325 @@ async fn invoke_call_site_bootstrap(
      Ok(site)
  }
  
@@ -145,10 +145,11 @@ index 71ae7cc..12bc0db 100644
 +                    .map(|&byte| u16::from(byte.cast_unsigned()))
 +                    .collect())
 +            } else {
-+                Ok(bytes
-+                    .chunks_exact(2)
-+                    .map(|pair| {
-+                        u16::from_ne_bytes([pair[0].cast_unsigned(), pair[1].cast_unsigned()])
++                let (pairs, _) = bytes.as_chunks::<2>();
++                Ok(pairs
++                    .iter()
++                    .map(|&[first, second]| {
++                        u16::from_ne_bytes([first.cast_unsigned(), second.cast_unsigned()])
 +                    })
 +                    .collect())
 +            }
@@ -210,7 +211,7 @@ index 71ae7cc..12bc0db 100644
 +                .try_invoke(
 +                    "java/lang/String",
 +                    "valueOf(F)Ljava/lang/String;",
-+                    &[value.clone()],
++                    std::slice::from_ref(value),
 +                )
 +                .await?;
 +            out.extend(java_string_utf16(&s)?);
@@ -220,7 +221,7 @@ index 71ae7cc..12bc0db 100644
 +                .try_invoke(
 +                    "java/lang/String",
 +                    "valueOf(D)Ljava/lang/String;",
-+                    &[value.clone()],
++                    std::slice::from_ref(value),
 +                )
 +                .await?;
 +            out.extend(java_string_utf16(&s)?);
@@ -234,7 +235,7 @@ index 71ae7cc..12bc0db 100644
 +                .try_invoke(
 +                    "java/lang/String",
 +                    "valueOf(Ljava/lang/Object;)Ljava/lang/String;",
-+                    &[value.clone()],
++                    std::slice::from_ref(value),
 +                )
 +                .await?;
 +            if s.is_null() {
@@ -303,7 +304,7 @@ index 71ae7cc..12bc0db 100644
 +                return Ok(None);
 +            };
 +            let recipe = constant_pool.try_get_string(recipe_index)?.to_utf16()?;
-+            let mut constants = bootstrap.arguments[1..].iter();
++            let mut constants = bootstrap.arguments.iter().skip(1);
 +            let (mut text, mut next_arg) = (Vec::new(), 0);
 +            for unit in recipe {
 +                match unit {
@@ -352,8 +353,13 @@ index 71ae7cc..12bc0db 100644
 +        match piece {
 +            ConcatPiece::Text(text) => out.extend_from_slice(text),
 +            ConcatPiece::Arg(index) => {
-+                append_java_string(thread, &mut out, &plan.arg_types[*index], &args[*index])
-+                    .await?;
++                let (Some(arg_type), Some(arg)) = (plan.arg_types.get(*index), args.get(*index))
++                else {
++                    return Err(crate::Error::InternalError(
++                        "string concatenation argument out of range".to_string(),
++                    ));
++                };
++                append_java_string(thread, &mut out, arg_type, arg).await?;
 +            }
 +        }
 +    }
@@ -363,7 +369,7 @@ index 71ae7cc..12bc0db 100644
  /// Executes the `invokedynamic` JVM instruction for dynamic method invocation.
  ///
  /// The `invokedynamic` instruction is how Java supports dynamic languages and lambda
-@@ -946,6 +1260,14 @@ pub(crate) async fn invokedynamic(
+@@ -946,6 +1266,14 @@ pub(crate) async fn invokedynamic(
      let thread = frame.thread()?;
      let current_class = frame.class();
  

@@ -2,7 +2,9 @@
 
 Against theseus-rs/ristretto at 7f6924f (15 December 2026). Ristretto is Apache-2.0 or MIT; these
 patches are offered under the same terms and are meant to go upstream. `scripts/setup_upstream.py`
-applies them in order.
+applies them in order. Every line they add passes Ristretto's own lint rules (its
+workspace's clippy settings, checked with clippy 1.97: the patched files show no warnings on added
+lines) and is formatted with rustfmt; recheck with clippy for Rust 1.100.1 before offering them.
 
 ## 0000-build-with-rust-1.97.patch
 

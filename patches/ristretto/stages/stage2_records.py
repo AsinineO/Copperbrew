@@ -74,18 +74,17 @@ fn build_record_plan(
     // Static arguments: the record class, the component names joined by ';', and one getter per
     // component (a REF_getField handle on the record's own field).
     let constant_pool = &class_file.constant_pool;
-    let args = &bootstrap.arguments;
-    if args.len() < 2 {
+    let [record_class, names, getters @ ..] = bootstrap.arguments.as_slice() else {
         return Ok(None);
-    }
-    let record_class = constant_pool.try_get_class(args[0])?.to_str_lossy().to_string();
-    let names = constant_pool.try_get_string(args[1])?.to_str_lossy().to_string();
+    };
+    let record_class = constant_pool.try_get_class(*record_class)?.to_str_lossy().to_string();
+    let names = constant_pool.try_get_string(*names)?.to_str_lossy().to_string();
     let names: Vec<&str> = if names.is_empty() { vec![] } else { names.split(';').collect() };
-    if names.len() != args.len() - 2 {
+    if names.len() != getters.len() {
         return Ok(None);
     }
     let mut components = Vec::with_capacity(names.len());
-    for (name, &getter) in names.into_iter().zip(&args[2..]) {
+    for (name, &getter) in names.into_iter().zip(getters) {
         let (kind, field_ref) = constant_pool.try_get_method_handle(getter)?;
         if *kind != ristretto_classfile::ReferenceKind::GetField {
             return Ok(None);
@@ -134,13 +133,16 @@ fn record_fields(plan: &RecordPlan, record: &Value) -> Result<Vec<Value>> {
 
 /// A record's `equals`, `hashCode` or `toString`, as `java.lang.runtime.ObjectMethods` defines
 /// them.
+#[expect(clippy::too_many_lines)]
 pub(crate) async fn record_fast(
     thread: &Arc<Thread>,
     plan: &RecordPlan,
     args: &[Value],
 ) -> Result<Value> {
     use ristretto_classfile::BaseType;
-    let receiver = &args[0];
+    let Some(receiver) = args.first() else {
+        return Err(crate::Error::InternalError("record method without a receiver".to_string()));
+    };
     if receiver.is_null() {
         return Err(crate::JavaError::NullPointerException(None).into());
     }
@@ -184,7 +186,7 @@ pub(crate) async fn record_fast(
                     }
                     FieldType::Base(_) => value.as_i32()?,
                     _ => thread
-                        .try_invoke("java/util/Objects", "hashCode(Ljava/lang/Object;)I", &[value.clone()])
+                        .try_invoke("java/util/Objects", "hashCode(Ljava/lang/Object;)I", std::slice::from_ref(value))
                         .await?
                         .as_i32()?,
                 };
@@ -193,7 +195,9 @@ pub(crate) async fn record_fast(
             Ok(Value::Int(hash))
         }
         RecordMethod::Equals => {
-            let other = &args[1];
+            let Some(other) = args.get(1) else {
+                return Err(crate::Error::InternalError("record equals without an argument".to_string()));
+            };
             if let (Value::Object(Some(a)), Value::Object(Some(b))) = (receiver, other)
                 && a.ptr_eq(b)
             {

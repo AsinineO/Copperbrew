@@ -92,9 +92,10 @@ fn java_string_utf16(value: &Value) -> Result<Vec<u16>> {
             if coder.as_i32()? == 0 {
                 Ok(bytes.iter().map(|&byte| u16::from(byte.cast_unsigned())).collect())
             } else {
-                Ok(bytes
-                    .chunks_exact(2)
-                    .map(|pair| u16::from_ne_bytes([pair[0].cast_unsigned(), pair[1].cast_unsigned()]))
+                let (pairs, _) = bytes.as_chunks::<2>();
+                Ok(pairs
+                    .iter()
+                    .map(|&[first, second]| u16::from_ne_bytes([first.cast_unsigned(), second.cast_unsigned()]))
                     .collect())
             }
         }
@@ -145,13 +146,13 @@ async fn append_java_string(
         }
         FieldType::Base(BaseType::Float) => {
             let s = thread
-                .try_invoke("java/lang/String", "valueOf(F)Ljava/lang/String;", &[value.clone()])
+                .try_invoke("java/lang/String", "valueOf(F)Ljava/lang/String;", std::slice::from_ref(value))
                 .await?;
             out.extend(java_string_utf16(&s)?);
         }
         FieldType::Base(BaseType::Double) => {
             let s = thread
-                .try_invoke("java/lang/String", "valueOf(D)Ljava/lang/String;", &[value.clone()])
+                .try_invoke("java/lang/String", "valueOf(D)Ljava/lang/String;", std::slice::from_ref(value))
                 .await?;
             out.extend(java_string_utf16(&s)?);
         }
@@ -164,7 +165,7 @@ async fn append_java_string(
                 .try_invoke(
                     "java/lang/String",
                     "valueOf(Ljava/lang/Object;)Ljava/lang/String;",
-                    &[value.clone()],
+                    std::slice::from_ref(value),
                 )
                 .await?;
             if s.is_null() {
@@ -231,7 +232,7 @@ fn build_concat_plan(
                 return Ok(None);
             };
             let recipe = constant_pool.try_get_string(recipe_index)?.to_utf16()?;
-            let mut constants = bootstrap.arguments[1..].iter();
+            let mut constants = bootstrap.arguments.iter().skip(1);
             let (mut text, mut next_arg) = (Vec::new(), 0);
             for unit in recipe {
                 match unit {
@@ -280,7 +281,12 @@ pub(crate) async fn concat_fast(
         match piece {
             ConcatPiece::Text(text) => out.extend_from_slice(text),
             ConcatPiece::Arg(index) => {
-                append_java_string(thread, &mut out, &plan.arg_types[*index], &args[*index]).await?;
+                let (Some(arg_type), Some(arg)) = (plan.arg_types.get(*index), args.get(*index)) else {
+                    return Err(crate::Error::InternalError(
+                        "string concatenation argument out of range".to_string(),
+                    ));
+                };
+                append_java_string(thread, &mut out, arg_type, arg).await?;
             }
         }
     }

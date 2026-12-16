@@ -451,7 +451,7 @@ async fn int_value(
     selector: &Value,
     selector_class: &Arc<Class>,
 ) -> Result<Option<i32>> {
-    let value = || selector.as_object_ref().and_then(|object| object.value("value"));
+    let value = || -> ristretto_classloader::Result<Value> { selector.as_object_ref()?.value("value") };
     match selector_class.name() {
         "java/lang/Integer" | "java/lang/Short" | "java/lang/Byte" | "java/lang/Character" => {
             Ok(Some(value()?.as_i32()?))
@@ -466,7 +466,7 @@ async fn int_value(
                 return Ok(None);
             }
             let value = thread
-                .try_invoke("java/lang/Number", "intValue()I", &[selector.clone()])
+                .try_invoke("java/lang/Number", "intValue()I", std::slice::from_ref(selector))
                 .await?;
             Ok(Some(value.as_i32()?))
         }

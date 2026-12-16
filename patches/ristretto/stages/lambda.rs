@@ -145,6 +145,7 @@ pub(crate) async fn lambda_fast(
 }
 
 /// Reads the call site, writes and defines its class. `Ok(None)` leaves the call site to the JDK.
+#[expect(clippy::too_many_lines)]
 async fn build_lambda_plan(
     thread: &Arc<Thread>,
     caller: &Arc<Class>,
@@ -180,25 +181,27 @@ async fn build_lambda_plan(
     };
     let interface = interface.to_rust_string();
 
+    let [interface_type, implementation, dynamic_type] = bootstrap.arguments.as_slice() else {
+        return Ok(None);
+    };
     let interface_descriptor =
-        constant_pool.try_get_utf8(*constant_pool.try_get_method_type(bootstrap.arguments[0])?)?;
+        constant_pool.try_get_utf8(*constant_pool.try_get_method_type(*interface_type)?)?;
     let (interface_params, interface_return) =
         FieldType::parse_method_descriptor(interface_descriptor)?;
     let interface_descriptor = interface_descriptor.to_str_lossy().to_string();
     let (dynamic_params, _) = FieldType::parse_method_descriptor(
-        constant_pool.try_get_utf8(*constant_pool.try_get_method_type(bootstrap.arguments[2])?)?,
+        constant_pool.try_get_utf8(*constant_pool.try_get_method_type(*dynamic_type)?)?,
     )?;
 
-    let (kind, reference) = constant_pool.try_get_method_handle(bootstrap.arguments[1])?;
+    let (kind, reference) = constant_pool.try_get_method_handle(*implementation)?;
     let (kind, reference) = (*kind, *reference);
     let (class_index, target_name_and_type, interface_ref) =
-        match constant_pool.try_get_method_ref(reference) {
-            Ok((class_index, name_and_type)) => (*class_index, *name_and_type, false),
-            Err(_) => {
-                let (class_index, name_and_type) =
-                    constant_pool.try_get_interface_method_ref(reference)?;
-                (*class_index, *name_and_type, true)
-            }
+        if let Ok((class_index, name_and_type)) = constant_pool.try_get_method_ref(reference) {
+            (*class_index, *name_and_type, false)
+        } else {
+            let (class_index, name_and_type) =
+                constant_pool.try_get_interface_method_ref(reference)?;
+            (*class_index, *name_and_type, true)
         };
     let invoke_kind = match (kind, interface_ref) {
         (ReferenceKind::InvokeStatic, _) => InvokeKind::Static,
@@ -320,11 +323,11 @@ async fn define_hidden_nestmate(
         option_class.static_value("NESTMATE")?,
         option_class.static_value("STRONG")?,
     ];
-    let options_class = thread.array_class(&option_class, 1).await?;
+    let array_class = thread.array_class(&option_class, 1).await?;
     let options = Value::try_new_object_async(
         &gc,
         Reference::Array(ObjectArray {
-            class: options_class,
+            class: array_class,
             elements: options,
         }),
     )
@@ -339,7 +342,7 @@ async fn define_hidden_nestmate(
     .await?;
     let mirror = Box::pin(thread.try_invoke(LOOKUP, "lookupClass()Ljava/lang/Class;", &[defined]))
         .await?;
-    Ok(ristretto_intrinsics::java::lang::class::get_class_no_init(&**thread, &mirror).await?)
+    ristretto_intrinsics::java::lang::class::get_class_no_init(&**thread, &mirror).await
 }
 
 /// What the class for one call site is written from.
@@ -364,6 +367,7 @@ struct LambdaShape<'a> {
 }
 
 /// Writes the class for a call site, or `None` for a shape this module does not handle.
+#[expect(clippy::too_many_lines)]
 fn write_lambda_class(shape: &LambdaShape<'_>) -> Result<Option<Vec<u8>>> {
     let mut pool = ConstantPool::default();
     let this_class = pool.add_class(format!("{}$$Lambda", shape.caller))?;
@@ -465,8 +469,13 @@ fn write_lambda_class(shape: &LambdaShape<'_>) -> Result<Option<Vec<u8>>> {
     for (index, param) in shape.interface_params.iter().enumerate() {
         code.load(param, slot);
         slot += slots(param);
-        let target = &shape.implementation_params[shape.captured.len() + index];
-        if !convert(&mut code, &mut pool, param, target, &shape.dynamic_params[index])? {
+        let (Some(target), Some(dynamic)) = (
+            shape.implementation_params.get(shape.captured.len() + index),
+            shape.dynamic_params.get(index),
+        ) else {
+            return Ok(None);
+        };
+        if !convert(&mut code, &mut pool, param, target, dynamic)? {
             return Ok(None);
         }
     }

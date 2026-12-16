@@ -97,7 +97,7 @@ helpers = '''        self.send_background_job(key, job);
     }
 
     /// Queues a first-tier compile of `method` on the background compiler thread, so the calling
-    /// thread keeps interpreting instead of waiting for Cranelift, as HotSpot compiles unless
+    /// thread keeps interpreting instead of waiting for Cranelift, as `HotSpot` compiles unless
     /// `-Xbatch` is given. Returns `false` when the method must be compiled now instead: while
     /// classes may be redefined (the background thread pauses for debuggers and agents) or the VM
     /// shuts down.
@@ -158,7 +158,8 @@ new_fn = '''    /// Compiles `method` on the background compiler thread and publ
     /// callers' `CallIc` entries to the new Tier-2 entry point. Without it, this is a first-tier
     /// compile moved off the thread that wanted it (`enqueue_first_tier`), published unless
     /// another compile of the method got there first.
-''' + CFG + '''    fn compile_background_sync(
+''' + CFG + '''    #[expect(clippy::too_many_lines)]
+    fn compile_background_sync(
         &self,
         ctx: InlineContext<'_>,
         class: &Arc<Class>,

@@ -29,10 +29,10 @@ index edde9f8..162d7f2 100644
                  let call_site = resolve_call_site_for_class_file(
                      &thread,
 diff --git a/ristretto_vm/src/instruction/invokedynamic.rs b/ristretto_vm/src/instruction/invokedynamic.rs
-index 12bc0db..edbd8e9 100644
+index a74f89e..cbdb4b8 100644
 --- a/ristretto_vm/src/instruction/invokedynamic.rs
 +++ b/ristretto_vm/src/instruction/invokedynamic.rs
-@@ -1226,6 +1226,280 @@ pub(crate) async fn concat_fast(
+@@ -1232,6 +1232,288 @@ pub(crate) async fn concat_fast(
      new_java_string(thread, out).await
  }
  
@@ -106,16 +106,15 @@ index 12bc0db..edbd8e9 100644
 +    // Static arguments: the record class, the component names joined by ';', and one getter per
 +    // component (a REF_getField handle on the record's own field).
 +    let constant_pool = &class_file.constant_pool;
-+    let args = &bootstrap.arguments;
-+    if args.len() < 2 {
++    let [record_class, names, getters @ ..] = bootstrap.arguments.as_slice() else {
 +        return Ok(None);
-+    }
++    };
 +    let record_class = constant_pool
-+        .try_get_class(args[0])?
++        .try_get_class(*record_class)?
 +        .to_str_lossy()
 +        .to_string();
 +    let names = constant_pool
-+        .try_get_string(args[1])?
++        .try_get_string(*names)?
 +        .to_str_lossy()
 +        .to_string();
 +    let names: Vec<&str> = if names.is_empty() {
@@ -123,11 +122,11 @@ index 12bc0db..edbd8e9 100644
 +    } else {
 +        names.split(';').collect()
 +    };
-+    if names.len() != args.len() - 2 {
++    if names.len() != getters.len() {
 +        return Ok(None);
 +    }
 +    let mut components = Vec::with_capacity(names.len());
-+    for (name, &getter) in names.into_iter().zip(&args[2..]) {
++    for (name, &getter) in names.into_iter().zip(getters) {
 +        let (kind, field_ref) = constant_pool.try_get_method_handle(getter)?;
 +        if *kind != ristretto_classfile::ReferenceKind::GetField {
 +            return Ok(None);
@@ -195,13 +194,18 @@ index 12bc0db..edbd8e9 100644
 +
 +/// A record's `equals`, `hashCode` or `toString`, as `java.lang.runtime.ObjectMethods` defines
 +/// them.
++#[expect(clippy::too_many_lines)]
 +pub(crate) async fn record_fast(
 +    thread: &Arc<Thread>,
 +    plan: &RecordPlan,
 +    args: &[Value],
 +) -> Result<Value> {
 +    use ristretto_classfile::BaseType;
-+    let receiver = &args[0];
++    let Some(receiver) = args.first() else {
++        return Err(crate::Error::InternalError(
++            "record method without a receiver".to_string(),
++        ));
++    };
 +    if receiver.is_null() {
 +        return Err(crate::JavaError::NullPointerException(None).into());
 +    }
@@ -252,7 +256,7 @@ index 12bc0db..edbd8e9 100644
 +                        .try_invoke(
 +                            "java/util/Objects",
 +                            "hashCode(Ljava/lang/Object;)I",
-+                            &[value.clone()],
++                            std::slice::from_ref(value),
 +                        )
 +                        .await?
 +                        .as_i32()?,
@@ -262,7 +266,11 @@ index 12bc0db..edbd8e9 100644
 +            Ok(Value::Int(hash))
 +        }
 +        RecordMethod::Equals => {
-+            let other = &args[1];
++            let Some(other) = args.get(1) else {
++                return Err(crate::Error::InternalError(
++                    "record equals without an argument".to_string(),
++                ));
++            };
 +            if let (Value::Object(Some(a)), Value::Object(Some(b))) = (receiver, other)
 +                && a.ptr_eq(b)
 +            {
@@ -313,7 +321,7 @@ index 12bc0db..edbd8e9 100644
  /// Executes the `invokedynamic` JVM instruction for dynamic method invocation.
  ///
  /// The `invokedynamic` instruction is how Java supports dynamic languages and lambda
-@@ -1267,6 +1541,12 @@ pub(crate) async fn invokedynamic(
+@@ -1273,6 +1555,12 @@ pub(crate) async fn invokedynamic(
          stack.push(result)?;
          return Ok(ExecutionResult::Continue);
      }

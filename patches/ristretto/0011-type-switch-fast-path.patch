@@ -47,7 +47,7 @@ index 07a7b18..40e8dc5 100644
 +pub(crate) use type_switch::*;
  pub(crate) use wide::*;
 diff --git a/ristretto_vm/src/instruction/invokedynamic.rs b/ristretto_vm/src/instruction/invokedynamic.rs
-index 18e738f..01d6012 100644
+index bf6a45a..bf6494a 100644
 --- a/ristretto_vm/src/instruction/invokedynamic.rs
 +++ b/ristretto_vm/src/instruction/invokedynamic.rs
 @@ -130,6 +130,7 @@
@@ -76,7 +76,7 @@ index 18e738f..01d6012 100644
      let (backing, coder) = {
          let object = value.as_object_ref()?;
          let backing = object.value("value")?;
-@@ -1026,7 +1027,7 @@ fn java_string_utf16(value: &Value) -> Result<Vec<u16>> {
+@@ -1027,7 +1028,7 @@ fn java_string_utf16(value: &Value) -> Result<Vec<u16>> {
  }
  
  /// A new `java.lang.String` from UTF-16 code units.
@@ -85,7 +85,7 @@ index 18e738f..01d6012 100644
      let class = thread.class("java.lang.String").await?;
      let vm = thread.vm()?;
      vm.string_factory()
-@@ -1561,6 +1562,19 @@ pub(crate) async fn invokedynamic(
+@@ -1575,6 +1576,19 @@ pub(crate) async fn invokedynamic(
          stack.push(result)?;
          return Ok(ExecutionResult::Continue);
      }
@@ -107,10 +107,10 @@ index 18e738f..01d6012 100644
          "invokedynamic: Starting for class '{}' at CP index {}",
 diff --git a/ristretto_vm/src/instruction/type_switch.rs b/ristretto_vm/src/instruction/type_switch.rs
 new file mode 100644
-index 0000000..d0dfb57
+index 0000000..b93165b
 --- /dev/null
 +++ b/ristretto_vm/src/instruction/type_switch.rs
-@@ -0,0 +1,483 @@
+@@ -0,0 +1,484 @@
 +//! Native linking of pattern-matching `switch` call sites.
 +//!
 +//! javac compiles a `switch` with type patterns, `case null` or guards into an `invokedynamic`
@@ -569,11 +569,8 @@ index 0000000..d0dfb57
 +    selector: &Value,
 +    selector_class: &Arc<Class>,
 +) -> Result<Option<i32>> {
-+    let value = || {
-+        selector
-+            .as_object_ref()
-+            .and_then(|object| object.value("value"))
-+    };
++    let value =
++        || -> ristretto_classloader::Result<Value> { selector.as_object_ref()?.value("value") };
 +    match selector_class.name() {
 +        "java/lang/Integer" | "java/lang/Short" | "java/lang/Byte" | "java/lang/Character" => {
 +            Ok(Some(value()?.as_i32()?))
@@ -588,7 +585,11 @@ index 0000000..d0dfb57
 +                return Ok(None);
 +            }
 +            let value = thread
-+                .try_invoke("java/lang/Number", "intValue()I", &[selector.clone()])
++                .try_invoke(
++                    "java/lang/Number",
++                    "intValue()I",
++                    std::slice::from_ref(selector),
++                )
 +                .await?;
 +            Ok(Some(value.as_i32()?))
 +        }
