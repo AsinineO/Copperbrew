@@ -34,5 +34,30 @@ project/
 - Results so far: `docs/results/`. Decision for M1: build the interpreter on Ristretto
   (theseus-rs/ristretto); speed up its invokedynamic and method-handle paths and offer the work
   upstream. Recheck the benchmarks with Minecraft's Java 25 runtime on this machine.
-- Ristretto pins Rust 1.100.1; with an older toolchain it needs `RUSTC_BOOTSTRAP=1` and the fixes
-  listed in `docs/results/2026-12-16-interpreters.md`. Prefer installing Rust 1.100.1.
+- Ristretto pins Rust 1.100.1; with an older toolchain it needs `RUSTC_BOOTSTRAP=1` and
+  `patches/ristretto/0000-build-with-rust-1.97.patch`. Prefer installing Rust 1.100.1.
+- `patches/ristretto/0001-string-concat-fast-path.patch`: measured 28x faster string joining with
+  identical output; see its README for what to fix before offering it upstream.
+- Findings so far: mixin coverage (`docs/results/2026-12-16-mixin-coverage.md`), what mods call in
+  Minecraft (`...-vanilla-calls.md`: the bridge must work at the level of objects, not methods),
+  interpreters (`...-interpreters.md`), Pumpkin worldgen (`...-pumpkin-worldgen.md`).
+
+## Next steps (first session on the owner's PC)
+
+Ask the owner before installing anything; explain each step in plain words.
+
+1. Set up the machine as `docs/SETUP.md` describes: Git, Rust through rustup, a Java 25 JDK, Python 3.
+2. Clone into `../upstream`: lyricalfrog3/horizon-fabric-compatibility (hfc), horizon-rust/horizon,
+   Pumpkin-MC/Pumpkin, theseus-rs/ristretto. Never commit anything from `../upstream`.
+3. Run `copperbrew scan ../jars` and tell the owner about any problem it reports (missing or
+   mismatched dependencies, duplicate mods, jars built for newer Minecraft than 26.3).
+4. Build Ristretto with Rust 1.100.1 (no `0000` patch), apply `0001`, and rerun the benchmarks with
+   Java 25 (`bench/README.md`). Record the results in `docs/results/` and the plan.
+5. Find the owner's Minecraft 26.3 game files (from the launcher; never commit or upload them), run
+   Horizon's `tools/port_ledger.py build` with them, and rerun `copperbrew mixins` and
+   `copperbrew calls` with the vanilla class hierarchy to replace today's lower bounds.
+6. Start M1: an interpreter crate in this repository built on Ristretto (as a git dependency at a
+   pinned commit), moving hfc's Rust built-ins over as Ristretto intrinsics where the benchmarks
+   show they are faster (hfc is MIT; keep its notice). Then the remaining invokedynamic paths:
+   records (`ObjectMethods`) and lambdas (`LambdaMetafactory`).
+7. Record findings in the plan doc after each step.
