@@ -96,6 +96,8 @@ pub struct ClassFile {
     pub fields: Vec<Member>,
     pub methods: Vec<Member>,
     pub annotations: Vec<Annotation>,
+    /// Fields and methods this class refers to, from its constant pool.
+    pub member_uses: Vec<MemberUse>,
 }
 
 pub const ACC_NATIVE: u16 = 0x0100;
@@ -108,7 +110,27 @@ enum Const {
     Long(i64),
     Double(f64),
     Class(u16),
+    /// Fieldref (9), Methodref (10), InterfaceMethodref (11): class index, name-and-type index.
+    Ref(u8, u16, u16),
+    NameAndType(u16, u16),
     Other,
+}
+
+/// A field or method another class is referenced by, from the constant pool.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+pub struct MemberUse {
+    pub kind: RefKind,
+    pub owner: String,
+    pub name: String,
+    pub descriptor: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RefKind {
+    Field,
+    Method,
+    InterfaceMethod,
 }
 
 struct Reader<'a> {
@@ -280,7 +302,9 @@ pub fn parse(bytes: &[u8]) -> Result<ClassFile> {
                 r.u2()?;
                 Const::Other
             }
-            9 | 10 | 11 | 12 | 17 | 18 => {
+            9 | 10 | 11 => Const::Ref(tag, r.u2()?, r.u2()?),
+            12 => Const::NameAndType(r.u2()?, r.u2()?),
+            17 | 18 => {
                 r.take(4)?;
                 Const::Other
             }
@@ -303,6 +327,20 @@ pub fn parse(bytes: &[u8]) -> Result<ClassFile> {
         }
     }
     let pool = Pool(pool);
+    let mut member_uses = vec![];
+    for c in &pool.0 {
+        if let Const::Ref(tag, class_index, nat_index) = c {
+            let Ok(owner) = pool.class(*class_index) else { continue };
+            let Some(Const::NameAndType(name_index, desc_index)) = pool.0.get(*nat_index as usize) else { continue };
+            let (Ok(name), Ok(descriptor)) = (pool.utf8(*name_index), pool.utf8(*desc_index)) else { continue };
+            let kind = match tag {
+                9 => RefKind::Field,
+                10 => RefKind::Method,
+                _ => RefKind::InterfaceMethod,
+            };
+            member_uses.push(MemberUse { kind, owner, name, descriptor });
+        }
+    }
     let access = r.u2()?;
     let name = pool.class(r.u2()?)?;
     let super_idx = r.u2()?;
@@ -327,7 +365,7 @@ pub fn parse(bytes: &[u8]) -> Result<ClassFile> {
     let fields = members(&mut r)?;
     let methods = members(&mut r)?;
     let annotations = read_attributes(&mut r, &pool)?;
-    Ok(ClassFile { major, access, name, super_name, interfaces, fields, methods, annotations })
+    Ok(ClassFile { major, access, name, super_name, interfaces, fields, methods, annotations, member_uses })
 }
 
 #[cfg(test)]

@@ -168,6 +168,25 @@ impl<'a> Lookup<'a> {
         Some((reach, Some(best.target.clone())))
     }
 
+    /// Whether Horizon has a function for a vanilla method a mod calls: `cited` (a doc comment
+    /// opens with it), `mentioned`, `named` (by-name rule), `java-only` or `not-found`.
+    pub fn port_status(&self, key: &str) -> &'static str {
+        let (class, name) = key.rsplit_once('.').unwrap_or((key, ""));
+        if name.starts_with("lambda$") || name == "<clinit>" {
+            return "java-only";
+        }
+        if !self.find(key).is_empty() {
+            return "cited";
+        }
+        if self.by_mention.contains_key(key) {
+            return "mentioned";
+        }
+        if self.named(class, name).is_some() {
+            return "named";
+        }
+        "not-found"
+    }
+
     pub fn find(&self, key: &str) -> &[&'a HostFn] {
         self.by_cite.get(key).map(Vec::as_slice).unwrap_or(&[])
     }

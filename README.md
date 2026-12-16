@@ -24,10 +24,16 @@ mentioned by a related function, a Java-only construct (lambda body, static init
 constructor), not found, applied inside the interpreter (another mod's class), or a bridge
 (accessor or invoker). It also names the Horizon mixin kind for each change, or why there is none.
 
+`copperbrew calls <folder or jars> --horizon index.json [--top N] [--json]` lists, per jar, the
+Minecraft methods its code calls, split into Mojang libraries, Minecraft data types and game state,
+and how many game-state methods Horizon has a function for; plus loader API members used and
+network payload classes, and the unmatched game-state methods most jars call.
+
 ```
 cargo run --release -p copperbrew-cli -- scan ../jars
 cargo run --release -p copperbrew-cli -- horizon-index ../upstream/horizon --out ../cache/horizon-index.json
 cargo run --release -p copperbrew-cli -- mixins ../jars --horizon ../cache/horizon-index.json --rows
+cargo run --release -p copperbrew-cli -- calls ../jars --horizon ../cache/horizon-index.json
 cargo test
 ```
 

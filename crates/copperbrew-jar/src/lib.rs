@@ -5,6 +5,7 @@
 pub mod check;
 pub mod classfile;
 pub mod mixin;
+pub mod uses;
 pub mod version;
 
 use serde::Serialize;
