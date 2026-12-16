@@ -36,5 +36,11 @@ are Rust code per feature type.
 
 Worldgen mods on Pumpkin (Biomes O' Plenty with TerraBlender, YUNG's, Twilight Forest's
 dimensions) need this patch, plus hook points in the generator's code for mods that change
-generation in Java (as YUNG's API's `NoiseChunk` and `Beardifier` mixins do). Until then, those
-mods are client-and-Horizon only, or need Horizon's own server.
+generation in Java (as YUNG's API's `NoiseChunk` and `Beardifier` mixins do).
+
+Horizon's own server already has the data side. Its generator applies a world's data packs over
+its built-in worldgen data the way vanilla does, a later pack's file replacing an earlier one's,
+for noise settings, density functions and the other folders it reads
+(`crates/horizon-world/src/worldgen/overrides.rs`, at 20a7c9e), and it lets mods add density
+function types (`mod_density_functions.rs`). So until Pumpkin has the patch, servers with worldgen
+mods should run on Horizon's server.
