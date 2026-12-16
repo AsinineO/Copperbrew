@@ -1,0 +1,29 @@
+# copperbrew-runtime
+
+The start of milestone M1: mod bytecode running in Ristretto. A separate Cargo workspace, because it
+builds Ristretto from `../upstream/ristretto` (cloned and patched by `scripts/setup_upstream.py`);
+Ristretto needs Rust 1.100.1, which `rust-toolchain.toml` here asks rustup for.
+
+```
+cd runtime
+cargo build --release
+# Run a static method returning a String (default method: run()Ljava/lang/String;):
+target/release/copperbrew-run call --java 25 --cp ../../cache/bench/bench.jar cb.bench.Sieve
+# Try to load and link every Fabric mod's entrypoint classes in a folder:
+target/release/copperbrew-run link --java 25 --cp <minecraft client jar>:<its libraries>:<fabric-loader jar> ../../jars
+```
+
+`--java` picks the Java class library; set `RISTRETTO_JDK_25_HOME` to a local Java 25 JDK, or
+Ristretto downloads one. Ristretto's audio feature is off (Minecraft's sound is the game engine's).
+
+## What `link` reported on 16 December 2026 (2-core cloud machine, Java 21 only)
+
+- The 26.x mods stop at `UnsupportedClassVersionError: class file version 69.0 is not supported by
+  this JVM (max 65.0)`: they are built for Java 25. Run with `--java 25`.
+- The 1.21.1 Fabric mods (GeckoLib, YUNG's API) stop at
+  `NoClassDefFoundError: net/fabricmc/api/ModInitializer`: Fabric Loader's API is not on the
+  classpath. Next steps: put Fabric Loader and the Minecraft client jar with its libraries on
+  `--cp` to see how far each mod links, then replace Fabric Loader's start-up with Copperbrew's
+  own, as the plan describes.
+
+`call` was checked against the real JVM: `Sieve`, `StrRules` and `RecordRules` give identical output.

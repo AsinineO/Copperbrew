@@ -1,0 +1,3 @@
+# Ristretto needs Rust 1.100.1; rustup installs it automatically when building here.
+[toolchain]
+channel = "1.100.1"

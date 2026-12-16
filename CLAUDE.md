@@ -32,6 +32,12 @@ project/
   `copperbrew mixins` (mixin coverage against Horizon) and `copperbrew calls` (Minecraft and loader
   members each mod calls, against Horizon). See README.
 - `bench/`: interpreter workloads and `run.py`, which compares engines with the real JVM.
+- `runtime/`: the start of M1, a separate workspace on Ristretto: `copperbrew-run call` runs a
+  static method, `copperbrew-run link` tries to load each Fabric mod's entrypoint classes and names
+  what is missing. See `runtime/README.md`.
+- `scripts/setup_upstream.py` clones hfc, Horizon, Pumpkin and Ristretto at the pinned commits in
+  `upstream.json` and applies `patches/`; `scripts/build_bench.py` builds the benchmark jars.
+- GitHub Actions (`.github/workflows/ci.yml`) builds and tests the tools on every push.
 - Results so far: `docs/results/`. Decision for M1: build the interpreter on Ristretto
   (theseus-rs/ristretto); speed up its invokedynamic and method-handle paths and offer the work
   upstream. Recheck the benchmarks with Minecraft's Java 25 runtime on this machine.

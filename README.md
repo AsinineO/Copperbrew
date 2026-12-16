@@ -12,6 +12,10 @@ caches. The `jars/` folder is read only.
 hfc, Horizon, Pumpkin and Ristretto into `../upstream` at the commits Copperbrew was tested with
 (`upstream.json`) and applies `patches/`; `python scripts/build_bench.py` builds the benchmark jars.
 
+## Runtime
+
+`runtime/` is a separate workspace: Copperbrew's runtime on Ristretto (`runtime/README.md`).
+
 ## Status
 
 M0, analyser: `copperbrew scan <folder or jars> [--target 26.3] [--json]` reads mod jars without

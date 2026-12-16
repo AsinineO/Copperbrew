@@ -1,0 +1,25 @@
+# Copperbrew's runtime, built on Ristretto. A separate workspace, because it needs
+# ../upstream/ristretto (cloned and patched by scripts/setup_upstream.py), which the main
+# workspace's tools do not.
+
+[workspace]
+
+[package]
+name = "copperbrew-runtime"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Runs Minecraft mod bytecode in Ristretto for Copperbrew"
+
+[dependencies]
+copperbrew-jar = { path = "../crates/copperbrew-jar" }
+# Without Ristretto's audio feature (javax.sound needs ALSA on Linux): Minecraft's sound goes
+# through the game engine, which is Horizon's, not through the Java VM.
+ristretto_vm = { path = "../../upstream/ristretto/ristretto_vm", default-features = false, features = ["tls-rustls-ring"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 3
+codegen-units = 16
