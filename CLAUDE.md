@@ -57,8 +57,10 @@ Ask the owner before installing anything; explain each step in plain words.
 5. Find the owner's Minecraft 26.3 game files (from the launcher; never commit or upload them), run
    Horizon's `tools/port_ledger.py build` with them, and rerun `copperbrew mixins` and
    `copperbrew calls` with the vanilla class hierarchy to replace today's lower bounds.
-6. Start M1: an interpreter crate in this repository built on Ristretto (as a git dependency at a
-   pinned commit), moving hfc's Rust built-ins over as Ristretto intrinsics where the benchmarks
-   show they are faster (hfc is MIT; keep its notice). Then the remaining invokedynamic paths:
-   records (`ObjectMethods`) and lambdas (`LambdaMetafactory`).
+6. Continue M1 in `runtime/` (built on Ristretto at `../upstream/ristretto`, patched by
+   `scripts/setup_upstream.py`): run `copperbrew-run link` with the Minecraft 26.3 client jar and
+   its libraries on `--cp` to see how far each mod's entrypoints get, then start the object-level
+   bridge with the Minecraft classes hfc already bridges (`docs/results/2026-12-16-hfc-builtins.md`).
+   hfc's Java built-ins do not carry over (it replaces JDK classes with its own objects); further
+   Java speed-ups come from profiling real mods, as patches 0001 and 0002 did.
 7. Record findings in the plan doc after each step.
