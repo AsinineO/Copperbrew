@@ -30,10 +30,11 @@ CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ("JAVA_TOOL_OPTIONS
 def command(engine, args, workload):
     cp = args.jar
     main = ["cb.bench.Main", workload]
+    java = os.path.join(args.jdk, "bin", "java.exe" if os.name == "nt" else "java")
     if engine == "jvm":
-        return [os.path.join(args.jdk, "bin", "java"), "-cp", cp] + main, CLEAN_ENV
+        return [java, "-cp", cp] + main, CLEAN_ENV
     if engine == "jvm-int":
-        return [os.path.join(args.jdk, "bin", "java"), "-Xint", "-cp", cp] + main, CLEAN_ENV
+        return [java, "-Xint", "-cp", cp] + main, CLEAN_ENV
     if engine in ("ristretto", "ristretto-int"):
         env = dict(CLEAN_ENV, JAVA_VERSION=args.java_version)
         env[f"RISTRETTO_JDK_{args.java_version}_HOME"] = args.jdk
@@ -64,30 +65,53 @@ def parse(text):
     return out
 
 
+def _wait_with_peak(p, timeout):
+    """Waits for the process and returns (exit status, peak memory in KB or None)."""
+    deadline = time.monotonic() + timeout
+    if hasattr(os, "wait4"):  # Linux and Mac: the kernel reports the child's own peak.
+        while True:
+            pid, st, ru = os.wait4(p.pid, os.WNOHANG)
+            if pid:
+                p.returncode = os.waitstatus_to_exitcode(st)
+                rss = ru.ru_maxrss
+                # Linux reports kilobytes, macOS bytes.
+                return p.returncode, (rss // 1024 if sys.platform == "darwin" else rss)
+            if time.monotonic() > deadline:
+                p.kill()
+                _, st, ru = os.wait4(p.pid, 0)
+                p.returncode = -9
+                return "timeout", ru.ru_maxrss
+            time.sleep(0.02)
+    # Windows: psutil, if installed, reports the peak working set; otherwise no memory figure.
+    try:
+        import psutil
+        proc = psutil.Process(p.pid)
+    except Exception:
+        proc = None
+    peak = None
+    while p.poll() is None:
+        if proc is not None:
+            try:
+                info = proc.memory_info()
+                peak = max(peak or 0, getattr(info, "peak_wset", info.rss) // 1024)
+            except Exception:
+                pass
+        if time.monotonic() > deadline:
+            p.kill()
+            p.wait()
+            return "timeout", peak
+        time.sleep(0.02)
+    return p.returncode, peak
+
+
 def run_measured(engine, args, workload):
-    """Runs one engine on one workload, reading its own peak memory from wait4."""
+    """Runs one engine on one workload, with its own time and peak memory."""
     import tempfile
     cmd, env = command(engine, args, workload)
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
         start = time.monotonic()
         p = subprocess.Popen(cmd, env=env, stdout=out, stderr=err, text=True)
-        status = None
-        deadline = start + args.timeout
-        rss = None
-        while True:
-            pid, st, ru = os.wait4(p.pid, os.WNOHANG)
-            if pid:
-                status = os.waitstatus_to_exitcode(st)
-                rss = ru.ru_maxrss
-                p.returncode = status
-                break
-            if time.monotonic() > deadline:
-                p.kill()
-                _, st, ru = os.wait4(p.pid, 0)
-                status, rss = "timeout", ru.ru_maxrss
-                p.returncode = -9
-                break
-            time.sleep(0.02)
+        status, rss = _wait_with_peak(p, args.timeout)
         wall = time.monotonic() - start
         out.seek(0)
         err.seek(0)
@@ -108,7 +132,7 @@ def run_measured(engine, args, workload):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--jar", required=True, help="classpath: jars joined with the path separator")
-    ap.add_argument("--jdk", default="/usr/lib/jvm/java-21-openjdk-amd64")
+    ap.add_argument("--jdk", default=os.environ.get("JAVA_HOME", "/usr/lib/jvm/java-21-openjdk-amd64"), help="JDK home (default: $JAVA_HOME)")
     ap.add_argument("--java-version", default="21")
     ap.add_argument("--ristretto")
     ap.add_argument("--hfc")

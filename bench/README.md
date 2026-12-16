@@ -10,24 +10,23 @@ the classpath at run time from `../jars`; nothing from them is copied here.
 the real JVM's. Engines: `jvm`, `jvm-int` (`-Xint`), `ristretto`, `ristretto-int` (`-Xint`), `hfc`.
 
 ```
-# compile (the JDK's javac, or java -m jdk.compiler/com.sun.tools.javac.Main)
-javac --release 21 -d ../cache/bench/classes $(find java -name '*.java')
-cp -r java/META-INF ../cache/bench/classes/        # the ServiceLoader workload's service file
-(cd ../cache/bench/classes && jar cf ../bench.jar .)
-javac --release 21 -cp ../jars/jei.jar:../jars/kotlinforforge.jar:../cache/bench/classes \
-    -d ../cache/modlibs/classes modlibs/cb/modlib/*.java
-(cd ../cache/modlibs/classes && jar cf ../modlibs.jar .)
-
-# run
-python3 run.py --jar ../cache/bench/bench.jar --engines jvm,jvm-int,ristretto,ristretto-int,hfc \
+python scripts/build_bench.py        # compiles bench.jar (and modlibs.jar if JEI and Kotlin for
+                                     # Forge are in ../jars), then prints the classpath to use
+python bench/run.py --jar <classpath printed above> --engines jvm,jvm-int,ristretto,ristretto-int,hfc \
     --ristretto ../upstream/ristretto/target/release/java \
     --hfc ../upstream/hfc/target/release/examples/hfc_bench \
-    --out ../cache/bench/results.json Sieve Mandel Alloc Colls Strs Streams Records Threads Reflect
+    --out ../cache/bench/results.json Sieve Mandel Alloc Colls Strs Streams Records Threads Reflect \
+    StrRules RecordRules cb.modlib.JeiLucene cb.modlib.KotlinJson
 ```
 
+On Windows, `run.py` reports peak memory only if `psutil` is installed (`pip install psutil`).
+
 Ristretto finds the Java class library through `RISTRETTO_JDK_<version>_HOME` (set by `run.py` from
-`--jdk`); without it, it tries to download a JDK. `hfc_bench.rs` is the runner for hfc: copy it to
-`crates/hfc-runtime/examples/` in an hfc checkout and build it with
-`cargo build --release -p hfc-runtime --example hfc_bench`.
+`--jdk`, default `$JAVA_HOME`); without it, it tries to download a JDK. `hfc_bench.rs` is the runner
+for hfc; `scripts/setup_upstream.py` puts it in place through `patches/hfc/0001`, then build it in
+`../upstream/hfc` with `cargo build --release -p hfc-runtime --example hfc_bench`.
+
+`StrRules` and `RecordRules` are correctness workloads: edge cases of string concatenation and of
+records' `equals`, `hashCode` and `toString`, compared line by line with the real JVM.
 
 Results: `docs/results/2026-12-16-interpreters.md`.

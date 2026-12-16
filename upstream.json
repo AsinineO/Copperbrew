@@ -1,0 +1,40 @@
+{
+  "_comment": "Upstream projects Copperbrew builds on, at the commits it was tested with. scripts/setup_upstream.py clones them into ../upstream and applies these patches. Nothing in ../upstream is ever committed here.",
+  "repos": [
+    {
+      "name": "ristretto",
+      "url": "https://github.com/theseus-rs/ristretto.git",
+      "commit": "7f6924fa997db8a92206c48628bdbd6fe5539cee",
+      "licence": "Apache-2.0 OR MIT",
+      "patches": [
+        "patches/ristretto/0001-string-concat-fast-path.patch",
+        "patches/ristretto/0002-record-methods-fast-path.patch",
+        "patches/ristretto/0003-cache-exit-state.patch"
+      ],
+      "old_rust_patches": ["patches/ristretto/0000-build-with-rust-1.97.patch"],
+      "needs_rust": "1.100.1"
+    },
+    {
+      "name": "hfc",
+      "url": "https://github.com/lyricalfrog3/horizon-fabric-compatibility.git",
+      "commit": "6ec2a32b6140411e41d8a91bd734da5fa9da2dd4",
+      "licence": "MIT",
+      "patches": ["patches/hfc/0001-bench-runner-without-horizon.patch"],
+      "note": "The patch drops hfc's two crates that need its Horizon submodule, so its interpreter and the hfc_bench runner build alone. Skip it (--no-patches hfc) to work on hfc fully, then run `git submodule update --init` in hfc."
+    },
+    {
+      "name": "horizon",
+      "url": "https://github.com/horizon-rust/horizon.git",
+      "commit": "20a7c9e7e4e04b085e98e07473d93a3a9b5a8e1e",
+      "licence": "LGPL-3.0",
+      "patches": []
+    },
+    {
+      "name": "Pumpkin",
+      "url": "https://github.com/Pumpkin-MC/Pumpkin.git",
+      "commit": "4cea3e655d6c7bde9e08c5dc34f538c24a4d762f",
+      "licence": "GPL-3.0",
+      "patches": []
+    }
+  ]
+}

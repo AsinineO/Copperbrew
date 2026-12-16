@@ -1,0 +1,50 @@
+diff --git a/ristretto_vm/src/thread.rs b/ristretto_vm/src/thread.rs
+index 0385df7..9dbd279 100644
+--- a/ristretto_vm/src/thread.rs
++++ b/ristretto_vm/src/thread.rs
+@@ -1178,9 +1178,23 @@ pub struct Thread {
+     thread_control: ThreadControlState,
+     debug_exempt: bool,
+     pub(crate) metrics: ristretto_types::ThreadMetrics,
++    /// The VM's exit state, looked up on first use: the lookup goes through the VM's type-keyed
++    /// resource map, and `service_safepoints` needs it on every call and return.
++    exit_state: std::sync::OnceLock<Arc<ristretto_types::VmExitState>>,
+ }
+ 
+ impl Thread {
++    /// The VM's exit state, looked up on first use and kept for the thread's lifetime.
++    #[inline]
++    pub(crate) fn cached_exit_state(&self) -> Option<&Arc<ristretto_types::VmExitState>> {
++        if let Some(state) = self.exit_state.get() {
++            return Some(state);
++        }
++        let vm = self.vm().ok()?;
++        let state = ristretto_types::VmExitState::for_vm(&*vm).ok()?;
++        Some(self.exit_state.get_or_init(|| state))
++    }
++
+     /// Returns this thread's registered GC execution context, if enabled.
+     #[inline]
+     pub(crate) fn gc_context(&self) -> Option<&ristretto_gc::ExecutionContext> {
+@@ -1310,6 +1324,7 @@ impl Thread {
+             thread_control: ThreadControlState::default(),
+             debug_exempt,
+             metrics: ristretto_types::ThreadMetrics::new(),
++            exit_state: std::sync::OnceLock::new(),
+         });
+         if let Some(context) = &thread.gc_context {
+             let weak_thread = Arc::downgrade(&thread);
+diff --git a/ristretto_vm/src/thread/execution.rs b/ristretto_vm/src/thread/execution.rs
+index 177f151..91ee1a2 100644
+--- a/ristretto_vm/src/thread/execution.rs
++++ b/ristretto_vm/src/thread/execution.rs
+@@ -1474,8 +1474,7 @@ impl Thread {
+     }
+ 
+     async fn service_safepoints(&self, base_depth: usize) -> Result<bool> {
+-        if let Ok(vm) = self.vm()
+-            && let Ok(exit_state) = ristretto_types::VmExitState::for_vm(&*vm)
++        if let Some(exit_state) = self.cached_exit_state()
+             && let Some(code) = exit_state.exit_code()
+             && exit_state.is_shutting_down_for(self.id)
+         {

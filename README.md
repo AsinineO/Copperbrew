@@ -6,6 +6,12 @@ Pumpkin through a Java bytecode interpreter with local caches. See the milestone
 Ground rules: never commit or distribute mod jars, decompiled mod code, Minecraft files or filled
 caches. The `jars/` folder is read only.
 
+## Setting up
+
+`docs/SETUP.md` is the guide for a new machine. In short: `python scripts/setup_upstream.py` clones
+hfc, Horizon, Pumpkin and Ristretto into `../upstream` at the commits Copperbrew was tested with
+(`upstream.json`) and applies `patches/`; `python scripts/build_bench.py` builds the benchmark jars.
+
 ## Status
 
 M0, analyser: `copperbrew scan <folder or jars> [--target 26.3] [--json]` reads mod jars without
