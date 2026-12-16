@@ -1,0 +1,12 @@
+[package]
+name = "copperbrew-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+copperbrew-jar = { version = "0.1.0", path = "../copperbrew-jar" }
+serde_json = "1.0.157"
+
+[[bin]]
+name = "copperbrew"
+path = "src/main.rs"
