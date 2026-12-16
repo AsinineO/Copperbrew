@@ -1,0 +1,147 @@
+diff --git a/ristretto_types/src/metrics.rs b/ristretto_types/src/metrics.rs
+index 97845a2..187ea99 100644
+--- a/ristretto_types/src/metrics.rs
++++ b/ristretto_types/src/metrics.rs
+@@ -146,7 +146,8 @@ impl VmMetrics {
+ 
+     /// Records a newly loaded class with estimated metadata and method bytes and load latency.
+     pub fn record_class_loaded(&self, total_bytes: u64, method_bytes: u64, elapsed_ns: u64) {
+-        self.total_loaded_classes.fetch_add(1, Ordering::Relaxed);
++        // Release: readers that see the new count also see the linked class.
++        self.total_loaded_classes.fetch_add(1, Ordering::Release);
+         self.loaded_class_bytes
+             .fetch_add(total_bytes, Ordering::Relaxed);
+         self.method_data_bytes
+@@ -193,7 +194,7 @@ impl VmMetrics {
+                 Err(observed) => current = observed,
+             }
+         }
+-        self.total_loaded_classes.fetch_add(1, Ordering::Relaxed);
++        self.total_loaded_classes.fetch_add(1, Ordering::Release);
+         self.method_data_bytes
+             .fetch_add(method_bytes, Ordering::Relaxed);
+         self.class_load_time_ns
+@@ -216,7 +217,8 @@ impl VmMetrics {
+ 
+     /// Records completion of class `<clinit>` initialization.
+     pub fn record_class_initialized(&self, elapsed_ns: u64) {
+-        self.initialized_classes.fetch_add(1, Ordering::Relaxed);
++        // Release: readers that see the new count also see what `<clinit>` stored.
++        self.initialized_classes.fetch_add(1, Ordering::Release);
+         self.class_init_time_ns
+             .fetch_add(elapsed_ns, Ordering::Relaxed);
+     }
+diff --git a/ristretto_vm/src/fast_jit.rs b/ristretto_vm/src/fast_jit.rs
+index 010d679..1be23eb 100644
+--- a/ristretto_vm/src/fast_jit.rs
++++ b/ristretto_vm/src/fast_jit.rs
+@@ -287,13 +287,36 @@ pub(crate) fn field_type_to_fast_kind(ft: &FieldType) -> FastValueKind {
+     }
+ }
+ 
++/// Refreshes `FastVectorTypeIds` only when a class has been linked or initialized since the
++/// last refresh. Those are the only events that can change what the refresh finds: a class must
++/// be linked before it has a `type_id` and field offsets, and initialized before
++/// `$assertionsDisabled` holds its value. Every entry into fast-JIT code calls this, and the full
++/// refresh walks the class loader chain under async locks, so skipping it matters for code that
++/// crosses between the interpreter and compiled code often (lambdas and streams do).
++///
++/// A refresh that is skipped only delays the SIMD fast paths: a `0` entry falls back to bytecode.
++async fn refresh_vector_type_ids(vm: &VM, gc: &GarbageCollector) {
++    let metrics = ristretto_types::VM::metrics(vm);
++    // Both counters only grow, so their sum changes whenever either one does.
++    let generation = metrics
++        .total_loaded_classes
++        .load(Ordering::Acquire)
++        .wrapping_add(metrics.initialized_classes.load(Ordering::Acquire));
++    let seen = vm.vector_type_ids_generation();
++    if seen.load(Ordering::Acquire) == generation {
++        return;
++    }
++    refresh_vector_type_ids_now(vm, gc).await;
++    seen.store(generation, Ordering::Release);
++}
++
+ /// Lazily populates `FastVectorTypeIds` from already-loaded `jdk.incubator.vector` and
+ /// `jdk.internal.vm.vector.VectorSupport` classes without triggering premature class loads.
+ #[expect(
+     clippy::too_many_lines,
+     reason = "populates all 18 128-bit Vector/Mask/Species type IDs and payload/species offsets in one pass"
+ )]
+-async fn refresh_vector_type_ids(vm: &VM, gc: &GarbageCollector) {
++async fn refresh_vector_type_ids_now(vm: &VM, gc: &GarbageCollector) {
+     let tids = vm.vector_type_ids();
+     // Fast skip when `VectorSupport` has not been loaded yet (most non-vector programs).
+     let loader = vm.class_loader().read().await.clone();
+diff --git a/ristretto_vm/src/vm.rs b/ristretto_vm/src/vm.rs
+index ea0b2d9..019d6f2 100644
+--- a/ristretto_vm/src/vm.rs
++++ b/ristretto_vm/src/vm.rs
+@@ -123,6 +123,20 @@ pub struct VM {
+         ))
+     ))]
+     vector_type_ids: Box<ristretto_jit::fast::FastVectorTypeIds>,
++    /// Class-state generation (classes linked plus classes initialized) seen by the last
++    /// `vector_type_ids` refresh; `u64::MAX` before the first one.
++    #[cfg(all(
++        not(target_family = "wasm"),
++        target_endian = "little",
++        target_pointer_width = "64",
++        not(any(
++            target_arch = "mips",
++            target_arch = "mips64",
++            target_os = "dragonfly",
++            target_os = "solaris"
++        ))
++    ))]
++    vector_type_ids_generation: std::sync::atomic::AtomicU64,
+     /// The monitor registry for object monitors.
+     monitor_registry: Arc<MonitorRegistry>,
+     /// Per-VM JVMTI / JDWP debugging manager (zero overhead when inactive).
+@@ -720,6 +734,23 @@ impl VM {
+         &self.vector_type_ids
+     }
+ 
++    /// Class-state generation seen by the last `vector_type_ids` refresh.
++    #[cfg(all(
++        not(target_family = "wasm"),
++        target_endian = "little",
++        target_pointer_width = "64",
++        not(any(
++            target_arch = "mips",
++            target_arch = "mips64",
++            target_os = "dragonfly",
++            target_os = "solaris"
++        ))
++    ))]
++    #[inline]
++    pub(crate) fn vector_type_ids_generation(&self) -> &std::sync::atomic::AtomicU64 {
++        &self.vector_type_ids_generation
++    }
++
+     /// Get the method reference cache for caching resolved method refs.
+     /// JPMS access checks are performed at resolution time and cached.
+     pub(crate) fn method_ref_cache(&self) -> &MethodRefCache {
+diff --git a/ristretto_vm/src/vm/bootstrap.rs b/ristretto_vm/src/vm/bootstrap.rs
+index f4c4fb1..bbc8e90 100644
+--- a/ristretto_vm/src/vm/bootstrap.rs
++++ b/ristretto_vm/src/vm/bootstrap.rs
+@@ -176,6 +176,18 @@ impl VM {
+                         ))
+                     ))]
+                     vector_type_ids: Box::default(),
++                    #[cfg(all(
++                        not(target_family = "wasm"),
++                        target_endian = "little",
++                        target_pointer_width = "64",
++                        not(any(
++                            target_arch = "mips",
++                            target_arch = "mips64",
++                            target_os = "dragonfly",
++                            target_os = "solaris"
++                        ))
++                    ))]
++                    vector_type_ids_generation: std::sync::atomic::AtomicU64::new(u64::MAX),
+                     monitor_registry,
+                     jvmti: Arc::new(crate::jvmti::JvmtiManager::new()),
+                     #[cfg(not(target_family = "wasm"))]

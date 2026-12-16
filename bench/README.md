@@ -16,7 +16,7 @@ python bench/run.py --jar <classpath printed above> --engines jvm,jvm-int,ristre
     --ristretto ../upstream/ristretto/target/release/java \
     --hfc ../upstream/hfc/target/release/examples/hfc_bench \
     --out ../cache/bench/results.json Sieve Mandel Alloc Colls Strs Streams Records Threads Reflect \
-    StrRules RecordRules cb.modlib.JeiLucene cb.modlib.KotlinJson
+    StrRules RecordRules InlineMiss StreamDrive cb.modlib.JeiLucene cb.modlib.KotlinJson
 ```
 
 On Windows, `run.py` reports peak memory only if `psutil` is installed (`pip install psutil`).
@@ -28,5 +28,11 @@ for hfc; `scripts/setup_upstream.py` puts it in place through `patches/hfc/0001`
 
 `StrRules` and `RecordRules` are correctness workloads: edge cases of string concatenation and of
 records' `equals`, `hashCode` and `toString`, compared line by line with the real JVM.
+
+`InlineMiss` and `StreamDrive` test Ristretto's JIT rather than its interpreter. `InlineMiss` has a
+call site that meets a new receiver class after its method was compiled (Ristretto patch 0005).
+`StreamDrive` runs stream pipelines a few times each, so the JDK's loop that drives each stream
+stays in the interpreter while the lambdas it calls are compiled (patches 0004 to 0006). Compare
+them in both modes (`ristretto` and `ristretto-int`).
 
 Results: `docs/results/2026-12-16-interpreters.md`.

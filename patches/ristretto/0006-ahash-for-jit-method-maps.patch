@@ -1,0 +1,45 @@
+diff --git a/ristretto_vm/src/jit.rs b/ristretto_vm/src/jit.rs
+index fa21eb0..4791b6b 100644
+--- a/ristretto_vm/src/jit.rs
++++ b/ristretto_vm/src/jit.rs
+@@ -258,8 +258,8 @@ fn collect_inlined_class_ptrs(
+         target_os = "solaris"
+     ))
+ ))]
+-fn evict_cache_for_unloaded<K: Clone + Eq + std::hash::Hash>(
+-    cache: &DashMap<K, FastCacheEntry>,
++fn evict_cache_for_unloaded<K: Clone + Eq + std::hash::Hash, S: std::hash::BuildHasher + Clone>(
++    cache: &DashMap<K, FastCacheEntry, S>,
+     retired: &mut Vec<RetiredFastEntry>,
+     unloaded_class_ptrs: &ahash::AHashSet<usize>,
+     unloaded_type_ids: &ahash::AHashSet<u32>,
+@@ -471,7 +471,7 @@ pub struct Compiler {
+             target_os = "solaris"
+         ))
+     ))]
+-    fast_cache: Arc<DashMap<usize, FastCacheEntry>>,
++    fast_cache: Arc<DashMap<usize, FastCacheEntry, ahash::RandomState>>,
+     /// Per-VM cache of OSR-compiled loop-header entries keyed by `(method_ptr, osr_bci, local_kinds)`.
+     #[cfg(all(
+         not(target_family = "wasm"),
+@@ -497,7 +497,7 @@ pub struct Compiler {
+             target_os = "solaris"
+         ))
+     ))]
+-    fast_invocations: DashMap<usize, (usize, std::sync::atomic::AtomicU32)>,
++    fast_invocations: DashMap<usize, (usize, std::sync::atomic::AtomicU32), ahash::RandomState>,
+     /// Retired `FastFunction`s kept alive after class redefinition/Tier-2 promotion so in-flight
+     /// native frames remain valid while their `CallIc` tables have been reset.
+     #[cfg(all(
+@@ -718,9 +718,9 @@ impl Compiler {
+             };
+             Some(Self {
+                 fast_compiler,
+-                fast_cache: Arc::new(DashMap::new()),
++                fast_cache: Arc::new(DashMap::with_hasher(ahash::RandomState::new())),
+                 osr_cache: DashMap::new(),
+-                fast_invocations: DashMap::new(),
++                fast_invocations: DashMap::with_hasher(ahash::RandomState::new()),
+                 retired_fast_functions: std::sync::Mutex::new(Vec::new()),
+                 generation: std::sync::atomic::AtomicUsize::new(0),
+                 non_finalizable_assumed_classes: std::sync::Mutex::new(ahash::AHashSet::default()),

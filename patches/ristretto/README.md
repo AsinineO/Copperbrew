@@ -8,8 +8,9 @@ applies them in order.
 
 Only for a Rust older than the 1.100.1 that Ristretto pins (with rustup, the right version installs
 itself and this patch is not needed). Enables `c_variadic` in `ristretto_vm` and replaces
-`std::fs::set_times` with `File::set_times`. Build with `RUSTC_BOOTSTRAP=1` and
-`RUSTFLAGS="-Zcrate-attr=feature(result_option_map_or_default)"`.
+`std::fs::set_times` with `File::set_times`. Build with `RUSTC_BOOTSTRAP=1`,
+`RUSTFLAGS="-Zcrate-attr=feature(result_option_map_or_default) -Zcrate-attr=allow(stable_features)
+-Zcrate-attr=allow(unused_features)"` (one line) and `cargo build --ignore-rust-version`.
 
 ## 0001-string-concat-fast-path.patch
 
@@ -40,6 +41,38 @@ wrapper type's `hashCode` rule and `Objects.hashCode` for objects; `toString` is
 through the VM's type-keyed resource map (a SipHash lookup and an `Arc` clone). The patch looks it
 up once per thread and keeps it.
 
+## 0004-skip-vector-type-refresh.patch
+
+Every entry into Fast-JIT code ran `refresh_vector_type_ids`, which looks up
+`jdk/internal/vm/vector/VectorSupport` by name through the whole class loader chain (an async
+`RwLock` read per loader, a string conversion and a hash lookup), even in programs that never touch
+the Vector API: about 1,500 instructions per crossing from the interpreter into compiled code. The
+patch remembers the class-state generation (classes linked plus classes initialized, two counters
+the VM already keeps) at the last refresh and skips the refresh while it has not moved. Nothing the
+refresh reads can change in between: a class must be linked before it has a `type_id` and field
+offsets, and initialized before `$assertionsDisabled` holds its value. The two counters are now
+bumped with `Release`, so a thread that sees a new count also sees the linked class and what
+`<clinit>` stored. A skipped refresh could only delay the SIMD fast paths, which fall back to
+bytecode on a `0` entry.
+
+## 0005-inline-cache-on-guard-miss.patch
+
+When the JIT inlines a virtual or interface call for the receiver classes it profiled, a receiver
+of any other class goes to a miss block. That block called `invoke_slow` every time. The slow path
+resolves the method again, fills the call site's inline cache and runs the callee, but nothing read
+that cache afterwards, so every later call with the new class paid the full resolution again
+(about 2 µs here) until a background Tier-2 recompile replaced the code (about a second on this
+machine; Tier-2 allows two attempts per method). The patch makes the miss block probe the site's own
+inline cache first, with the same direct, PIC and megamorphic checks `emit_invoke` emits, and call
+the cached compiled target; `invoke_slow` runs only when the cache has no entry for the class.
+
+## 0006-ahash-for-jit-method-maps.patch
+
+`fast_cache` (compiled code by method) is read twice on every call from the register interpreter
+into compiled code, and `fast_invocations` counts calls to methods not yet compiled. Both are keyed
+by method pointers and used SipHash; the patch switches them to ahash, which the VM already uses for
+similar maps. `evict_cache_for_unloaded` now accepts any hasher.
+
 ## Measured
 
 On a 2-core cloud machine with JDK 21's class library (rerun on the owner's machine with Java 25):
@@ -58,6 +91,22 @@ that returns null, float and double formatting) and `RecordRules` (every primiti
 NaN, nulls, arrays, nested, empty and local records, another record class, records as map keys),
 and on all 479 checks of hfc's conformance suite, in both interpreter and JIT modes.
 
+Patches 0004 to 0006, measured against a build with 0001 to 0003 on the same machine (JIT mode,
+best of two runs; workloads in `bench/`, probes written for this):
+
+| Test (JIT mode) | 0001-0003 | 0001-0006 |
+| --- | ---: | ---: |
+| `InlineMiss` workload | 4,622 ms | 535 ms |
+| of which the 2 million calls after a new receiver class arrives | 4,144 ms | 11 ms |
+| `StreamDrive`: stream pipelines, run a few times each | 3,863 ms | 2,899 ms |
+| One million stream elements (`IntStream.range(..).sum()`) | 1,005 ms | 585 ms |
+| Instructions per stream element (Valgrind) | 7,538 | 4,660 |
+| `Reflect` | 3,467 ms | 3,032 ms |
+
+The rest of `InlineMiss` is setting up the first lambda, about 0.5 s (see the suggestions). The
+other workloads changed by less than run-to-run noise (about 10% on this machine). Output still
+matches the real JVM on all 15 workloads and all 479 conformance checks, in both modes.
+
 ## Suggestions for Ristretto, not patched
 
 - A native method call still costs about 2,900 instructions for a 10-instruction job, mostly in
@@ -68,5 +117,23 @@ and on all 479 checks of hfc's conformance suite, in both interpreter and JIT mo
 - In JIT mode, exceptions are about 15 times slower than HotSpot's (1.4 s for 100,000 throws) and
   `Thread.currentThread()` takes about 2.2 µs per call; Minecraft calls it constantly to check which
   thread it is on.
-- `ObjectMethods` and `StringConcatFactory` are two of the JDK's bootstrap methods; the same
-  approach fits `LambdaMetafactory` call sites whose lambdas capture nothing.
+- First-tier compiles run on the thread that needs the code (`compile_fast_eager`), so that thread
+  waits for Cranelift. JEI's Lucene workload compiled 1,458 methods and took 23 s with the JIT
+  against 11 s interpreted, plus 11 s of CPU time on other threads. A game thread would stall
+  the same way while loading. Compiling Tier 1 in the background, as Tier 2 already is, while the
+  interpreter keeps running would avoid it; so would a cheaper Tier 1. Explicit IR verification
+  (`verify_function` on every compile, even in release builds) was 9% of compile time in one
+  profile.
+- Crossing from interpreted code into compiled code is still expensive (frame materialisation,
+  async dispatch): a stream element costs about 4,700 instructions when the loop driving the stream
+  is interpreted and the lambdas it calls are compiled. JDK methods compile after 32 or 128 calls,
+  so a stream's driving loop, reached through rarely-called JDK frames, stays interpreted:
+  `StreamDrive` is still faster in the interpreter (1.9 s) than with the JIT (2.9 s).
+- Linking a lambda call site costs about 10 million instructions (1.9 ms interpreted, 8 ms with the
+  JIT on 2 cores; the JVM takes 0.14 ms), almost all of it running the JDK's
+  `InnerClassLambdaMetafactory` and its bytecode writer in the interpreter. The 13 Minecraft 26.x
+  mods analysed have 13,830 lambda call sites (Twilight Forest alone 4,948); registration code is
+  full of them, so many first run while the game loads. A native `LambdaMetafactory` path that
+  writes the small proxy class directly from the call site's constant-pool entries (falling back to
+  the JDK for serializable lambdas, `invokespecial` and protected cross-package targets, which the
+  JDK itself treats specially) would remove most of that.

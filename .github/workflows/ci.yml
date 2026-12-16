@@ -25,4 +25,4 @@ jobs:
       - name: Run the benchmarks on the JVM (output only, no comparison engines)
         run: |
           CP="$RUNNER_TEMP/cache/bench/bench.jar"
-          python3 bench/run.py --jar "$CP" --jdk "$JAVA_HOME" --engines jvm,jvm-int Sieve Strs Records StrRules RecordRules
+          python3 bench/run.py --jar "$CP" --jdk "$JAVA_HOME" --engines jvm,jvm-int Sieve Strs Records StrRules RecordRules InlineMiss StreamDrive
