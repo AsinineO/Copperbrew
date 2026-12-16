@@ -4,7 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+copperbrew-hostindex = { version = "0.1.0", path = "../copperbrew-hostindex" }
 copperbrew-jar = { version = "0.1.0", path = "../copperbrew-jar" }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
 [[bin]]

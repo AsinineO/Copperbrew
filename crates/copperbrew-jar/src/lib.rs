@@ -3,6 +3,8 @@
 //! mods, access changes, rendering APIs). Nothing here loads or executes mod code.
 
 pub mod check;
+pub mod classfile;
+pub mod mixin;
 pub mod version;
 
 use serde::Serialize;

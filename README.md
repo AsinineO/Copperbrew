@@ -14,7 +14,23 @@ version pack it needs), what it asks of the game (mixins and their kinds, mixin 
 mods, access changes, language providers, OpenGL or Blaze3D rendering, native libraries, nested
 jars), and whether its dependencies are present at a matching version.
 
+Mixin coverage against Horizon: `copperbrew horizon-index <horizon checkout> --out index.json`
+indexes every Horizon function whose doc comment opens with the vanilla method it ports (Horizon's
+house style), with the path a `[[native.mixin]]` row would name and whether Horizon's mixin tool
+accepts it. `copperbrew mixins <folder or jars> --horizon index.json [--rows] [--json]` then reads
+each mod's mixins (targets, kinds, injection points) and reports, per change to a vanilla method:
+reachable today, needs a `replaceable` marker in Horizon, shape refused by the mixin tool, only
+mentioned by a related function, a Java-only construct (lambda body, static initialiser,
+constructor), not found, applied inside the interpreter (another mod's class), or a bridge
+(accessor or invoker). It also names the Horizon mixin kind for each change, or why there is none.
+
 ```
 cargo run --release -p copperbrew-cli -- scan ../jars
+cargo run --release -p copperbrew-cli -- horizon-index ../upstream/horizon --out ../cache/horizon-index.json
+cargo run --release -p copperbrew-cli -- mixins ../jars --horizon ../cache/horizon-index.json --rows
 cargo test
 ```
+
+The index finds ports by doc comment, plus a simple by-name rule, so its counts are a lower bound.
+Horizon's own `tools/port_ledger.py` matches more, but needs the vanilla jar and decompiled sources,
+so it runs on the owner's machine, not in CI.
