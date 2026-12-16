@@ -8,9 +8,9 @@ Island; Twilight Forest, Cloth Config and mezz_config have no mixins). Produced 
 ## Horizon's side
 
 5,946 source files; 8,947 functions open their doc comment with the vanilla method they port.
-6,330 of them can take a native mixin today: 6,563 are in the game crate (`horizon_client`), 10 are
-marked `replaceable` below it, and 826 have a shape the mixin tool refuses (332 inside a generic
-`impl`, 233 generic, 143 taking `impl Trait`, 64 taking `self` by value, and a few others).
+6,330 of them can take a native mixin today: 6,326 of the 6,563 in the game crate (`horizon_client`)
+and the 4 marked `replaceable` below it. 826 have a shape the mixin tool refuses (332 inside a
+generic `impl`, 233 generic, 143 taking `impl Trait`, 64 taking `self` by value, and a few others).
 
 ## The mods' side
 
