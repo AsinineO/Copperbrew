@@ -156,6 +156,28 @@ when it is there, so the JVM said `because "obj" is null` where Ristretto said
 `because "<parameter1>" is null`. The patch looks the slot up in the table at the bytecode offset
 of the instruction that loaded it, as HotSpot does, and keeps the old names as the fallback.
 
+## 0011-type-switch-fast-path.patch
+
+A `switch` with type patterns, record patterns, `case null` or guards compiles to an
+`invokedynamic` on `SwitchBootstraps.typeSwitch`, or `enumSwitch` for such a `switch` over an enum
+type. The call site takes the selector and a restart index (guards that fail restart the match
+after their label) and returns the index of the first matching label. The JDK answers every
+execution through method handles: a chain of guards in JDK 21, a generated class reached through a
+method handle in JDK 22 and later. Ristretto interprets method handles slowly, so one `switch`
+took about 1 ms with JDK 21's class library. The new `instruction/type_switch.rs` reads the call
+site's labels once and matches them directly by the JDK's rules: a `Class` label matches an
+instance (from JDK 23, one equal to the selector's static type matches anything); a `String` label
+an equal string (JDK 21 asks the selector's own `equals`, later JDKs `String.equals`); an `Integer`
+label a `Number` whose `intValue()`, or a `Character` whose value, equals it; a qualified enum
+constant (`case Color.RED`, a dynamic constant javac builds with `EnumDesc.of`) the constant of
+that name whose declaring class is that class; an `enumSwitch` label the constant with that name,
+or the enum class itself. The restart index is checked as the JDK checks it
+(`IndexOutOfBoundsException`). Call sites with primitive-type labels (a preview feature) or
+anything unexpected keep the JDK's path, which reports errors as before.
+`RISTRETTO_NO_SWITCH_FAST_PATH=1` turns it off. The new `SwitchRules` workload covers every label
+kind, guards and restarts, nested record patterns, arrays, interfaces, enums with constant bodies
+and with their own field called `name`, and qualified enum constants.
+
 ## Measured
 
 On a 2-core cloud machine with JDK 21's class library (rerun on the owner's machine with Java 25):
@@ -220,6 +242,19 @@ Before 0009, `ReflectRules` differed from the JVM on 9 lines with native accesso
 missing conversions); after 0009 and 0010 it matches the JVM on every line with and without them,
 in both modes, as do the other 16 workloads and all 479 conformance checks (also with native
 accessors on).
+
+Patch 0011 (interpreter, JDK 21's class library; real JVM with `-Xint`):
+
+| Test | JDK's path | Patch 0011 | Real JVM |
+| --- | ---: | ---: | ---: |
+| One type-pattern `switch` over 9 kinds of object | 948 µs | 4.4 µs | 1.6 µs |
+| One pattern `switch` over an enum | 834 µs | 2.8 µs | 1.0 µs |
+| `SwitchRules` workload | 60.8 s | 0.59 s | 0.27 s |
+
+Output matches the real JVM on all 18 workloads (`SwitchRules` included) and all 479 conformance
+checks, in both modes. With Java 25 the JDK's path is one generated method reached through a method
+handle, so the gain there should be smaller but still large (a method-handle call costs about
+15 µs in Ristretto); measure it on the owner's machine.
 
 ## Suggestions for Ristretto, not patched
 

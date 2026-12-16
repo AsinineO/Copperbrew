@@ -16,8 +16,8 @@ python bench/run.py --jar <classpath printed above> --engines jvm,jvm-int,ristre
     --ristretto ../upstream/ristretto/target/release/java \
     --hfc ../upstream/hfc/target/release/examples/hfc_bench \
     --out ../cache/bench/results.json Sieve Mandel Alloc Colls Strs Streams Records Threads Reflect \
-    StrRules RecordRules InlineMiss StreamDrive LambdaRules ReflectRules cb.modlib.JeiLucene \
-    cb.modlib.KotlinJson
+    StrRules RecordRules InlineMiss StreamDrive LambdaRules ReflectRules SwitchRules \
+    cb.modlib.JeiLucene cb.modlib.KotlinJson
 ```
 
 On Windows, `run.py` reports peak memory only if `psutil` is installed (`pip install psutil`).
@@ -27,10 +27,10 @@ Ristretto finds the Java class library through `RISTRETTO_JDK_<version>_HOME` (s
 for hfc; `scripts/setup_upstream.py` puts it in place through `patches/hfc/0001`, then build it in
 `../upstream/hfc` with `cargo build --release -p hfc-runtime --example hfc_bench`.
 
-`StrRules`, `RecordRules`, `LambdaRules` and `ReflectRules` are correctness workloads: edge cases
-of string concatenation, of records' `equals`, `hashCode` and `toString`, of lambdas and method
-references, and of core reflection (`Method.invoke`, `Constructor.newInstance`, `Field`), compared
-line by line with the real JVM. Run `ReflectRules` a second time with
+`StrRules`, `RecordRules`, `LambdaRules`, `ReflectRules` and `SwitchRules` are correctness
+workloads: edge cases of string concatenation, of records' `equals`, `hashCode` and `toString`, of
+lambdas and method references, of core reflection (`Method.invoke`, `Constructor.newInstance`,
+`Field`), and of pattern-matching `switch`, compared line by line with the real JVM. Run `ReflectRules` a second time with
 `--java-arg=-Djdk.reflect.useNativeAccessorOnly=true`, the setting Copperbrew's runtime uses.
 
 `InlineMiss` and `StreamDrive` test Ristretto's JIT rather than its interpreter. `InlineMiss` has a
