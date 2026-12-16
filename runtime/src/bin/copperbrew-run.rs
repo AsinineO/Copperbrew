@@ -4,7 +4,8 @@
 //!   copperbrew-run link --cp EXTRA.jar[:...] MODS_FOLDER        (load each Fabric mod's entrypoint classes)
 //!
 //! `--java 25` picks the Java class library (default 25); set `RISTRETTO_JDK_25_HOME` to a local JDK
-//! to avoid a download. For `link`, put the Minecraft client jar and its libraries on `--cp` to see
+//! to avoid a download. `--mh-reflection` runs `Method.invoke` through method handles, as the JDK
+//! does by default, instead of the faster native accessors. For `link`, put the Minecraft client jar and its libraries on `--cp` to see
 //! how far mods get; without them, entrypoints fail at the first Minecraft or loader class, and the
 //! report names it.
 
@@ -13,7 +14,9 @@ use std::io::Read;
 use std::path::PathBuf;
 
 fn usage() -> ! {
-    eprintln!("usage: copperbrew-run call --cp JARS CLASS [METHOD] | copperbrew-run link [--cp JARS] MODS_FOLDER [--java N]");
+    eprintln!(
+        "usage: copperbrew-run call --cp JARS CLASS [METHOD] | copperbrew-run link [--cp JARS] MODS_FOLDER [--java N] [--mh-reflection]"
+    );
     std::process::exit(2)
 }
 
@@ -21,19 +24,30 @@ fn usage() -> ! {
 async fn main() {
     let mut args = std::env::args().skip(1);
     let command = args.next().unwrap_or_else(|| usage());
-    let (mut cp, mut java, mut rest) = (Vec::<PathBuf>::new(), "25".to_string(), Vec::<String>::new());
+    let (mut cp, mut java, mut rest) = (
+        Vec::<PathBuf>::new(),
+        "25".to_string(),
+        Vec::<String>::new(),
+    );
+    let mut native_reflection = true;
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--cp" => cp.extend(std::env::split_paths(&args.next().unwrap_or_else(|| usage()))),
+            "--cp" => cp.extend(std::env::split_paths(
+                &args.next().unwrap_or_else(|| usage()),
+            )),
             "--java" => java = args.next().unwrap_or_else(|| usage()),
+            "--mh-reflection" => native_reflection = false,
             _ => rest.push(a),
         }
     }
     match command.as_str() {
         "call" => {
             let class = rest.first().cloned().unwrap_or_else(|| usage());
-            let method = rest.get(1).cloned().unwrap_or_else(|| "run()Ljava/lang/String;".to_string());
-            let runtime = start(cp, java).await;
+            let method = rest
+                .get(1)
+                .cloned()
+                .unwrap_or_else(|| "run()Ljava/lang/String;".to_string());
+            let runtime = start(cp, java, native_reflection).await;
             let start = std::time::Instant::now();
             match runtime.call_static_string(&class, &method).await {
                 Ok(out) => {
@@ -59,11 +73,13 @@ async fn main() {
             jars.sort();
             let mut class_path = cp.clone();
             class_path.extend(jars.iter().cloned());
-            let runtime = start(class_path, java).await;
+            let runtime = start(class_path, java, native_reflection).await;
             let (mut ok, mut failed) = (0, 0);
             for jar in &jars {
                 let name = jar.file_name().unwrap().to_string_lossy().to_string();
-                let Some(json) = read_entry(jar, "fabric.mod.json") else { continue };
+                let Some(json) = read_entry(jar, "fabric.mod.json") else {
+                    continue;
+                };
                 for (kind, class) in fabric_entrypoints(&json) {
                     match runtime.try_link(&class).await {
                         Ok(None) => {
@@ -87,8 +103,12 @@ async fn main() {
     }
 }
 
-async fn start(class_path: Vec<PathBuf>, java_version: String) -> Runtime {
-    match Runtime::start(&RuntimeConfig { class_path, java_version }).await {
+async fn start(class_path: Vec<PathBuf>, java_version: String, native_reflection: bool) -> Runtime {
+    let config = RuntimeConfig {
+        native_reflection,
+        ..RuntimeConfig::new(class_path, java_version)
+    };
+    match Runtime::start(&config).await {
         Ok(r) => r,
         Err(e) => {
             eprintln!("the VM did not start: {e}");

@@ -34,7 +34,8 @@ project/
 - `bench/`: interpreter workloads and `run.py`, which compares engines with the real JVM.
 - `runtime/`: the start of M1, a separate workspace on Ristretto: `copperbrew-run call` runs a
   static method, `copperbrew-run link` tries to load each Fabric mod's entrypoint classes and names
-  what is missing. See `runtime/README.md`.
+  what is missing. It turns on the JDK's native reflection accessors (`--mh-reflection` turns them
+  off). See `runtime/README.md`.
 - `scripts/setup_upstream.py` clones hfc, Horizon, Pumpkin and Ristretto at the pinned commits in
   `upstream.json` and applies `patches/`; `scripts/build_bench.py` builds the benchmark jars.
 - GitHub Actions (`.github/workflows/ci.yml`) builds and tests the tools on every push.
@@ -46,7 +47,9 @@ project/
 - Ristretto patches (`patches/ristretto/README.md`, all ready to offer upstream): 0001 string
   joining and 0002 record methods (37 and 227 times faster in the interpreter), 0003 cheaper
   safepoints, 0004 to 0006 JIT fixes (a per-call class lookup, a 2 µs slow path after an inlining
-  guard misses, slow hashing), 0007 lambda call sites linked in Rust (12 times faster to set up).
+  guard misses, slow hashing), 0007 lambda call sites linked in Rust (12 times faster to set up),
+  0009 native reflection checks and converts arguments as the JVM does (so the runtime can use it:
+  `Method.invoke` 12 times faster), 0010 helpful NullPointerException messages name variables.
   Output matches the JVM on every workload and conformance check in both modes. The patches are
   generated from clean source by `patches/ristretto/stages/`; give any second Ristretto checkout
   its own `CARGO_TARGET_DIR`, because cargo reuses build outputs across checkouts of one crate.
@@ -56,7 +59,9 @@ project/
   Minecraft (`...-vanilla-calls.md`: the bridge must work at the level of objects, not methods),
   interpreters (`...-interpreters.md`), Pumpkin worldgen (`...-pumpkin-worldgen.md`), hfc's
   built-ins (`...-hfc-builtins.md`), Ristretto's JIT and lambdas (`...-ristretto-jit.md`:
-  compiles block the calling thread; lambda set-up fixed by patch 0007).
+  compiles block the calling thread; lambda set-up fixed by patch 0007), Ristretto's reflection
+  (`...-ristretto-reflection.md`: method handles cost about 550,000 instructions per reflective
+  field read, which every field access takes on Java 25; caching is the fix).
 
 ## Next steps (first session on the owner's PC)
 
@@ -69,8 +74,11 @@ Ask the owner before installing anything; explain each step in plain words.
    mismatched dependencies, duplicate mods, jars built for newer Minecraft than 26.3).
 4. Build Ristretto with Rust 1.100.1 (the setup script skips `0000` unless given `--old-rust`) and
    rerun the benchmarks with Java 25 in both modes (`bench/README.md`), including `InlineMiss`,
-   `StreamDrive`, `LambdaRules` and JEI's Lucene, to see whether the JIT pays off on this machine's
-   cores. Then apply the experimental `patches/ristretto/0008` (background compiles), rebuild and
+   `StreamDrive`, `LambdaRules`, `ReflectRules` (also with
+   `--java-arg=-Djdk.reflect.useNativeAccessorOnly=true`) and JEI's Lucene, to see whether the JIT
+   pays off on this machine's cores. Run Ristretto's unit tests for the patched files
+   (`cargo test -p ristretto_intrinsics` with `RISTRETTO_JDK_25_HOME` set), which could not run in
+   the cloud without Java 25. Then apply the experimental `patches/ristretto/0008` (background compiles), rebuild and
    rerun: if it helps here, add it to `upstream.json`. Record the results in `docs/results/` and
    the plan.
 5. Find the owner's Minecraft 26.3 game files (from the launcher; never commit or upload them), run

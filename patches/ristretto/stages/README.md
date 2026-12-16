@@ -3,8 +3,8 @@
 Each `stageN_*.py` makes one patch's changes to a Ristretto source tree by exact text replacement,
 asserting that the text it replaces is there; `lambda.rs` is the new file patch 0007 adds.
 `make_patches.sh` applies the stages in order to a scratch checkout, formats the changed files
-with `rustfmt`, commits each stage and writes `0001` to `0008` (`0008` is experimental and is not
-listed in `upstream.json`):
+with `rustfmt`, commits each stage and writes `0001` to `0010` (`0008` is experimental and is not
+listed in `upstream.json`; the others do not depend on it):
 
 ```
 git -C ../upstream/ristretto worktree add --detach ../ristretto-stages

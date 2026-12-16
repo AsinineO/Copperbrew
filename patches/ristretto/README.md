@@ -123,6 +123,39 @@ change; measure it on a machine with more cores before applying it by default:
 git -C ../upstream/ristretto apply ../../copperbrew/patches/ristretto/0008-background-first-tier-compile.patch
 ```
 
+## 0009-native-reflection-arguments.patch
+
+`Method.invoke` and `Constructor.newInstance` end in `NativeMethodAccessorImpl.invoke0` and
+`NativeConstructorAccessorImpl.newInstance0` (or their `sun/reflect` and
+`DirectMethodHandleAccessor$NativeAccessor` twins) when the JDK uses its native accessors: while
+the VM starts, and always with `-Djdk.reflect.useNativeAccessorOnly=true`. In Ristretto's
+interpreter these are about 12 times faster per call than the JDK's method-handle accessors, and
+they skip the method-handle set-up the JDK does on each method's first reflective call (most of a
+second here). But Ristretto's versions trusted their arguments. A wrong argument count, a `null`
+or a `String` for an `int`, or a `long` for an `int` reached the callee as a broken frame and
+came out as an `InternalError`; an `int` for a `long` or `double` was not widened; an `Integer`
+was accepted for a `boolean`; and loading the parameter and return types ran their static
+initializers. The patch makes both accessors behave as HotSpot's (`Reflection::invoke`): the
+declaring class is initialized and the parameter and return types are only loaded; the argument
+count must match ("wrong number of arguments"); a primitive parameter takes its wrapper or one
+whose value widens to it (JLS 5.1.2) and gets the unboxed, widened value, while `null` is an
+`IllegalArgumentException` without a message and anything else is "argument type mismatch"; a
+reference parameter takes `null` or an instance of its type; and `newInstance0` throws
+`InstantiationException` for an abstract class or an interface.
+
+The new `ReflectRules` workload checks these rules and more (dispatch, receivers, constructors,
+fields, class initialization) against the JVM in both reflection modes. Copperbrew's runtime turns
+the native accessors on (`runtime/`).
+
+## 0010-npe-local-variable-names.patch
+
+Helpful `NullPointerException` messages (JEP 358) name the variable that was null. Ristretto
+called every parameter `<parameterN>` and every other local `<localN>`, even when the class file
+has a `LocalVariableTable`, which the JDK's own classes and most mods do. HotSpot uses the table
+when it is there, so the JVM said `because "obj" is null` where Ristretto said
+`because "<parameter1>" is null`. The patch looks the slot up in the table at the bytecode offset
+of the instruction that loaded it, as HotSpot does, and keeps the old names as the fallback.
+
 ## Measured
 
 On a 2-core cloud machine with JDK 21's class library (rerun on the owner's machine with Java 25):
@@ -172,8 +205,34 @@ Against the 0001-0006 build (JIT mode, best of two runs): `Strs` 1,314 to 781 ms
 `Streams` 2,003 to 1,545 ms. Output matches the real JVM on all 16 workloads, `LambdaRules`
 included, and on all 479 conformance checks, in both modes.
 
+Patches 0009 and 0010: what the native accessors they make safe are worth, in the interpreter
+(`-Xint` for both VMs; "native" is `-Djdk.reflect.useNativeAccessorOnly=true`, "handles" the
+JDK's default method-handle accessors):
+
+| Test | Ristretto, handles | Ristretto, native | JVM, handles | JVM, native |
+| --- | ---: | ---: | ---: | ---: |
+| 20,000 `Method.invoke` calls of a static method | 1,863 ms | 147 ms | 21 ms | 12 ms |
+| `ReflectRules` workload | 1,513 ms | 428 ms | 113 ms | 63 ms |
+| `Reflect` workload (one `Method.invoke`; the rest is method handles) | 4,040 ms | 2,171 ms | 120 ms | 80 ms |
+| 20,000 `Field.getInt` calls (fields use handles either way) | 1,953 ms | 1,582 ms | 17 ms | 16 ms |
+
+Before 0009, `ReflectRules` differed from the JVM on 9 lines with native accessors (crashes and
+missing conversions); after 0009 and 0010 it matches the JVM on every line with and without them,
+in both modes, as do the other 16 workloads and all 479 conformance checks (also with native
+accessors on).
+
 ## Suggestions for Ristretto, not patched
 
+- Method handles are interpreted in Rust by walking each `LambdaForm` and reading the Java
+  objects that describe it (`MemberName`, `NamedFunction`, `MethodType`) field by field, by name,
+  on every call: about 550,000 instructions for one `Field.getInt` through the JDK's
+  method-handle field accessor (80 µs; 0.9 µs on the JVM's interpreter) and 107,000 for a plain
+  `invokeExact`. Field lookups by name are about a fifth of that, `malloc` another fifth, and
+  converting Java strings to Rust strings, cloning object handles and rooting them most of the
+  rest. JDK 25 has no native field accessors, so this is the path every reflective field access
+  takes on Minecraft's Java. Caching each `MemberName`'s resolved target and each `LambdaForm`'s
+  steps (invalidated when the collector runs, or held by the objects themselves) would remove most
+  of it.
 - A native method call still costs about 2,900 instructions for a 10-instruction job, mostly in
   the async dispatch path: the dispatch futures are large and get copied on each call (about 670
   instructions of `memcpy` per call), and `service_safepoints` runs twice per loop iteration. A

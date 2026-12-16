@@ -18,6 +18,24 @@ pub struct RuntimeConfig {
     /// The Java release whose class library to use (25 for Minecraft 26.x). Ristretto finds it
     /// through `RISTRETTO_JDK_<version>_HOME`, or downloads it.
     pub java_version: String,
+    /// Run `Method.invoke` and `Constructor.newInstance` through the VM's native accessors
+    /// (`-Djdk.reflect.useNativeAccessorOnly=true`) instead of method handles: about 12 times
+    /// faster per call in Ristretto's interpreter, with no method-handle set-up on first use.
+    /// Needs Ristretto patch 0009, which makes those accessors check and convert arguments as the
+    /// JVM does. Field access is not affected.
+    pub native_reflection: bool,
+}
+
+impl RuntimeConfig {
+    /// A configuration with the given classpath and Java release, and native reflection on.
+    #[must_use]
+    pub fn new(class_path: Vec<PathBuf>, java_version: String) -> Self {
+        Self {
+            class_path,
+            java_version,
+            native_reflection: true,
+        }
+    }
 }
 
 /// A running VM.
@@ -34,10 +52,13 @@ impl Runtime {
     /// # Errors
     /// If the VM cannot start, for example when the Java class library is missing.
     pub async fn start(config: &RuntimeConfig) -> Result<Self> {
-        let configuration = ConfigurationBuilder::new()
+        let mut builder = ConfigurationBuilder::new()
             .class_path(ClassPath::from(&config.class_path))
-            .java_version(config.java_version.clone())
-            .build()?;
+            .java_version(config.java_version.clone());
+        if config.native_reflection {
+            builder = builder.add_system_property("jdk.reflect.useNativeAccessorOnly", "true");
+        }
+        let configuration = builder.build()?;
         let vm = VM::new(configuration).await?;
         Ok(Self { vm })
     }
@@ -99,15 +120,25 @@ impl Runtime {
         let text = |value: Value| async move {
             let s = self
                 .vm
-                .try_invoke("java.lang.String", "valueOf(Ljava/lang/Object;)Ljava/lang/String;", &[value])
+                .try_invoke(
+                    "java.lang.String",
+                    "valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+                    &[value],
+                )
                 .await
                 .ok()?;
             s.as_string().ok()
         };
-        let mut out = text(throwable.clone()).await.unwrap_or_else(|| "an exception".to_string());
+        let mut out = text(throwable.clone())
+            .await
+            .unwrap_or_else(|| "an exception".to_string());
         if let Ok(cause) = self
             .vm
-            .try_invoke("java.lang.Throwable", "getCause()Ljava/lang/Throwable;", &[throwable])
+            .try_invoke(
+                "java.lang.Throwable",
+                "getCause()Ljava/lang/Throwable;",
+                &[throwable],
+            )
             .await
             && !cause.is_null()
             && let Some(cause_text) = text(cause).await
@@ -123,7 +154,11 @@ impl Runtime {
     /// hands one back.
     async fn java_string(&self, s: &str) -> Result<Value> {
         self.vm
-            .try_invoke("java.lang.String", "valueOf(Ljava/lang/Object;)Ljava/lang/String;", &[s])
+            .try_invoke(
+                "java.lang.String",
+                "valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+                &[s],
+            )
             .await
     }
 }
@@ -131,7 +166,12 @@ impl Runtime {
 /// A short description of a failure, with the Java exception's message when there is one.
 fn describe(error: &Error) -> String {
     let text = error.to_string();
-    text.lines().next().unwrap_or(&text).chars().take(300).collect()
+    text.lines()
+        .next()
+        .unwrap_or(&text)
+        .chars()
+        .take(300)
+        .collect()
 }
 
 /// The entrypoint classes a mod declares: Fabric's `entrypoints` (all kinds) or Forge/NeoForge's
@@ -144,7 +184,10 @@ pub fn fabric_entrypoints(fabric_mod_json: &str) -> Vec<(String, String)> {
     if let Some(points) = v["entrypoints"].as_object() {
         for (kind, list) in points {
             for item in list.as_array().into_iter().flatten() {
-                let value = item.as_str().map(str::to_string).or_else(|| item["value"].as_str().map(str::to_string));
+                let value = item
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| item["value"].as_str().map(str::to_string));
                 if let Some(value) = value {
                     // `pkg.Class::field` or `pkg.Class::method` names a member; the class is before `::`.
                     let class = value.split("::").next().unwrap_or(&value).to_string();
@@ -165,6 +208,12 @@ mod tests {
         let json = r#"{"entrypoints":{"main":["a.B"],"client":[{"adapter":"kotlin","value":"c.D::INSTANCE"}]}}"#;
         let mut e = fabric_entrypoints(json);
         e.sort();
-        assert_eq!(e, vec![("client".into(), "c.D".into()), ("main".into(), "a.B".into())]);
+        assert_eq!(
+            e,
+            vec![
+                ("client".into(), "c.D".into()),
+                ("main".into(), "a.B".into())
+            ]
+        );
     }
 }

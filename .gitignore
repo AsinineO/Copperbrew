@@ -3,3 +3,5 @@ target/
 /upstream/
 /cache/
 *.jar
+__pycache__/
+*.pyc

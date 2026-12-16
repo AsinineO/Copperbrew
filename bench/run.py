@@ -8,6 +8,9 @@ JVM's output is the oracle: an engine whose output differs is wrong, however fas
         --ristretto PATH/TO/ristretto/java --hfc PATH/TO/hfc-bench --jdk /usr/lib/jvm/java-21-openjdk-amd64 \
         --out cache/bench/results.json Sieve Mandel Alloc ...
 
+`--java-arg` passes an option such as `-Djdk.reflect.useNativeAccessorOnly=true` to every engine
+except hfc.
+
 Engines:
   jvm            the JDK's java, JIT on (the reference for output, and the speed ceiling)
   jvm-int        the JDK's java -Xint (a mature interpreter, for interpreter-to-interpreter speed)
@@ -31,15 +34,16 @@ def command(engine, args, workload):
     cp = args.jar
     main = ["cb.bench.Main", workload]
     java = os.path.join(args.jdk, "bin", "java.exe" if os.name == "nt" else "java")
+    extra = list(args.java_arg or [])
     if engine == "jvm":
-        return [java, "-cp", cp] + main, CLEAN_ENV
+        return [java] + extra + ["-cp", cp] + main, CLEAN_ENV
     if engine == "jvm-int":
-        return [java, "-Xint", "-cp", cp] + main, CLEAN_ENV
+        return [java, "-Xint"] + extra + ["-cp", cp] + main, CLEAN_ENV
     if engine in ("ristretto", "ristretto-int"):
         env = dict(CLEAN_ENV, JAVA_VERSION=args.java_version)
         env[f"RISTRETTO_JDK_{args.java_version}_HOME"] = args.jdk
         flags = ["-Xint"] if engine == "ristretto-int" else []
-        return [args.ristretto] + flags + ["--classpath", cp] + main, env
+        return [args.ristretto] + flags + extra + ["--classpath", cp] + main, env
     if engine == "hfc":
         image = os.path.join(args.jdk, "lib", "modules")
         jars = []
@@ -137,6 +141,8 @@ def main():
     ap.add_argument("--ristretto")
     ap.add_argument("--hfc")
     ap.add_argument("--engines", default="jvm,jvm-int")
+    ap.add_argument("--java-arg", action="append", metavar="ARG",
+                    help="extra option for every engine but hfc, e.g. -Djdk.reflect.useNativeAccessorOnly=true (repeatable)")
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--out")
     ap.add_argument("workloads", nargs="+")

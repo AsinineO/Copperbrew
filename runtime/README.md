@@ -16,6 +16,13 @@ target/release/copperbrew-run link --java 25 --cp <minecraft client jar>:<its li
 `--java` picks the Java class library; set `RISTRETTO_JDK_25_HOME` to a local Java 25 JDK, or
 Ristretto downloads one. Ristretto's audio feature is off (Minecraft's sound is the game engine's).
 
+The runtime sets `jdk.reflect.useNativeAccessorOnly=true`, so `Method.invoke` and
+`Constructor.newInstance` call their targets directly instead of through method handles, which
+Ristretto interprets slowly: about 12 times faster per call, with no set-up on first use. Ristretto
+patch 0009 makes these accessors check and convert arguments exactly as the JVM does; without it,
+do not use them. `--mh-reflection` goes back to the JDK's default. Field access always goes through
+method handles on Java 25 and is still slow (`docs/results/2026-12-16-ristretto-reflection.md`).
+
 ## What `link` reported on 16 December 2026 (2-core cloud machine, Java 21 only)
 
 - The 26.x mods stop at `UnsupportedClassVersionError: class file version 69.0 is not supported by

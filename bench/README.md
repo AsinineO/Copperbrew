@@ -16,7 +16,7 @@ python bench/run.py --jar <classpath printed above> --engines jvm,jvm-int,ristre
     --ristretto ../upstream/ristretto/target/release/java \
     --hfc ../upstream/hfc/target/release/examples/hfc_bench \
     --out ../cache/bench/results.json Sieve Mandel Alloc Colls Strs Streams Records Threads Reflect \
-    StrRules RecordRules InlineMiss StreamDrive LambdaRules cb.modlib.JeiLucene \
+    StrRules RecordRules InlineMiss StreamDrive LambdaRules ReflectRules cb.modlib.JeiLucene \
     cb.modlib.KotlinJson
 ```
 
@@ -27,9 +27,11 @@ Ristretto finds the Java class library through `RISTRETTO_JDK_<version>_HOME` (s
 for hfc; `scripts/setup_upstream.py` puts it in place through `patches/hfc/0001`, then build it in
 `../upstream/hfc` with `cargo build --release -p hfc-runtime --example hfc_bench`.
 
-`StrRules`, `RecordRules` and `LambdaRules` are correctness workloads: edge cases of string
-concatenation, of records' `equals`, `hashCode` and `toString`, and of lambdas and method
-references, compared line by line with the real JVM.
+`StrRules`, `RecordRules`, `LambdaRules` and `ReflectRules` are correctness workloads: edge cases
+of string concatenation, of records' `equals`, `hashCode` and `toString`, of lambdas and method
+references, and of core reflection (`Method.invoke`, `Constructor.newInstance`, `Field`), compared
+line by line with the real JVM. Run `ReflectRules` a second time with
+`--java-arg=-Djdk.reflect.useNativeAccessorOnly=true`, the setting Copperbrew's runtime uses.
 
 `InlineMiss` and `StreamDrive` test Ristretto's JIT rather than its interpreter. `InlineMiss` has a
 call site that meets a new receiver class after its method was compiled (Ristretto patch 0005).

@@ -1,0 +1,196 @@
+diff --git a/ristretto_intrinsics/src/java/lang/nullpointerexception.rs b/ristretto_intrinsics/src/java/lang/nullpointerexception.rs
+index 9b3e5d7..1bf351e 100644
+--- a/ristretto_intrinsics/src/java/lang/nullpointerexception.rs
++++ b/ristretto_intrinsics/src/java/lang/nullpointerexception.rs
+@@ -3,7 +3,7 @@ use ristretto_classfile::Constant;
+ use ristretto_classfile::FieldType;
+ use ristretto_classfile::JAVA_17;
+ use ristretto_classfile::VersionSpecification::GreaterThanOrEqual;
+-use ristretto_classfile::attributes::Instruction;
++use ristretto_classfile::attributes::{Attribute, Instruction};
+ use ristretto_classfile::{JavaStr, JavaString};
+ use ristretto_classloader::Value;
+ use ristretto_macros::intrinsic_method;
+@@ -150,8 +150,8 @@ struct NpeAnalyzer<T: Send + Sync> {
+ 
+ #[derive(Debug, Clone)]
+ enum Source {
+-    /// Local variable index
+-    Local(usize),
++    /// Local variable slot, and the bytecode offset of the instruction that loaded it
++    Local(usize, usize),
+     /// Explicit "this" reference
+     This,
+     /// Field access, with optional receiver source
+@@ -236,18 +236,18 @@ impl<T: Send + Sync> NpeAnalyzer<T> {
+                 }
+ 
+                 Instruction::Aload_0 if is_instance_method => stack.push(Source::This),
+-                Instruction::Aload_0 | Instruction::Iload_0 => stack.push(Source::Local(0)),
+-                Instruction::Aload_1 | Instruction::Iload_1 => stack.push(Source::Local(1)),
+-                Instruction::Aload_2 | Instruction::Iload_2 => stack.push(Source::Local(2)),
+-                Instruction::Aload_3 | Instruction::Iload_3 => stack.push(Source::Local(3)),
++                Instruction::Aload_0 | Instruction::Iload_0 => stack.push(Source::Local(0, pc)),
++                Instruction::Aload_1 | Instruction::Iload_1 => stack.push(Source::Local(1, pc)),
++                Instruction::Aload_2 | Instruction::Iload_2 => stack.push(Source::Local(2, pc)),
++                Instruction::Aload_3 | Instruction::Iload_3 => stack.push(Source::Local(3, pc)),
+                 Instruction::Aload(0) | Instruction::Aload_w(0) if is_instance_method => {
+                     stack.push(Source::This);
+                 }
+                 Instruction::Aload(idx) | Instruction::Iload(idx) => {
+-                    stack.push(Source::Local(usize::from(*idx)));
++                    stack.push(Source::Local(usize::from(*idx), pc));
+                 }
+                 Instruction::Aload_w(idx) | Instruction::Iload_w(idx) => {
+-                    stack.push(Source::Local(usize::from(*idx)));
++                    stack.push(Source::Local(usize::from(*idx), pc));
+                 }
+                 Instruction::Fload(_)
+                 | Instruction::Fload_0
+@@ -672,8 +672,8 @@ impl<T: Send + Sync> NpeAnalyzer<T> {
+     fn source_expression(&self, source: &Source, depth: usize) -> Option<String> {
+         let next = depth.checked_sub(1)?;
+         match source {
+-            Source::Local(idx) => Some(
+-                self.get_local_name(*idx)
++            Source::Local(idx, pc) => Some(
++                self.get_local_name(*idx, *pc)
+                     .unwrap_or_else(|| format!("<local{idx}>")),
+             ),
+             Source::This => Some("this".to_string()),
+@@ -700,12 +700,15 @@ impl<T: Send + Sync> NpeAnalyzer<T> {
+         }
+     }
+ 
+-    /// Get the local variable name for a given index.
++    /// Get the name of the local variable in slot `index`, loaded at bytecode offset `pc`.
+     ///
+-    /// According to the JVM specification, when a local variable is a method parameter
+-    /// and no debug information is available, it should be named `<parameterN>` where N
+-    /// is the 1-based parameter index.
+-    fn get_local_name(&self, index: usize) -> Option<String> {
++    /// The name comes from the method's `LocalVariableTable` when the class file has one, as in
++    /// `HotSpot`. Otherwise, according to the JVM specification, a method parameter is named
++    /// `<parameterN>` where N is the 1-based parameter index.
++    fn get_local_name(&self, index: usize, pc: usize) -> Option<String> {
++        if let Some(name) = self.local_variable_table_name(index, pc) {
++            return Some(name);
++        }
+         // For instance methods, local 0 is 'this', so parameters start at index 1.
+         // For static methods, parameters start at index 0.
+         let param_start_index = usize::from(!self.method.is_static());
+@@ -728,6 +731,35 @@ impl<T: Send + Sync> NpeAnalyzer<T> {
+         None
+     }
+ 
++    /// The name the method's `LocalVariableTable` gives slot `index` at bytecode offset `pc`.
++    fn local_variable_table_name(&self, index: usize, pc: usize) -> Option<String> {
++        let code_attributes =
++            self.method
++                .attributes()
++                .iter()
++                .find_map(|attribute| match attribute {
++                    Attribute::Code { attributes, .. } => Some(attributes),
++                    _ => None,
++                })?;
++        let variable = code_attributes
++            .iter()
++            .filter_map(|attribute| match attribute {
++                Attribute::LocalVariableTable { variables, .. } => Some(variables),
++                _ => None,
++            })
++            .flatten()
++            .find(|variable| {
++                let start = usize::from(variable.start_pc);
++                usize::from(variable.index) == index
++                    && (start..start + usize::from(variable.length)).contains(&pc)
++            })?;
++        self.class
++            .constant_pool()
++            .try_get_utf8(variable.name_index)
++            .ok()
++            .map(JavaStr::to_rust_string)
++    }
++
+     fn resolve_field(&self, index: u16) -> (String, String, String) {
+         let constant_pool = self.class.constant_pool();
+         let (class_index, name_and_type_index) = match constant_pool.get(index) {
+@@ -854,10 +886,25 @@ mod tests {
+         let method = class.method(CONSTRUCTOR_NAME, "()V").expect("method");
+         let analyzer = NpeAnalyzer::new(thread, class, method);
+ 
+-        let source = Source::Local(5);
++        let source = Source::Local(5, 0);
+         assert_eq!(analyzer.describe_source(&source), "\"<local5>\"");
+     }
+ 
++    #[tokio::test]
++    async fn test_get_local_name_from_local_variable_table() {
++        let (_vm, thread) = crate::test::thread().await.expect("thread");
++        let class = thread.class("java/lang/Integer").await.expect("class");
++        let method = class
++            .method("parseInt", "(Ljava/lang/String;I)I")
++            .expect("method");
++        let analyzer = NpeAnalyzer::new(thread, class, method);
++
++        assert_eq!(analyzer.get_local_name(0, 0).as_deref(), Some("s"));
++        assert_eq!(analyzer.get_local_name(1, 0).as_deref(), Some("radix"));
++        let source = Source::Field("value".to_string(), Some(Box::new(Source::Local(0, 0))));
++        assert_eq!(analyzer.describe_source(&source), "\"s.value\"");
++    }
++
+     #[tokio::test]
+     async fn test_describe_source_this() {
+         let (_vm, thread) = crate::test::thread().await.expect("thread");
+@@ -887,7 +934,7 @@ mod tests {
+         let method = class.method(CONSTRUCTOR_NAME, "()V").expect("method");
+         let analyzer = NpeAnalyzer::new(thread, class, method);
+ 
+-        let source = Source::Field("myField".to_string(), Some(Box::new(Source::Local(2))));
++        let source = Source::Field("myField".to_string(), Some(Box::new(Source::Local(2, 0))));
+         assert_eq!(analyzer.describe_source(&source), "\"<local2>.myField\"");
+     }
+ 
+@@ -1123,9 +1170,9 @@ mod tests {
+ 
+     #[test]
+     fn test_source_clone_local() {
+-        let source = Source::Local(5);
++        let source = Source::Local(5, 0);
+         let cloned = source;
+-        assert!(matches!(cloned, Source::Local(5)));
++        assert!(matches!(cloned, Source::Local(5, 0)));
+     }
+ 
+     #[test]
+@@ -1160,7 +1207,7 @@ mod tests {
+ 
+     #[test]
+     fn test_source_clone_array_access() {
+-        let source = Source::ArrayAccess(Box::new((Source::Local(1), Source::Integer(2))));
++        let source = Source::ArrayAccess(Box::new((Source::Local(1, 0), Source::Integer(2))));
+         let cloned = source;
+         assert!(matches!(cloned, Source::ArrayAccess(_)));
+     }
+@@ -1181,7 +1228,7 @@ mod tests {
+ 
+     #[test]
+     fn test_source_debug_local() {
+-        let source = Source::Local(3);
++        let source = Source::Local(3, 0);
+         let debug_str = format!("{source:?}");
+         assert!(debug_str.contains("Local"));
+         assert!(debug_str.contains('3'));
+@@ -1239,9 +1286,9 @@ mod tests {
+         let method = class.method(CONSTRUCTOR_NAME, "()V").expect("method");
+         let analyzer = NpeAnalyzer::new(thread, class, method);
+ 
+-        assert!(analyzer.get_local_name(0).is_none());
+-        assert!(analyzer.get_local_name(1).is_none());
+-        assert!(analyzer.get_local_name(100).is_none());
++        assert!(analyzer.get_local_name(0, 0).is_none());
++        assert!(analyzer.get_local_name(1, 0).is_none());
++        assert!(analyzer.get_local_name(100, 0).is_none());
+     }
+ 
+     #[tokio::test]
