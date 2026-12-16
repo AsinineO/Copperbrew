@@ -34,8 +34,10 @@ def head(path):
 
 def clone(repo, dest):
     print(f"  cloning {repo['url']} ...")
-    # A partial clone fetches file contents only for the commit checked out: much smaller.
-    git("clone", "--filter=blob:none", "--no-checkout", repo["url"], str(dest))
+    # A partial clone fetches file contents only for the commit checked out: much smaller. Line
+    # endings stay as committed (LF), whatever Git for Windows is set to, so the patches apply.
+    git("clone", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "--filter=blob:none",
+        "--no-checkout", repo["url"], str(dest))
     git("checkout", "--quiet", repo["commit"], cwd=dest)
 
 

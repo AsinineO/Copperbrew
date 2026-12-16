@@ -1,0 +1,4 @@
+# Patches and shell scripts keep LF line endings on every system (Git for Windows converts text
+# files to CRLF by default), so `git apply` and bash read them as written.
+*.patch -text
+*.sh text eol=lf

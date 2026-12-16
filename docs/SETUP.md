@@ -41,7 +41,9 @@ prompts in the browser window that opens.
 
 - **Git**, to fetch and save the code.
 - **Rust**, through `rustup`. Ristretto needs Rust 1.100.1; `rustup` picks it up automatically from
-  Ristretto's own settings.
+  Ristretto's own settings. On Windows, Rust also needs Microsoft's C++ build tools: the `rustup`
+  installer offers to install them (choose "Desktop development with C++"). On Linux, a C compiler
+  (`build-essential` on Debian or Ubuntu) does the same job.
 - **Java 25** (a JDK), for compiling the test programs and as the reference Minecraft uses. Your
   Minecraft launcher already has a Java 25 runtime; Claude Code can use that one for running.
 - **Python 3**, for the benchmark runner.
@@ -52,5 +54,6 @@ or `cache` is ever uploaded.
 
 ## 5. Your machine
 
-32 GB of memory is plenty. Building Horizon (125 Rust crates) takes a while the first time, from
+32 GB of memory is plenty. Keep about 40 GB of disk free: Ristretto's build output alone takes
+about 5 GB, Copperbrew's runtime about 1 GB more, and Horizon's several times that. Building Horizon (125 Rust crates) takes a while the first time, from
 several minutes to half an hour depending on the processor; later builds are much faster.
