@@ -23,4 +23,24 @@ these patches are offered under the same terms and should go upstream.
   constants in the recipe, key the plan cache on the existing call-site cache instead of the class
   pointer, and read the environment switch once rather than per call.
 
-Apply with `git apply` from the Ristretto checkout, 0000 first if needed.
+- `0002-record-methods-fast-path.patch` (on top of 0001): records' `equals`, `hashCode` and
+  `toString` are `invokedynamic` calls to `java.lang.runtime.ObjectMethods`, which Ristretto ran
+  as a method-handle chain on every call. The patch reads each call site's record class,
+  component names and component fields once, and does the work directly with `ObjectMethods`'s
+  rules: `hashCode` as `31 * h + hash(component)`, floats and doubles compared and hashed by their
+  canonical bits (so `-0.0` differs from `0.0` and every NaN is equal), objects through
+  `Objects.equals` and `Objects.hashCode`, and `toString` as `Name[a=1, b=2]`. It also moves the
+  per-value formatting into one helper shared with 0001. Set `RISTRETTO_NO_RECORD_FAST_PATH=1` to
+  turn it off.
+
+  Measured: the Records workload went from 84.1 s to 0.55 s in interpreter mode and from 85.5 s to
+  0.63 s in JIT mode. A new edge-case workload (`RecordRules`: every primitive type, `-0.0`, NaN,
+  nulls, arrays, nested, empty and local records, a different record class, records as `HashMap`
+  keys) matches the real JVM line for line, as do all other workloads and hfc's 479 checks in both
+  modes.
+
+  Before upstreaming: compare classes by identity (class and loader), not by name, in `equals`;
+  the same plan-cache keying as 0001; `getSimpleName` is approximated from the class name (right
+  for nested and local records, not checked for hidden classes).
+
+Apply with `git apply` from the Ristretto checkout, in order (0000 only if needed).
