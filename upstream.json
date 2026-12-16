@@ -11,7 +11,9 @@
         "patches/ristretto/0002-record-methods-fast-path.patch",
         "patches/ristretto/0003-cache-exit-state.patch"
       ],
-      "old_rust_patches": ["patches/ristretto/0000-build-with-rust-1.97.patch"],
+      "old_rust_patches": [
+        "patches/ristretto/0000-build-with-rust-1.97.patch"
+      ],
       "needs_rust": "1.100.1"
     },
     {
@@ -19,7 +21,9 @@
       "url": "https://github.com/lyricalfrog3/horizon-fabric-compatibility.git",
       "commit": "6ec2a32b6140411e41d8a91bd734da5fa9da2dd4",
       "licence": "MIT",
-      "patches": ["patches/hfc/0001-bench-runner-without-horizon.patch"],
+      "patches": [
+        "patches/hfc/0001-bench-runner-without-horizon.patch"
+      ],
       "note": "The patch drops hfc's two crates that need its Horizon submodule, so its interpreter and the hfc_bench runner build alone. Skip it (--no-patches hfc) to work on hfc fully, then run `git submodule update --init` in hfc."
     },
     {
@@ -27,7 +31,9 @@
       "url": "https://github.com/horizon-rust/horizon.git",
       "commit": "20a7c9e7e4e04b085e98e07473d93a3a9b5a8e1e",
       "licence": "LGPL-3.0",
-      "patches": []
+      "patches": [
+        "patches/horizon/0001-replaceable-markers-for-copperbrew-mods.patch"
+      ]
     },
     {
       "name": "Pumpkin",
