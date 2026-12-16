@@ -11,7 +11,7 @@ Forest" (https://claude.ai/artifact/H4Xshb93uRBBnBAygwvCvx). Follow it; record n
 project/
   jars/        mod jars from the owner (read only)
   copperbrew/  this repository
-  upstream/    clones of hfc, Horizon and Pumpkin, for reference and patching
+  upstream/    clones of hfc, Horizon, Pumpkin and Ristretto, for reference and patching
   cache/       runtime caches built during testing
 ```
 
@@ -28,8 +28,9 @@ project/
 
 ## Current state
 
-- M0 analyser: `copperbrew scan` (jar facts and dependency checks), `copperbrew horizon-index` and
-  `copperbrew mixins` (mixin coverage against Horizon). See README.
+- M0 analyser: `copperbrew scan` (jar facts and dependency checks), `copperbrew horizon-index`,
+  `copperbrew mixins` (mixin coverage against Horizon) and `copperbrew calls` (Minecraft and loader
+  members each mod calls, against Horizon). See README.
 - `bench/`: interpreter workloads and `run.py`, which compares engines with the real JVM.
 - Results so far: `docs/results/`. Decision for M1: build the interpreter on Ristretto
   (theseus-rs/ristretto); speed up its invokedynamic and method-handle paths and offer the work
