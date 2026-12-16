@@ -28,4 +28,11 @@ project/
 
 ## Current state
 
-- M0 analyser: `cargo run --release -p copperbrew-cli -- scan ../jars` (see README).
+- M0 analyser: `copperbrew scan` (jar facts and dependency checks), `copperbrew horizon-index` and
+  `copperbrew mixins` (mixin coverage against Horizon). See README.
+- `bench/`: interpreter workloads and `run.py`, which compares engines with the real JVM.
+- Results so far: `docs/results/`. Decision for M1: build the interpreter on Ristretto
+  (theseus-rs/ristretto); speed up its invokedynamic and method-handle paths and offer the work
+  upstream. Recheck the benchmarks with Minecraft's Java 25 runtime on this machine.
+- Ristretto pins Rust 1.100.1; with an older toolchain it needs `RUSTC_BOOTSTRAP=1` and the fixes
+  listed in `docs/results/2026-12-16-interpreters.md`. Prefer installing Rust 1.100.1.
