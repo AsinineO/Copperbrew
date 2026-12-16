@@ -12,7 +12,8 @@
         "patches/ristretto/0003-cache-exit-state.patch",
         "patches/ristretto/0004-skip-vector-type-refresh.patch",
         "patches/ristretto/0005-inline-cache-on-guard-miss.patch",
-        "patches/ristretto/0006-ahash-for-jit-method-maps.patch"
+        "patches/ristretto/0006-ahash-for-jit-method-maps.patch",
+        "patches/ristretto/0007-lambda-metafactory-fast-path.patch"
       ],
       "old_rust_patches": [
         "patches/ristretto/0000-build-with-rust-1.97.patch"

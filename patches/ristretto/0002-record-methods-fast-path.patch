@@ -29,10 +29,10 @@ index edde9f8..162d7f2 100644
                  let call_site = resolve_call_site_for_class_file(
                      &thread,
 diff --git a/ristretto_vm/src/instruction/invokedynamic.rs b/ristretto_vm/src/instruction/invokedynamic.rs
-index cf6b676..ec69261 100644
+index 12bc0db..edbd8e9 100644
 --- a/ristretto_vm/src/instruction/invokedynamic.rs
 +++ b/ristretto_vm/src/instruction/invokedynamic.rs
-@@ -1193,6 +1193,239 @@ pub(crate) async fn concat_fast(
+@@ -1226,6 +1226,280 @@ pub(crate) async fn concat_fast(
      new_java_string(thread, out).await
  }
  
@@ -74,7 +74,9 @@ index cf6b676..ec69261 100644
 +        return None;
 +    }
 +    cached_plan(&RECORD_PLANS, class, method_index, || {
-+        build_record_plan(class, class_file, method_index).ok().flatten()
++        build_record_plan(class, class_file, method_index)
++            .ok()
++            .flatten()
 +    })
 +}
 +
@@ -108,9 +110,19 @@ index cf6b676..ec69261 100644
 +    if args.len() < 2 {
 +        return Ok(None);
 +    }
-+    let record_class = constant_pool.try_get_class(args[0])?.to_str_lossy().to_string();
-+    let names = constant_pool.try_get_string(args[1])?.to_str_lossy().to_string();
-+    let names: Vec<&str> = if names.is_empty() { vec![] } else { names.split(';').collect() };
++    let record_class = constant_pool
++        .try_get_class(args[0])?
++        .to_str_lossy()
++        .to_string();
++    let names = constant_pool
++        .try_get_string(args[1])?
++        .to_str_lossy()
++        .to_string();
++    let names: Vec<&str> = if names.is_empty() {
++        vec![]
++    } else {
++        names.split(';').collect()
++    };
 +    if names.len() != args.len() - 2 {
 +        return Ok(None);
 +    }
@@ -125,16 +137,27 @@ index cf6b676..ec69261 100644
 +            constant_pool.try_get_name_and_type(*field_name_and_type)?;
 +        components.push(RecordComponent {
 +            name: name.encode_utf16().collect(),
-+            field: constant_pool.try_get_utf8(*field_name_index)?.to_str_lossy().to_string(),
++            field: constant_pool
++                .try_get_utf8(*field_name_index)?
++                .to_str_lossy()
++                .to_string(),
 +            field_type: FieldType::parse(
-+                &constant_pool.try_get_utf8(*field_descriptor_index)?.to_str_lossy(),
++                &constant_pool
++                    .try_get_utf8(*field_descriptor_index)?
++                    .to_str_lossy(),
 +            )?,
 +        });
 +    }
 +    // `Class.getSimpleName()` for a nested or local record: after the last '$', without the
 +    // digits javac puts before a local class's name.
-+    let after = record_class.rsplit(['/', '$']).next().unwrap_or(&record_class);
-+    let simple_name = after.trim_start_matches(|c: char| c.is_ascii_digit()).encode_utf16().collect();
++    let after = record_class
++        .rsplit(['/', '$'])
++        .next()
++        .unwrap_or(&record_class);
++    let simple_name = after
++        .trim_start_matches(|c: char| c.is_ascii_digit())
++        .encode_utf16()
++        .collect();
 +    Ok(Some(RecordPlan {
 +        method,
 +        simple_name,
@@ -145,12 +168,20 @@ index cf6b676..ec69261 100644
 +
 +/// `Float.floatToIntBits`: every NaN becomes the canonical NaN.
 +fn float_bits(value: f32) -> u32 {
-+    if value.is_nan() { 0x7fc0_0000 } else { value.to_bits() }
++    if value.is_nan() {
++        0x7fc0_0000
++    } else {
++        value.to_bits()
++    }
 +}
 +
 +/// `Double.doubleToLongBits`: every NaN becomes the canonical NaN.
 +fn double_bits(value: f64) -> u64 {
-+    if value.is_nan() { 0x7ff8_0000_0000_0000 } else { value.to_bits() }
++    if value.is_nan() {
++        0x7ff8_0000_0000_0000
++    } else {
++        value.to_bits()
++    }
 +}
 +
 +/// The record's component values, read before any Java call so no object view is held across one.
@@ -201,7 +232,11 @@ index cf6b676..ec69261 100644
 +                )]
 +                let field_hash = match &component.field_type {
 +                    FieldType::Base(BaseType::Boolean) => {
-+                        if value.as_i32()? != 0 { 1231 } else { 1237 }
++                        if value.as_i32()? != 0 {
++                            1231
++                        } else {
++                            1237
++                        }
 +                    }
 +                    FieldType::Base(BaseType::Long) => {
 +                        let bits = value.as_i64()?.cast_unsigned();
@@ -214,7 +249,11 @@ index cf6b676..ec69261 100644
 +                    }
 +                    FieldType::Base(_) => value.as_i32()?,
 +                    _ => thread
-+                        .try_invoke("java/util/Objects", "hashCode(Ljava/lang/Object;)I", &[value.clone()])
++                        .try_invoke(
++                            "java/util/Objects",
++                            "hashCode(Ljava/lang/Object;)I",
++                            &[value.clone()],
++                        )
 +                        .await?
 +                        .as_i32()?,
 +                };
@@ -243,7 +282,9 @@ index cf6b676..ec69261 100644
 +            for ((component, a), b) in plan.components.iter().zip(&fields).zip(&other_fields) {
 +                let equal = match &component.field_type {
 +                    FieldType::Base(BaseType::Long) => a.as_i64()? == b.as_i64()?,
-+                    FieldType::Base(BaseType::Float) => float_bits(a.as_f32()?) == float_bits(b.as_f32()?),
++                    FieldType::Base(BaseType::Float) => {
++                        float_bits(a.as_f32()?) == float_bits(b.as_f32()?)
++                    }
 +                    FieldType::Base(BaseType::Double) => {
 +                        double_bits(a.as_f64()?) == double_bits(b.as_f64()?)
 +                    }
@@ -272,7 +313,7 @@ index cf6b676..ec69261 100644
  /// Executes the `invokedynamic` JVM instruction for dynamic method invocation.
  ///
  /// The `invokedynamic` instruction is how Java supports dynamic languages and lambda
-@@ -1234,6 +1467,12 @@ pub(crate) async fn invokedynamic(
+@@ -1267,6 +1541,12 @@ pub(crate) async fn invokedynamic(
          stack.push(result)?;
          return Ok(ExecutionResult::Continue);
      }

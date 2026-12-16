@@ -1,10 +1,10 @@
-# Ristretto's JIT: three fixes and what is left (16 December 2026)
+# Ristretto's JIT and lambdas: four fixes and what is left (16 December 2026)
 
 Why Ristretto's JIT mode ran some workloads slower than its interpreter, measured on a 2-core cloud
 machine with JDK 21's class library, Ristretto 7f6924f with patches 0001 to 0003 as the baseline.
 Rerun on the owner's machine with Java 25 (`bench/README.md`).
 
-## Fixed (patches 0004 to 0006, `patches/ristretto/README.md`)
+## Fixed (patches 0004 to 0007, `patches/ristretto/README.md`)
 
 1. Every entry into compiled code looked up the Vector API classes by name through the class
    loader chain, under async locks: about 1,500 instructions each time, in programs that never use
@@ -17,9 +17,18 @@ Rerun on the owner's machine with Java 25 (`bench/README.md`).
 3. Two maps read on every call from interpreted into compiled code used a slow hash. Patch 0006
    switches them to the fast one the VM already uses elsewhere.
 
-Together: stream elements cost 4,660 instructions instead of 7,538, `StreamDrive` takes 2.9 s
-instead of 3.9 s and `InlineMiss` 0.5 s instead of 4.6 s. Every output still matches the real JVM
-(15 workloads, 479 conformance checks, interpreter and JIT).
+4. Setting up a lambda call site the first time ran the JDK's own Java code that writes a small
+   class for each lambda: about 10 million instructions, 1.9 ms in the interpreter against
+   0.14 ms on the JVM. Patch 0007 writes that class directly in Rust from the call site's
+   constants and defines it the way the JDK does. 400 new call sites now take 74 ms instead of
+   888 ms in the interpreter (the JVM's interpreter: 70 ms), and the program's first lambda 5 ms
+   instead of 96 ms. Call sites the JDK treats specially (serializable lambdas and a few others)
+   keep the JDK's path.
+
+Together, against the 0001-0003 build: stream elements cost 4,660 instructions instead of 7,538;
+with the JIT, `Streams` takes 1.6 s instead of 2.3 s, `StreamDrive` 2.5 s instead of 3.9 s, Kotlin's
+JSON 1.5 s instead of 2.3 s and `InlineMiss` 0.09 s instead of 4.6 s. Every output still matches the
+real JVM (16 workloads, `LambdaRules` included, and 479 conformance checks, interpreter and JIT).
 
 ## Left to do
 
@@ -29,10 +38,10 @@ instead of 3.9 s and `InlineMiss` 0.5 s instead of 4.6 s. Every output still mat
   whenever new code gets hot. The fix is to compile in the background while the interpreter keeps
   running (Ristretto already does this for its second tier). This is the next Ristretto patch to
   write, with measurements on the owner's machine, which has more and faster cores.
-- **Lambda call sites are slow to set up.** The first run of each lambda call site costs about
-  10 million instructions: 1.9 ms in the interpreter and 8 ms with the JIT here, against 0.14 ms on
-  the JVM. Nearly all of it is the JDK's own Java code that writes a small class for each lambda,
-  running in the interpreter. The 13 Minecraft 26.x mods analysed contain these call sites:
+- **Lambda set-up with the JIT on.** Patch 0007 brought a new lambda call site down to 0.19 ms
+  in the interpreter, but with the JIT it still takes 1.6 ms here, because the JDK methods that
+  define each class get compiled on the calling thread (the first point). The 13 Minecraft 26.x
+  mods analysed contain these call sites, so this matters while the game loads:
 
   | Mod | Lambda sites | String joins | Record methods |
   | --- | ---: | ---: | ---: |
@@ -48,12 +57,9 @@ instead of 3.9 s and `InlineMiss` 0.5 s instead of 4.6 s. Every output still mat
   | TerraBlender, Better End Island, mezz_config, GlitchCore | 902 | 126 | 180 |
   | **Total** | **13,830** | **2,947** | **2,450** |
 
-  Minecraft's own code adds more. If half of these mods' sites run while the game loads, that is
-  13 s of set-up in the interpreter and 55 s with the JIT on this machine, before Minecraft's own.
-  A Ristretto path that writes the lambda's class
-  directly in Rust, from the call site's constant-pool entries, would cut it to a small fraction,
-  the same way patches 0001 and 0002 handle string joins and record methods. String joins and
-  record methods are already fast.
+  Minecraft's own code adds more. Before patch 0007, half of these mods' sites would have cost
+  13 s of set-up in the interpreter and 55 s with the JIT on this machine; now about 1.3 s and
+  11 s. Background compiling should bring the JIT figure close to the interpreter's.
 - **Crossing from interpreted into compiled code is still expensive**, so a stream whose driving
   loop stays interpreted (the JDK compiles its own methods only after 32 or 128 calls) runs faster
   with the JIT off: `StreamDrive` takes 1.9 s in the interpreter and 2.9 s with the JIT.

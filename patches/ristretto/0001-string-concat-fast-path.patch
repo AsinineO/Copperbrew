@@ -30,7 +30,7 @@ index 0648490..edde9f8 100644
                      &thread,
                      &caller_class,
 diff --git a/ristretto_vm/src/instruction/invokedynamic.rs b/ristretto_vm/src/instruction/invokedynamic.rs
-index 71ae7cc..cf6b676 100644
+index 71ae7cc..12bc0db 100644
 --- a/ristretto_vm/src/instruction/invokedynamic.rs
 +++ b/ristretto_vm/src/instruction/invokedynamic.rs
 @@ -143,7 +143,8 @@ use ristretto_intrinsics::java::lang::invoke::methodhandlenatives::{
@@ -43,7 +43,7 @@ index 71ae7cc..cf6b676 100644
  use tracing::debug;
  
  /// **Step 1.3** Resolve the `CONSTANT_InvokeDynamic_info` entry at that index
-@@ -912,6 +913,286 @@ async fn invoke_call_site_bootstrap(
+@@ -912,6 +913,319 @@ async fn invoke_call_site_bootstrap(
      Ok(site)
  }
  
@@ -72,7 +72,9 @@ index 71ae7cc..cf6b676 100644
 +    let key = (Arc::as_ptr(class) as usize, method_index);
 +    let plans = plans.get_or_init(Default::default);
 +    if let Some((owner, plan)) = plans.lock().ok()?.get(&key)
-+        && owner.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, class))
++        && owner
++            .upgrade()
++            .is_some_and(|owner| Arc::ptr_eq(&owner, class))
 +    {
 +        return plan.clone();
 +    }
@@ -99,7 +101,8 @@ index 71ae7cc..cf6b676 100644
 +    let (bootstrap_index, name_and_type_index) =
 +        get_bootstrap_method_attribute_name_and_type(constant_pool, method_index)?;
 +    let bootstrap = get_bootstrap_method_attribute(class, class_file, bootstrap_index)?;
-+    let (_, reference_index) = constant_pool.try_get_method_handle(bootstrap.bootstrap_method_ref)?;
++    let (_, reference_index) =
++        constant_pool.try_get_method_handle(bootstrap.bootstrap_method_ref)?;
 +    let Ok((class_index, reference_name_and_type)) =
 +        constant_pool.try_get_method_ref(*reference_index)
 +    else {
@@ -108,11 +111,18 @@ index 71ae7cc..cf6b676 100644
 +    if constant_pool.try_get_class(*class_index)?.to_str_lossy() != bootstrap_class {
 +        return Ok(None);
 +    }
-+    let (bootstrap_name_index, _) = constant_pool.try_get_name_and_type(*reference_name_and_type)?;
-+    let bootstrap_name = constant_pool.try_get_utf8(*bootstrap_name_index)?.to_str_lossy().to_string();
++    let (bootstrap_name_index, _) =
++        constant_pool.try_get_name_and_type(*reference_name_and_type)?;
++    let bootstrap_name = constant_pool
++        .try_get_utf8(*bootstrap_name_index)?
++        .to_str_lossy()
++        .to_string();
 +    let (site_name_index, site_descriptor_index) =
 +        constant_pool.try_get_name_and_type(name_and_type_index)?;
-+    let site_name = constant_pool.try_get_utf8(*site_name_index)?.to_str_lossy().to_string();
++    let site_name = constant_pool
++        .try_get_utf8(*site_name_index)?
++        .to_str_lossy()
++        .to_string();
 +    let (arg_types, _) =
 +        FieldType::parse_method_descriptor(constant_pool.try_get_utf8(*site_descriptor_index)?)?;
 +    Ok(Some((bootstrap, bootstrap_name, site_name, arg_types)))
@@ -130,11 +140,16 @@ index 71ae7cc..cf6b676 100644
 +        Some(coder) => {
 +            let bytes = backing.as_byte_vec_ref()?;
 +            if coder.as_i32()? == 0 {
-+                Ok(bytes.iter().map(|&byte| u16::from(byte.cast_unsigned())).collect())
++                Ok(bytes
++                    .iter()
++                    .map(|&byte| u16::from(byte.cast_unsigned()))
++                    .collect())
 +            } else {
 +                Ok(bytes
 +                    .chunks_exact(2)
-+                    .map(|pair| u16::from_ne_bytes([pair[0].cast_unsigned(), pair[1].cast_unsigned()]))
++                    .map(|pair| {
++                        u16::from_ne_bytes([pair[0].cast_unsigned(), pair[1].cast_unsigned()])
++                    })
 +                    .collect())
 +            }
 +        }
@@ -171,7 +186,14 @@ index 71ae7cc..cf6b676 100644
 +        }
 +        FieldType::Base(BaseType::Long) => text(out, &value.as_i64()?.to_string()),
 +        FieldType::Base(BaseType::Boolean) => {
-+            text(out, if value.as_i32()? != 0 { "true" } else { "false" });
++            text(
++                out,
++                if value.as_i32()? != 0 {
++                    "true"
++                } else {
++                    "false"
++                },
++            );
 +        }
 +        // A char is one UTF-16 code unit, a surrogate half included.
 +        FieldType::Base(BaseType::Char) => {
@@ -185,13 +207,21 @@ index 71ae7cc..cf6b676 100644
 +        }
 +        FieldType::Base(BaseType::Float) => {
 +            let s = thread
-+                .try_invoke("java/lang/String", "valueOf(F)Ljava/lang/String;", &[value.clone()])
++                .try_invoke(
++                    "java/lang/String",
++                    "valueOf(F)Ljava/lang/String;",
++                    &[value.clone()],
++                )
 +                .await?;
 +            out.extend(java_string_utf16(&s)?);
 +        }
 +        FieldType::Base(BaseType::Double) => {
 +            let s = thread
-+                .try_invoke("java/lang/String", "valueOf(D)Ljava/lang/String;", &[value.clone()])
++                .try_invoke(
++                    "java/lang/String",
++                    "valueOf(D)Ljava/lang/String;",
++                    &[value.clone()],
++                )
 +                .await?;
 +            out.extend(java_string_utf16(&s)?);
 +        }
@@ -244,7 +274,9 @@ index 71ae7cc..cf6b676 100644
 +        return None;
 +    }
 +    cached_plan(&CONCAT_PLANS, class, method_index, || {
-+        build_concat_plan(class, class_file, method_index).ok().flatten()
++        build_concat_plan(class, class_file, method_index)
++            .ok()
++            .flatten()
 +    })
 +}
 +
@@ -320,7 +352,8 @@ index 71ae7cc..cf6b676 100644
 +        match piece {
 +            ConcatPiece::Text(text) => out.extend_from_slice(text),
 +            ConcatPiece::Arg(index) => {
-+                append_java_string(thread, &mut out, &plan.arg_types[*index], &args[*index]).await?;
++                append_java_string(thread, &mut out, &plan.arg_types[*index], &args[*index])
++                    .await?;
 +            }
 +        }
 +    }
@@ -330,7 +363,7 @@ index 71ae7cc..cf6b676 100644
  /// Executes the `invokedynamic` JVM instruction for dynamic method invocation.
  ///
  /// The `invokedynamic` instruction is how Java supports dynamic languages and lambda
-@@ -946,6 +1227,14 @@ pub(crate) async fn invokedynamic(
+@@ -946,6 +1260,14 @@ pub(crate) async fn invokedynamic(
      let thread = frame.thread()?;
      let current_class = frame.class();
  

@@ -73,6 +73,32 @@ into compiled code, and `fast_invocations` counts calls to methods not yet compi
 by method pointers and used SipHash; the patch switches them to ahash, which the VM already uses for
 similar maps. `evict_cache_for_unloaded` now accepts any hasher.
 
+## 0007-lambda-metafactory-fast-path.patch
+
+javac compiles every lambda and method reference into an `invokedynamic` whose bootstrap method is
+`LambdaMetafactory.metafactory`. The JDK links each call site by running
+`InnerClassLambdaMetafactory`, which writes a small class with its bytecode writer and builds method
+handles around it: about 10 million instructions per call site in the interpreter. The new
+`instruction/lambda.rs` writes the same class directly from the call site's constant-pool entries:
+final and synthetic, named `<caller>$$Lambda`, implementing the interface, one private final `arg$N`
+field per captured value, a private constructor that stores them, and the interface method, which
+converts its arguments, calls the target and converts the result by the JDK's rules
+(`TypeConvertingMethodAdapter`: widening, boxing, unboxing through the wrapper or `Number`, casts to
+the instantiated types). The class is defined as the JDK defines its own, as a hidden nestmate of
+the caller held strongly by its loader (`MethodHandles.Lookup.defineHiddenClass` with `NESTMATE` and
+`STRONG`). A call site that captures nothing returns one shared instance, as in the JDK, held in a
+`LAMBDA_INSTANCE$` field (the shape the JDK uses when eager initialization is off). In the JIT, that
+instance, or the compiled constructor for capturing lambdas, goes into the site's inline cache as
+before.
+
+Call sites the JDK treats specially keep the JDK's path: `altMetafactory` (serializable lambdas,
+marker interfaces, bridges), `invokespecial` targets, protected targets in another class, hidden
+callers and targets, interfaces that extend `Serializable`, Java versions before 15, and any call
+site that does not read as expected (the JDK then reports errors as it normally would).
+`RISTRETTO_NO_LAMBDA_FAST_PATH=1` turns it off. The new `LambdaRules` workload checks identity,
+captured values of every type, every kind of method reference, the conversions, exceptions, the
+class's shape (name, synthetic, hidden, final, interfaces, nest host) and the special cases.
+
 ## Measured
 
 On a 2-core cloud machine with JDK 21's class library (rerun on the owner's machine with Java 25):
@@ -107,6 +133,21 @@ The rest of `InlineMiss` is setting up the first lambda, about 0.5 s (see the su
 other workloads changed by less than run-to-run noise (about 10% on this machine). Output still
 matches the real JVM on all 15 workloads and all 479 conformance checks, in both modes.
 
+Patch 0007, with the same build switched off and on (`RISTRETTO_NO_LAMBDA_FAST_PATH`):
+
+| Test | JDK's path | Patch 0007 | Real JVM |
+| --- | ---: | ---: | ---: |
+| First use of 400 new lambda call sites, interpreter | 888 ms | 74 ms | 70 ms (`-Xint`) |
+| The same, JIT mode | 3,832 ms | 645 ms | 57 ms |
+| The program's first lambda, interpreter | 96 ms | 5 ms | 4 ms (`-Xint`) |
+| One million capturing lambdas created, interpreter | 8,986 ms | 1,988 ms | 174 ms (`-Xint`) |
+
+Against the 0001-0006 build (JIT mode, best of two runs): `Strs` 1,314 to 781 ms, `Streams`
+2,178 to 1,583 ms, `Threads` 1,594 to 1,148 ms, `RecordRules` 605 to 189 ms, `InlineMiss` 535 to
+91 ms, `KotlinJson` 2,102 to 1,450 ms and JEI's Lucene 22.6 to 20.8 s; in the interpreter,
+`Streams` 2,003 to 1,545 ms. Output matches the real JVM on all 16 workloads, `LambdaRules`
+included, and on all 479 conformance checks, in both modes.
+
 ## Suggestions for Ristretto, not patched
 
 - A native method call still costs about 2,900 instructions for a 10-instruction job, mostly in
@@ -129,11 +170,7 @@ matches the real JVM on all 15 workloads and all 479 conformance checks, in both
   is interpreted and the lambdas it calls are compiled. JDK methods compile after 32 or 128 calls,
   so a stream's driving loop, reached through rarely-called JDK frames, stays interpreted:
   `StreamDrive` is still faster in the interpreter (1.9 s) than with the JIT (2.9 s).
-- Linking a lambda call site costs about 10 million instructions (1.9 ms interpreted, 8 ms with the
-  JIT on 2 cores; the JVM takes 0.14 ms), almost all of it running the JDK's
-  `InnerClassLambdaMetafactory` and its bytecode writer in the interpreter. The 13 Minecraft 26.x
-  mods analysed have 13,830 lambda call sites (Twilight Forest alone 4,948); registration code is
-  full of them, so many first run while the game loads. A native `LambdaMetafactory` path that
-  writes the small proxy class directly from the call site's constant-pool entries (falling back to
-  the JDK for serializable lambdas, `invokespecial` and protected cross-package targets, which the
-  JDK itself treats specially) would remove most of that.
+- With patch 0007, linking a lambda call site in JIT mode still takes about 1.6 ms here, against
+  0.19 ms in the interpreter: the JDK methods that define the class get hot and are compiled on the
+  calling thread (the first suggestion above). Defining the class directly instead of through
+  `Lookup.defineHiddenClass` would save about 0.08 ms of the 0.19 ms in the interpreter.
