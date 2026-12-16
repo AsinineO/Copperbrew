@@ -70,7 +70,9 @@ Ask the owner before installing anything; explain each step in plain words.
 4. Build Ristretto with Rust 1.100.1 (the setup script skips `0000` unless given `--old-rust`) and
    rerun the benchmarks with Java 25 in both modes (`bench/README.md`), including `InlineMiss`,
    `StreamDrive`, `LambdaRules` and JEI's Lucene, to see whether the JIT pays off on this machine's
-   cores. Record the results in `docs/results/` and the plan.
+   cores. Then apply the experimental `patches/ristretto/0008` (background compiles), rebuild and
+   rerun: if it helps here, add it to `upstream.json`. Record the results in `docs/results/` and
+   the plan.
 5. Find the owner's Minecraft 26.3 game files (from the launcher; never commit or upload them), run
    Horizon's `tools/port_ledger.py build` with them, and rerun `copperbrew mixins` and
    `copperbrew calls` with the vanilla class hierarchy to replace today's lower bounds.
@@ -79,7 +81,6 @@ Ask the owner before installing anything; explain each step in plain words.
    its libraries on `--cp` to see how far each mod's entrypoints get, then start the object-level
    bridge with the Minecraft classes hfc already bridges (`docs/results/2026-12-16-hfc-builtins.md`).
    hfc's Java built-ins do not carry over (it replaces JDK classes with its own objects); further
-   Java speed-ups come from profiling real mods, as patches 0001, 0002 and 0007 did. The measured
-   next Ristretto patch: compile in the background instead of on the calling thread
+   Java speed-ups come from profiling real mods, as patches 0001, 0002 and 0007 did
    (`docs/results/2026-12-16-ristretto-jit.md`).
 7. Record findings in the plan doc after each step.

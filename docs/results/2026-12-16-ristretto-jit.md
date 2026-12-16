@@ -35,9 +35,10 @@ real JVM (16 workloads, `LambdaRules` included, and 479 conformance checks, inte
 - **Compiles block the thread that needs the code.** The first compile of a method runs on the
   calling thread. JEI's Lucene workload compiled 1,458 methods and took 23 s with the JIT against
   11 s in the interpreter. In Minecraft that would be the game thread stalling while it loads and
-  whenever new code gets hot. The fix is to compile in the background while the interpreter keeps
-  running (Ristretto already does this for its second tier). This is the next Ristretto patch to
-  write, with measurements on the owner's machine, which has more and faster cores.
+  whenever new code gets hot. Experimental patch 0008 moves those compiles to Ristretto's
+  background compiler thread: 7% less time over all workloads here, with `LambdaRules` 3 times
+  faster but Lucene only 8%, so on two cores most of the gap is not compile waits. It is not
+  applied by default; measure it on the owner's machine, which has more cores.
 - **Lambda set-up with the JIT on.** Patch 0007 brought a new lambda call site down to 0.19 ms
   in the interpreter, but with the JIT it still takes 1.6 ms here, because the JDK methods that
   define each class get compiled on the calling thread (the first point). The 13 Minecraft 26.x

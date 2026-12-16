@@ -1,0 +1,312 @@
+diff --git a/ristretto_vm/src/jit.rs b/ristretto_vm/src/jit.rs
+index 4791b6b..08f630e 100644
+--- a/ristretto_vm/src/jit.rs
++++ b/ristretto_vm/src/jit.rs
+@@ -425,7 +425,8 @@ struct Tier2Job {
+     jvmti: std::sync::Weak<crate::jvmti::JvmtiManager>,
+     class: Arc<Class>,
+     method: Arc<Method>,
+-    old_fn: Arc<ristretto_jit::fast::FastFunction>,
++    /// The Tier-1 function a Tier-2 job replaces; `None` for a first-tier compile.
++    old_fn: Option<Arc<ristretto_jit::fast::FastFunction>>,
+     generation: usize,
+ }
+ 
+@@ -1519,9 +1520,74 @@ impl Compiler {
+             jvmti: Arc::downgrade(vm.jvmti_manager()),
+             class: class.clone(),
+             method: method.clone(),
+-            old_fn: old_fn.clone(),
++            old_fn: Some(old_fn.clone()),
+             generation,
+         };
++        self.send_background_job(key, job);
++    }
++
++    /// Queues a first-tier compile of `method` on the background compiler thread, so the calling
++    /// thread keeps interpreting instead of waiting for Cranelift, as HotSpot compiles unless
++    /// `-Xbatch` is given. Returns `false` when the method must be compiled now instead: while
++    /// classes may be redefined (the background thread pauses for debuggers and agents) or the VM
++    /// shuts down.
++    #[cfg(all(
++        not(target_family = "wasm"),
++        target_endian = "little",
++        target_pointer_width = "64",
++        not(any(
++            target_arch = "mips",
++            target_arch = "mips64",
++            target_os = "dragonfly",
++            target_os = "solaris"
++        ))
++    ))]
++    fn enqueue_first_tier(&self, vm: &VM, class: &Arc<Class>, method: &Arc<Method>) -> bool {
++        if self.shut_down.load(std::sync::atomic::Ordering::Acquire)
++            || !class.is_linked()
++            || can_redefine_classes(vm)
++        {
++            return false;
++        }
++        let Some(compiler_arc) = vm.compiler_arc() else {
++            return false;
++        };
++        let key = cache_key(method);
++        if !self.tier2_in_flight.insert(key) {
++            return true;
++        }
++        let job = Tier2Job {
++            compiler: Arc::downgrade(compiler_arc),
++            gc: Arc::downgrade(vm.garbage_collector()),
++            method_registry: Arc::clone(vm.method_registry_arc()),
++            reg_vm_cache: Arc::clone(vm.reg_vm_cache_arc()),
++            verify_mode: vm.configuration().verify_mode(),
++            finalization_enabled: ristretto_types::VM::finalization_enabled(vm),
++            jvmti: Arc::downgrade(vm.jvmti_manager()),
++            class: class.clone(),
++            method: method.clone(),
++            old_fn: None,
++            generation: self.generation.load(std::sync::atomic::Ordering::Acquire),
++        };
++        self.send_background_job(key, job);
++        true
++    }
++
++    /// Sends `job` to the background compiler thread, starting the thread on first use. A job
++    /// that cannot be queued (full queue, VM shutting down) is dropped and its method can be
++    /// queued again.
++    #[cfg(all(
++        not(target_family = "wasm"),
++        target_endian = "little",
++        target_pointer_width = "64",
++        not(any(
++            target_arch = "mips",
++            target_arch = "mips64",
++            target_os = "dragonfly",
++            target_os = "solaris"
++        ))
++    ))]
++    fn send_background_job(&self, key: usize, job: Tier2Job) {
+         let tx = {
+             let mut slot = self
+                 .tier2_tx
+@@ -1532,7 +1598,7 @@ impl Compiler {
+                 return;
+             }
+             if slot.is_none() {
+-                let (tx, rx) = std::sync::mpsc::sync_channel::<Tier2Job>(64);
++                let (tx, rx) = std::sync::mpsc::sync_channel::<Tier2Job>(1024);
+                 let _ = std::thread::Builder::new()
+                     .name("ristretto-jit-t2".to_owned())
+                     .stack_size(8 * 1024 * 1024)
+@@ -1550,6 +1616,8 @@ impl Compiler {
+                                 .load(std::sync::atomic::Ordering::Acquire)
+                                 || jvmti.is_active()
+                             {
++                                // Let the method be queued again later.
++                                compiler.tier2_in_flight.remove(&cache_key(&job.method));
+                                 continue;
+                             }
+                             let ctx = InlineContext {
+@@ -1561,11 +1629,11 @@ impl Compiler {
+                                 finalization_enabled: job.finalization_enabled,
+                                 can_redefine_classes: jvmti.is_active(),
+                             };
+-                            compiler.compile_tier2_sync(
++                            compiler.compile_background_sync(
+                                 ctx,
+                                 &job.class,
+                                 &job.method,
+-                                &job.old_fn,
++                                job.old_fn.as_ref(),
+                                 job.generation,
+                             );
+                         }
+@@ -1620,9 +1688,13 @@ impl Compiler {
+         ));
+     }
+ 
+-    /// Executes a synchronous background Tier-2 compilation using accumulated PIC + Register-VM
+-    /// receiver profiles and atomically swaps the optimized function into `fast_cache`,
+-    /// redirecting callers' `CallIc` entries to the new Tier-2 entry point.
++    /// Compiles `method` on the background compiler thread and publishes it in `fast_cache`.
++    ///
++    /// With `old_fn`, this is a Tier-2 recompilation using the accumulated PIC and Register-VM
++    /// receiver profiles: the optimized function atomically replaces `old_fn`, redirecting
++    /// callers' `CallIc` entries to the new Tier-2 entry point. Without it, this is a first-tier
++    /// compile moved off the thread that wanted it (`enqueue_first_tier`), published unless
++    /// another compile of the method got there first.
+     #[cfg(all(
+         not(target_family = "wasm"),
+         target_endian = "little",
+@@ -1634,12 +1706,12 @@ impl Compiler {
+             target_os = "solaris"
+         ))
+     ))]
+-    fn compile_tier2_sync(
++    fn compile_background_sync(
+         &self,
+         ctx: InlineContext<'_>,
+         class: &Arc<Class>,
+         method: &Arc<Method>,
+-        old_fn: &Arc<ristretto_jit::fast::FastFunction>,
++        old_fn: Option<&Arc<ristretto_jit::fast::FastFunction>>,
+         generation: usize,
+     ) {
+         struct InFlightGuard<'a>(&'a dashmap::DashSet<usize>, usize);
+@@ -1656,7 +1728,7 @@ impl Compiler {
+         {
+             return;
+         }
+-        {
++        if old_fn.is_some() {
+             let mut attempts = self.tier2_attempts.entry(key).or_insert(0);
+             if *attempts >= 2 {
+                 return;
+@@ -1678,7 +1750,7 @@ impl Compiler {
+             self,
+             &root_owner,
+             method,
+-            Some(old_fn),
++            old_fn.map(|function| &**function),
+             cha_guard.id(),
+         );
+         let class_ptr = Arc::as_ptr(&root_owner) as usize;
+@@ -1697,34 +1769,69 @@ impl Compiler {
+                 &inliner,
+             )
+         });
+-        let Ok(function) = compiled else {
+-            return;
+-        };
+         let elapsed_ns = compile_started.map_or(0, |s| {
+             u64::try_from(s.elapsed().as_nanos()).unwrap_or(u64::MAX)
+         });
++        let function = match compiled {
++            Ok(function) => function,
++            Err(error) => {
++                if old_fn.is_none() {
++                    // As on the calling thread: remember the failure, so the method stays
++                    // interpreted instead of being queued again.
++                    self.metrics.record_compile(elapsed_ns, 0, false);
++                    log_fast_jit_outcome(class, method, Some(&error));
++                    let _publication = self
++                        .retired_fast_functions
++                        .lock()
++                        .unwrap_or_else(std::sync::PoisonError::into_inner);
++                    if self.generation.load(std::sync::atomic::Ordering::Acquire) == generation
++                        && !cha_guard.finish_is_stale()
++                    {
++                        self.fast_cache.entry(key).or_insert(FastCacheEntry {
++                            declaring_class_ptr: Arc::as_ptr(class) as usize,
++                            inlined_class_ptrs: Vec::new(),
++                            function: None,
++                        });
++                    }
++                }
++                return;
++            }
++        };
+         self.metrics
+             .record_compile(elapsed_ns, method.code().len() as u64, true);
+         let inlined_class_ptrs = collect_inlined_class_ptrs(&function, &inliner);
+         function
+             .ic_table()
+             .retain_owner(Arc::new((root_owner, method.clone())));
+-        let tier2_fn = Arc::new(function);
++        let new_fn = Arc::new(function);
+ 
+         let mut retired = self
+             .retired_fast_functions
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
++        if self.shut_down.load(std::sync::atomic::Ordering::Acquire)
++            || self.generation.load(std::sync::atomic::Ordering::Acquire) != generation
++            || cha_guard.finish_is_stale()
++        {
++            return;
++        }
++        let Some(old_fn) = old_fn else {
++            // First tier: publish unless another compile of the method got there first.
++            self.fast_cache.entry(key).or_insert(FastCacheEntry {
++                declaring_class_ptr: Arc::as_ptr(class) as usize,
++                inlined_class_ptrs,
++                function: Some(new_fn),
++            });
++            drop(retired);
++            log_fast_jit_outcome(class, method, None);
++            return;
++        };
+         let still_matches_old = self
+             .fast_cache
+             .get(&key)
+             .and_then(|entry| entry.function.clone())
+             .is_some_and(|cur| Arc::ptr_eq(&cur, old_fn));
+-        if self.shut_down.load(std::sync::atomic::Ordering::Acquire)
+-            || self.generation.load(std::sync::atomic::Ordering::Acquire) != generation
+-            || cha_guard.finish_is_stale()
+-            || !still_matches_old
+-        {
++        if !still_matches_old {
+             return;
+         }
+         let prev = self.fast_cache.insert(
+@@ -1732,7 +1839,7 @@ impl Compiler {
+             FastCacheEntry {
+                 declaring_class_ptr: Arc::as_ptr(class) as usize,
+                 inlined_class_ptrs,
+-                function: Some(tier2_fn),
++                function: Some(new_fn),
+             },
+         );
+         if let Some(prev_entry) = prev {
+@@ -1895,6 +2002,22 @@ impl Compiler {
+         self.batch_compilation_enabled
+     }
+ 
++    /// Whether `method` waits for, or is in, a first-tier compile on the background thread.
++    #[cfg(all(
++        not(target_family = "wasm"),
++        target_endian = "little",
++        target_pointer_width = "64",
++        not(any(
++            target_arch = "mips",
++            target_arch = "mips64",
++            target_os = "dragonfly",
++            target_os = "solaris"
++        ))
++    ))]
++    pub(crate) fn is_first_tier_queued(&self, method: &Arc<Method>) -> bool {
++        self.tier2_in_flight.contains(&cache_key(method))
++    }
++
+     /// Returns the cached compiled fast-JIT function for `method`, if it has already been compiled.
+     #[cfg(all(
+         not(target_family = "wasm"),
+@@ -2050,6 +2173,13 @@ impl Compiler {
+                 return None;
+             }
+         }
++        // Compile in the background and keep interpreting. `batch_compilation_enabled` is the
++        // configuration's background-compilation switch, which `-Xbatch` turns off. Methods
++        // compiled on first call for their loops still compile now: their first call is often the
++        // only one, and it would otherwise run interpreted while the compile waits in the queue.
++        if !eager && self.batch_compilation_enabled && self.enqueue_first_tier(vm, class, method) {
++            return None;
++        }
+         self.compile_fast_eager(vm, thread, class, method).await
+     }
+ 
+diff --git a/ristretto_vm/src/reg_vm/exec.rs b/ristretto_vm/src/reg_vm/exec.rs
+index 094ecc8..e154483 100644
+--- a/ristretto_vm/src/reg_vm/exec.rs
++++ b/ristretto_vm/src/reg_vm/exec.rs
+@@ -241,6 +241,10 @@ fn can_inline_call_in_reg_vm(
+             if compiler.lookup_fast_compiled(method).is_some() {
+                 return false;
+             }
++            // Compiling in the background: keep interpreting it here until the code is ready.
++            if compiler.is_first_tier_queued(method) {
++                return true;
++            }
+             if compiler.is_fast_rejected(class, method) {
+                 return true;
+             }

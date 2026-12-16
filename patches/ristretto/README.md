@@ -99,6 +99,30 @@ site that does not read as expected (the JDK then reports errors as it normally 
 captured values of every type, every kind of method reference, the conversions, exceptions, the
 class's shape (name, synthetic, hidden, final, interfaces, nest host) and the special cases.
 
+## 0008-background-first-tier-compile.patch (experimental, not applied by default)
+
+Ristretto compiles a method on the thread that needs it, once the method has been called often
+enough, so that thread waits for Cranelift. This patch hands those compiles to the background
+thread Ristretto already runs for Tier 2, while the calling thread keeps interpreting, and lets
+the register interpreter keep inlining a method while its compile is queued. Methods outside the
+JDK that contain a loop still compile at their first call on the calling thread, because that
+call is often the only one. `-Xbatch`, and any VM in which classes may be redefined, keep every
+compile on the calling thread.
+
+A first version that queued every compile made hot-loop workloads 3 to 15 times slower: a method
+waiting in the queue ran slower than in the plain interpreter, because the register interpreter
+stopped inlining it, and loop methods waited behind long queues of JDK methods. With both fixed,
+on this 2-core machine (JIT mode, best of two runs), the 16 workloads take 7% less time in total:
+`LambdaRules` 1,153 to 366 ms, `StrRules` 96 to 67 ms, `Sieve` 77 to 57 ms, JEI's Lucene 24.0 to
+22.0 s, while `Colls`, `Strs`, `Records`, `RecordRules` and `StreamDrive` took 9% to 14% longer,
+about the size of run-to-run noise here. Output matches the JVM on all workloads and all 479
+conformance checks in both modes. One background thread on two cores is the worst case for this
+change; measure it on a machine with more cores before applying it by default:
+
+```
+git -C ../upstream/ristretto apply ../../copperbrew/patches/ristretto/0008-background-first-tier-compile.patch
+```
+
 ## Measured
 
 On a 2-core cloud machine with JDK 21's class library (rerun on the owner's machine with Java 25):
@@ -160,11 +184,11 @@ included, and on all 479 conformance checks, in both modes.
   thread it is on.
 - First-tier compiles run on the thread that needs the code (`compile_fast_eager`), so that thread
   waits for Cranelift. JEI's Lucene workload compiled 1,458 methods and took 23 s with the JIT
-  against 11 s interpreted, plus 11 s of CPU time on other threads. A game thread would stall
-  the same way while loading. Compiling Tier 1 in the background, as Tier 2 already is, while the
-  interpreter keeps running would avoid it; so would a cheaper Tier 1. Explicit IR verification
-  (`verify_function` on every compile, even in release builds) was 9% of compile time in one
-  profile.
+  against 11 s interpreted, plus 11 s of CPU time on other threads. Experimental patch 0008 moves
+  these compiles to the background thread, but on two cores that saved only 8% of Lucene's time, so
+  most of the gap is elsewhere (next point). HotSpot also orders its compile queue by hotness and
+  runs several compiler threads; Ristretto has one. Explicit IR verification (`verify_function` on
+  every compile, even in release builds) was 9% of compile time in one profile.
 - Crossing from interpreted code into compiled code is still expensive (frame materialisation,
   async dispatch): a stream element costs about 4,700 instructions when the loop driving the stream
   is interpreted and the lambdas it calls are compiled. JDK methods compile after 32 or 128 calls,
