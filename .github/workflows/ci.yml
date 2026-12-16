@@ -1,0 +1,28 @@
+# Builds and tests the tools on every push. The runtime (runtime/) needs ../upstream/ristretto and
+# is built on the owner's machine instead. No mod jars or Minecraft files are ever used here.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and test the tools
+        run: cargo test --workspace
+      - name: Check the scripts parse
+        run: python3 -m py_compile bench/run.py scripts/setup_upstream.py scripts/build_bench.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build the benchmark jar
+        run: python3 scripts/build_bench.py --jars /nonexistent --cache "$RUNNER_TEMP/cache"
+      - name: Run the benchmarks on the JVM (output only, no comparison engines)
+        run: |
+          CP="$RUNNER_TEMP/cache/bench/bench.jar"
+          python3 bench/run.py --jar "$CP" --jdk "$JAVA_HOME" --engines jvm,jvm-int Sieve Strs Records StrRules RecordRules
