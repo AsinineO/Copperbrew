@@ -178,6 +178,22 @@ anything unexpected keep the JDK's path, which reports errors as before.
 kind, guards and restarts, nested record patterns, arrays, interfaces, enums with constant bodies
 and with their own field called `name`, and qualified enum constants.
 
+## 0012-boot-loader-resources-by-name.patch
+
+`ClassLoader.getResource("java/lang/Object.class")` returned null in Ristretto, where the JVM
+returns `jrt:/java.base/java/lang/Object.class`, and so did `getResourceAsStream` and
+`getResources` for any class file or resource in the JDK's modules. Ristretto builds the boot
+module layer without registering each system module with the boot loader's Java object; it
+registers a module lazily, the first time `BootLoader.findResource(module, name)` asks for it. A
+plain `getResource(name)` goes through `BootLoader.findResource(name)` instead, which looks the
+resource's package up among the modules already registered, so it found nothing until something
+else had touched that module. Bytecode libraries read JDK class files exactly this way: javassist's
+`ClassPool` (inside YUNG's API) could not find `java.lang.Object`, and Mixin and ASM-based
+transformers do the same. The patch registers the module that holds the resource's package before
+`BootLoader.findResource(name)` and `findResources(name)` run, and leaves the lookup to the JDK's
+code. The new `JavassistBytecode` workload failed with `NotFoundException: java.lang.Object`
+before it and matches the JVM after it.
+
 ## Measured
 
 On a 2-core cloud machine with JDK 21's class library (rerun on the owner's machine with Java 25):
@@ -252,7 +268,8 @@ Patch 0011 (interpreter, JDK 21's class library; real JVM with `-Xint`):
 | `SwitchRules` workload | 60.8 s | 0.59 s | 0.27 s |
 
 Output matches the real JVM on all 18 workloads (`SwitchRules` included) and all 479 conformance
-checks, in both modes. With Java 25 the JDK's path is one generated method reached through a method
+checks, in both modes. With patch 0012 too, so do the two new library workloads (night-config's
+TOML and javassist, bundled in the owner's mods), 20 in all. With Java 25 the JDK's path is one generated method reached through a method
 handle, so the gain there should be smaller but still large (a method-handle call costs about
 15 µs in Ristretto); measure it on the owner's machine.
 

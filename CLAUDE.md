@@ -31,7 +31,8 @@ project/
 - M0 analyser: `copperbrew scan` (jar facts and dependency checks), `copperbrew horizon-index`,
   `copperbrew mixins` (mixin coverage against Horizon) and `copperbrew calls` (Minecraft and loader
   members each mod calls, against Horizon). See README.
-- `bench/`: interpreter workloads and `run.py`, which compares engines with the real JVM.
+- `bench/`: interpreter workloads and `run.py`, which compares engines with the real JVM; four
+  of them run libraries bundled in the owner's mods (Lucene, Kotlin, night-config, javassist).
 - `runtime/`: the start of M1, a separate workspace on Ristretto: `copperbrew-run call` runs a
   static method, `copperbrew-run link` tries to load each Fabric mod's entrypoint classes and names
   what is missing. It turns on the JDK's native reflection accessors (`--mh-reflection` turns them
@@ -50,7 +51,8 @@ project/
   guard misses, slow hashing), 0007 lambda call sites linked in Rust (12 times faster to set up),
   0009 native reflection checks and converts arguments as the JVM does (so the runtime can use it:
   `Method.invoke` 12 times faster), 0010 helpful NullPointerException messages name variables,
-  0011 pattern-matching `switch` call sites matched in Rust (about 200 times faster).
+  0011 pattern-matching `switch` call sites matched in Rust (about 200 times faster), 0012
+  `ClassLoader.getResource` finds the JDK's own class files (javassist and Mixin read them).
   Output matches the JVM on every workload and conformance check in both modes. The patches are
   generated from clean source by `patches/ristretto/stages/`; give any second Ristretto checkout
   its own `CARGO_TARGET_DIR`, because cargo reuses build outputs across checkouts of one crate.
@@ -63,7 +65,10 @@ project/
   compiles block the calling thread; lambda set-up fixed by patch 0007), Ristretto's reflection
   (`...-ristretto-reflection.md`: method handles cost about 550,000 instructions per reflective
   field read, which every field access takes on Java 25; caching is the fix), pattern-matching
-  `switch` (`...-ristretto-switch.md`: about 1 ms per `switch` before patch 0011, 4 µs after).
+  `switch` (`...-ristretto-switch.md`: about 1 ms per `switch` before patch 0011, 4 µs after),
+  libraries from the owner's mods (`...-mod-libraries.md`: night-config and javassist match the
+  JVM after patch 0012; load-time code runs 5 to 8 times slower than the JVM's interpreter, and
+  slower still with the JIT).
 
 ## Next steps (first session on the owner's PC)
 

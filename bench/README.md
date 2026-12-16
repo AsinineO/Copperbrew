@@ -1,9 +1,12 @@
 # Interpreter benchmarks
 
-Small Java workloads (`java/cb/bench`, our own code) and two workloads that call library code
-bundled in mod jars (`modlibs/cb/modlib`: the Lucene search engine inside JEI, and Kotlin's
-standard library and kotlinx.serialization inside Kotlin for Forge). The mod jars are only put on
-the classpath at run time from `../jars`; nothing from them is copied here.
+Small Java workloads (`java/cb/bench`, our own code) and four workloads that call library code
+bundled in mod jars (`modlibs/cb/modlib`): the Lucene search engine inside JEI, Kotlin's standard
+library and kotlinx.serialization inside Kotlin for Forge, night-config's TOML parser and writer
+(inside GlitchCore, Biomes O' Plenty and TerraBlender; NeoForge's configs use it too), and
+javassist (inside YUNG's API). The mod jars are only put on the classpath at run time from
+`../jars`; libraries a mod bundles as a jar inside its own are copied out into
+`../cache/modlibs/nested` for that. Nothing from them is copied into this repository.
 
 `run.py` runs each workload as its own process on each engine, records the workload's own time
 (`time_ms`, measured inside `run()`), wall time and peak memory, and compares every output line with
@@ -17,7 +20,7 @@ python bench/run.py --jar <classpath printed above> --engines jvm,jvm-int,ristre
     --hfc ../upstream/hfc/target/release/examples/hfc_bench \
     --out ../cache/bench/results.json Sieve Mandel Alloc Colls Strs Streams Records Threads Reflect \
     StrRules RecordRules InlineMiss StreamDrive LambdaRules ReflectRules SwitchRules \
-    cb.modlib.JeiLucene cb.modlib.KotlinJson
+    cb.modlib.JeiLucene cb.modlib.KotlinJson cb.modlib.NightConfigToml cb.modlib.JavassistBytecode
 ```
 
 On Windows, `run.py` reports peak memory only if `psutil` is installed (`pip install psutil`).

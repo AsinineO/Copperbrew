@@ -16,7 +16,8 @@
         "patches/ristretto/0007-lambda-metafactory-fast-path.patch",
     "patches/ristretto/0009-native-reflection-arguments.patch",
     "patches/ristretto/0010-npe-local-variable-names.patch",
-    "patches/ristretto/0011-type-switch-fast-path.patch"
+    "patches/ristretto/0011-type-switch-fast-path.patch",
+    "patches/ristretto/0012-boot-loader-resources-by-name.patch"
       ],
       "old_rust_patches": [
         "patches/ristretto/0000-build-with-rust-1.97.patch"

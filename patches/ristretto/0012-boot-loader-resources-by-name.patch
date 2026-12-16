@@ -1,0 +1,134 @@
+diff --git a/ristretto_intrinsics/src/jdk/internal/loader/bootloader.rs b/ristretto_intrinsics/src/jdk/internal/loader/bootloader.rs
+index e5fd818..6495bc6 100644
+--- a/ristretto_intrinsics/src/jdk/internal/loader/bootloader.rs
++++ b/ristretto_intrinsics/src/jdk/internal/loader/bootloader.rs
+@@ -293,6 +293,99 @@ pub async fn find_resource_as_stream<T: Thread + 'static>(
+     Ok(Some(stream))
+ }
+ 
++/// The boot layer module that holds a resource's package, as `Resources.toPackageName` finds the
++/// package: `None` for a resource outside any package or one in no system module.
++fn resource_module<T: Thread + 'static>(thread: &Arc<T>, name: &str) -> Result<Option<String>> {
++    // Resources.toPackageName: what comes before the last '/', when something follows it.
++    let Some((package, rest)) = name.rsplit_once('/') else {
++        return Ok(None);
++    };
++    if package.is_empty() || rest.is_empty() {
++        return Ok(None);
++    }
++    let vm = thread.vm()?;
++    Ok(vm
++        .module_system()
++        .resolved_configuration()
++        .find_module_for_package(package)
++        .map(ToString::to_string))
++}
++
++/// `ClassLoaders.bootLoader()`, the boot loader's Java object.
++async fn boot_loader_object<T: Thread + 'static>(thread: &Arc<T>) -> Result<Value> {
++    thread
++        .try_invoke(
++            "jdk.internal.loader.ClassLoaders",
++            "bootLoader()Ljdk/internal/loader/BuiltinClassLoader;",
++            &[] as &[Value],
++        )
++        .await
++}
++
++/// `ClassLoaders.bootLoader().findResource(name)`, once the module that holds the resource's
++/// package is registered with the boot loader, so `ClassLoader.getResource` finds the JDK's own
++/// class files.
++#[intrinsic_method(
++    "jdk/internal/loader/BootLoader.findResource(Ljava/lang/String;)Ljava/net/URL;",
++    GreaterThanOrEqual(JAVA_11)
++)]
++pub async fn find_resource_by_name<T: Thread + 'static>(
++    thread: Arc<T>,
++    mut parameters: Parameters,
++) -> Result<Option<Value>> {
++    let name_value = parameters.pop()?;
++    if let Some(module_name) = resource_module(&thread, &name_value.as_string()?)? {
++        ensure_boot_module_reference(&thread, &module_name).await?;
++    }
++    let boot_loader = boot_loader_object(&thread).await?;
++    if boot_loader.is_null() {
++        return Ok(Some(Value::Object(None)));
++    }
++    let url = thread
++        .try_invoke(
++            "jdk.internal.loader.BuiltinClassLoader",
++            "findResource(Ljava/lang/String;)Ljava/net/URL;",
++            &[boot_loader, name_value],
++        )
++        .await?;
++    Ok(Some(url))
++}
++
++/// `ClassLoaders.bootLoader().findResources(name)`, once the module that holds the resource's
++/// package is registered with the boot loader.
++#[intrinsic_method(
++    "jdk/internal/loader/BootLoader.findResources(Ljava/lang/String;)Ljava/util/Enumeration;",
++    GreaterThanOrEqual(JAVA_11)
++)]
++pub async fn find_resources_by_name<T: Thread + 'static>(
++    thread: Arc<T>,
++    mut parameters: Parameters,
++) -> Result<Option<Value>> {
++    let name_value = parameters.pop()?;
++    if let Some(module_name) = resource_module(&thread, &name_value.as_string()?)? {
++        ensure_boot_module_reference(&thread, &module_name).await?;
++    }
++    let boot_loader = boot_loader_object(&thread).await?;
++    if boot_loader.is_null() {
++        return thread
++            .try_invoke(
++                "java.util.Collections",
++                "emptyEnumeration()Ljava/util/Enumeration;",
++                &[] as &[Value],
++            )
++            .await
++            .map(Some);
++    }
++    let urls = thread
++        .try_invoke(
++            "jdk.internal.loader.BuiltinClassLoader",
++            "findResources(Ljava/lang/String;)Ljava/util/Enumeration;",
++            &[boot_loader, name_value],
++        )
++        .await?;
++    Ok(Some(urls))
++}
++
+ #[intrinsic_method(
+     "jdk/internal/loader/BootLoader.setBootLoaderUnnamedModule0(Ljava/lang/Module;)V",
+     GreaterThanOrEqual(JAVA_11)
+@@ -311,6 +404,29 @@ pub fn set_boot_loader_unnamed_module_0<T: Thread + 'static>(
+ mod tests {
+     use super::*;
+ 
++    #[tokio::test]
++    async fn test_find_resource_by_name() -> Result<()> {
++        let (_vm, thread) = crate::test::thread().await.expect("thread");
++        let name = "java/lang/Object.class".to_object(&thread).await?;
++        let result = find_resource_by_name(thread, Parameters::new(vec![name])).await?;
++        let url = result.expect("url");
++        assert!(!url.is_null());
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn test_resource_module() -> Result<()> {
++        let (_vm, thread) = crate::test::thread().await.expect("thread");
++        assert_eq!(
++            resource_module(&thread, "java/lang/Object.class")?.as_deref(),
++            Some("java.base")
++        );
++        assert_eq!(resource_module(&thread, "Object.class")?, None);
++        assert_eq!(resource_module(&thread, "java/lang/")?, None);
++        assert_eq!(resource_module(&thread, "no/such/package/X.class")?, None);
++        Ok(())
++    }
++
+     #[tokio::test]
+     async fn test_get_system_package_location() -> Result<()> {
+         let (_vm, thread) = crate::test::thread().await.expect("thread");
