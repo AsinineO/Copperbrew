@@ -1,0 +1,223 @@
+diff --git a/ristretto_vm/src/fast_jit/indy.rs b/ristretto_vm/src/fast_jit/indy.rs
+index 0648490..4a3d742 100644
+--- a/ristretto_vm/src/fast_jit/indy.rs
++++ b/ristretto_vm/src/fast_jit/indy.rs
+@@ -5,7 +5,8 @@ use super::{
+ };
+ use crate::JavaError::NullPointerException;
+ use crate::instruction::{
+-    check_new_target, invoke_method_handle_for_indy, resolve_call_site_for_class_file,
++    check_new_target, concat_fast, concat_plan_for, invoke_method_handle_for_indy,
++    resolve_call_site_for_class_file,
+ };
+ use crate::{Thread, VM};
+ use ristretto_classfile::{
+@@ -100,6 +101,16 @@ pub(super) extern "C" fn jit_fast_invokedynamic_slow(
+                 let indy_desc_str = desc.to_str_lossy().into_owned();
+                 let (param_types, ret_type) = FieldType::parse_method_descriptor(desc)?;
+ 
++                // Fast path for javac's string concatenation (Copperbrew experiment).
++                if let Some(plan) = concat_plan_for(&caller_class, &caller_cf, cp_index) {
++                    let mut parameters = Vec::with_capacity(param_types.len());
++                    for (ft, raw) in param_types.iter().zip(raw_args_for_async.iter().copied()) {
++                        parameters.push(decode_field_bits(&gc, ft, raw as i64));
++                    }
++                    let result = concat_fast(&thread, &plan, &parameters).await?;
++                    return Ok(IndySlowOutcome::Executed { result, ret_type });
++                }
++
+                 let call_site = resolve_call_site_for_class_file(
+                     &thread,
+                     &caller_class,
+diff --git a/ristretto_vm/src/instruction/invokedynamic.rs b/ristretto_vm/src/instruction/invokedynamic.rs
+index 71ae7cc..983cbb1 100644
+--- a/ristretto_vm/src/instruction/invokedynamic.rs
++++ b/ristretto_vm/src/instruction/invokedynamic.rs
+@@ -143,7 +143,8 @@ use ristretto_intrinsics::java::lang::invoke::methodhandlenatives::{
+     LookupModeFlags, check_method_access,
+ };
+ use ristretto_types::Assignable;
+-use std::sync::Arc;
++use std::collections::HashMap;
++use std::sync::{Arc, Mutex, OnceLock};
+ use tracing::debug;
+ 
+ /// **Step 1.3** Resolve the `CONSTANT_InvokeDynamic_info` entry at that index
+@@ -912,6 +913,162 @@ async fn invoke_call_site_bootstrap(
+     Ok(site)
+ }
+ 
++/// One piece of a `javac` string concatenation: literal text, or the nth argument.
++#[derive(Debug)]
++enum ConcatPiece {
++    Text(String),
++    Arg(usize),
++}
++
++/// What a `StringConcatFactory` call site joins, read once from its bootstrap arguments, so that
++/// each execution builds the string directly instead of running the JDK's method-handle chain.
++#[derive(Debug)]
++pub(crate) struct ConcatPlan {
++    pieces: Vec<ConcatPiece>,
++    pub(crate) arg_types: Vec<FieldType>,
++}
++
++type ConcatPlans = Mutex<HashMap<(usize, u16), Option<Arc<ConcatPlan>>>>;
++
++static CONCAT_PLANS: OnceLock<ConcatPlans> = OnceLock::new();
++
++/// The concatenation plan for this call site, if its bootstrap method is `StringConcatFactory`'s
++/// and its recipe uses only what the fast path handles; `None` sends it down the normal path.
++fn concat_plan(frame: &Frame, method_index: u16) -> Option<Arc<ConcatPlan>> {
++    concat_plan_for(frame.class(), &frame.class_file_arc(), method_index)
++}
++
++/// `concat_plan` for callers without a `Frame`, such as the Fast-JIT's invokedynamic slow path.
++pub(crate) fn concat_plan_for(
++    class: &Arc<Class>,
++    class_file: &Arc<ristretto_classfile::ClassFile<'static>>,
++    method_index: u16,
++) -> Option<Arc<ConcatPlan>> {
++    if std::env::var_os("RISTRETTO_NO_CONCAT_FAST_PATH").is_some() {
++        return None;
++    }
++    let key = (Arc::as_ptr(class) as usize, method_index);
++    let plans = CONCAT_PLANS.get_or_init(Default::default);
++    if let Some(plan) = plans.lock().ok()?.get(&key) {
++        return plan.clone();
++    }
++    let plan = build_concat_plan(class, class_file, method_index).ok().flatten().map(Arc::new);
++    plans.lock().ok()?.insert(key, plan.clone());
++    plan
++}
++
++fn build_concat_plan(
++    class: &Class,
++    class_file: &ristretto_classfile::ClassFile<'static>,
++    method_index: u16,
++) -> Result<Option<ConcatPlan>> {
++    let constant_pool = &class_file.constant_pool;
++    let (bootstrap_index, name_and_type_index) =
++        get_bootstrap_method_attribute_name_and_type(constant_pool, method_index)?;
++    let bootstrap = get_bootstrap_method_attribute(class, class_file, bootstrap_index)?;
++    let (_, reference_index) = constant_pool.try_get_method_handle(bootstrap.bootstrap_method_ref)?;
++    let Ok((class_index, reference_name_and_type)) = constant_pool.try_get_method_ref(*reference_index)
++    else {
++        return Ok(None);
++    };
++    if constant_pool.try_get_class(*class_index)?.to_str_lossy() != "java/lang/invoke/StringConcatFactory" {
++        return Ok(None);
++    }
++    let (name_index, _) = constant_pool.try_get_name_and_type(*reference_name_and_type)?;
++    let name = constant_pool.try_get_utf8(*name_index)?.to_str_lossy().to_string();
++    let (_, descriptor_index) = constant_pool.try_get_name_and_type(name_and_type_index)?;
++    let descriptor = constant_pool.try_get_utf8(*descriptor_index)?;
++    let (arg_types, _) = FieldType::parse_method_descriptor(descriptor)?;
++    let mut pieces = vec![];
++    match name.as_str() {
++        "makeConcat" => pieces.extend((0..arg_types.len()).map(ConcatPiece::Arg)),
++        "makeConcatWithConstants" => {
++            let Some(&recipe_index) = bootstrap.arguments.first() else {
++                return Ok(None);
++            };
++            let recipe = constant_pool.try_get_string(recipe_index)?.to_str_lossy().to_string();
++            let mut constants = bootstrap.arguments[1..].iter();
++            let (mut text, mut next_arg) = (String::new(), 0);
++            for c in recipe.chars() {
++                match c {
++                    '\u{1}' => {
++                        if !text.is_empty() {
++                            pieces.push(ConcatPiece::Text(std::mem::take(&mut text)));
++                        }
++                        pieces.push(ConcatPiece::Arg(next_arg));
++                        next_arg += 1;
++                    }
++                    '\u{2}' => {
++                        let Some(&index) = constants.next() else {
++                            return Ok(None);
++                        };
++                        let Ok(constant) = constant_pool.try_get_string(index) else {
++                            return Ok(None);
++                        };
++                        text.push_str(&constant.to_str_lossy());
++                    }
++                    c => text.push(c),
++                }
++            }
++            if !text.is_empty() {
++                pieces.push(ConcatPiece::Text(text));
++            }
++            if next_arg != arg_types.len() {
++                return Ok(None);
++            }
++        }
++        _ => return Ok(None),
++    }
++    Ok(Some(ConcatPlan { pieces, arg_types }))
++}
++
++/// Joins the arguments as `String.valueOf` would, in Rust for primitives and strings, and through
++/// Java for floating-point values (Java's own formatting) and other objects (their `toString`).
++pub(crate) async fn concat_fast(thread: &Arc<Thread>, plan: &ConcatPlan, args: &[Value]) -> Result<Value> {
++    use ristretto_classfile::BaseType;
++    use std::fmt::Write as _;
++    let mut out = String::new();
++    for piece in &plan.pieces {
++        let index = match piece {
++            ConcatPiece::Text(text) => {
++                out.push_str(text);
++                continue;
++            }
++            ConcatPiece::Arg(index) => *index,
++        };
++        let value = &args[index];
++        match &plan.arg_types[index] {
++            FieldType::Base(BaseType::Int | BaseType::Short | BaseType::Byte) => {
++                let _ = write!(out, "{}", value.as_i32()?);
++            }
++            FieldType::Base(BaseType::Long) => {
++                let _ = write!(out, "{}", value.as_i64()?);
++            }
++            FieldType::Base(BaseType::Boolean) => out.push_str(if value.as_i32()? != 0 { "true" } else { "false" }),
++            FieldType::Base(BaseType::Char) => {
++                out.push_str(&String::from_utf16_lossy(&[value.as_i32()? as u16]));
++            }
++            FieldType::Base(BaseType::Float) => {
++                let s = thread.try_invoke("java/lang/String", "valueOf(F)Ljava/lang/String;", &[value.clone()]).await?;
++                out.push_str(&s.as_string()?);
++            }
++            FieldType::Base(BaseType::Double) => {
++                let s = thread.try_invoke("java/lang/String", "valueOf(D)Ljava/lang/String;", &[value.clone()]).await?;
++                out.push_str(&s.as_string()?);
++            }
++            _ if value.is_null() => out.push_str("null"),
++            FieldType::Object(name) if *name == "java/lang/String" => out.push_str(&value.as_string()?),
++            _ => {
++                let s = thread
++                    .try_invoke("java/lang/String", "valueOf(Ljava/lang/Object;)Ljava/lang/String;", &[value.clone()])
++                    .await?;
++                out.push_str(&if s.is_null() { "null".to_string() } else { s.as_string()? });
++            }
++        }
++    }
++    out.to_object(thread).await
++}
++
+ /// Executes the `invokedynamic` JVM instruction for dynamic method invocation.
+ ///
+ /// The `invokedynamic` instruction is how Java supports dynamic languages and lambda
+@@ -946,6 +1103,14 @@ pub(crate) async fn invokedynamic(
+     let thread = frame.thread()?;
+     let current_class = frame.class();
+ 
++    // Fast path for javac's string concatenation (Copperbrew experiment).
++    if let Some(plan) = concat_plan(frame, method_index) {
++        let parameters = stack.drain_last(plan.arg_types.len());
++        let result = concat_fast(&thread, &plan, &parameters).await?;
++        stack.push(result)?;
++        return Ok(ExecutionResult::Continue);
++    }
++
+     debug!(
+         "invokedynamic: Starting for class '{}' at CP index {}",
+         current_class.name(),
