@@ -14,12 +14,20 @@ copied from Fabric Loader. Fabric API itself runs as its original bytecode, like
   registry-sync module arranges with its patches, and freezes them after. `Launch.run()` runs every
   `main` entrypoint, then every `client` (or `server`) one, and returns one report line per
   entrypoint; one failure does not stop the rest.
-- `GameClassLoader` loads Minecraft and the mods (only the front end is on the VM's own classpath)
-  and applies `Hooks` as classes load. A hook provides behaviour that mods rely on and that Fabric
-  API adds with its own patches; each names the Fabric patch it stands for. It rewrites one method
-  with the JDK's class-file library (`java.lang.classfile`), so the same hook runs on the JVM and in
-  Ristretto. The first: `MappedRegistry.register` binds each value as it is registered
-  (Fabric API's `MappedRegistryMixin`), which Balm needs to read back what it registers.
+- `GameClassLoader` loads Minecraft and the mods; only the front end, Mixin, MixinExtras and ASM
+  are on the VM's own classpath. Every game class goes through two steps as it loads, in Fabric
+  Loader's order: the mods' access wideners (`AccessWidener`, Copperbrew's reader for the
+  `accessWidener` and `classTweaker` formats), then Mixin's transformer, which applies the mods'
+  own mixins. Game classes are defined unsigned, as Fabric Loader does: Minecraft's jar is
+  signed, and a changed class cannot keep its signature.
+- `mixin/`: Copperbrew as Mixin's host (`CopperbrewMixinService`, in the place of Fabric Loader's
+  Knot), its property store and its log. `MixinStart` starts Mixin and MixinExtras, adds each mod's
+  mixin configs for this side labelled with the mod's id, and moves Mixin to its default phase.
+  With Fabric API's mixins applied, `GameStart` runs Minecraft's own `Bootstrap.bootStrap()`: Fabric
+  API's patch keeps the registries open for the entrypoints.
+- Mixin, MixinExtras and ASM are the versions Fabric Loader 0.19.5 lists (Fabric's Mixin
+  0.17.4+mixin.0.8.7, MixinExtras 0.5.5, ASM 9.10.1). They are open source (MIT, MIT,
+  BSD-3-Clause) and run as their own bytecode; `build.py` expects them in `../cache/mixin-libs`.
 - Minecraft 26.x ships unobfuscated, so `MappingResolver` maps every name to itself.
 
 Build with a Java 25 JDK: `python runtime/fabric/build.py` (writes
@@ -27,6 +35,6 @@ Build with a Java 25 JDK: `python runtime/fabric/build.py` (writes
 `copperbrew-run fabric` (see `runtime/README.md`). `Launch` also has a `main` method, to check the
 front end on the real JVM with the same jars.
 
-Not done yet: language adapters (Kotlin mods' `adapter: "kotlin"`), `preLaunch` entrypoints,
-access wideners, and Mixin. Mods' mixins are the next layer: the entrypoints that still fail on
-the real JVM with this front end are those whose code assumes a patch is in place.
+Not done yet: language adapters (Kotlin mods' `adapter: "kotlin"`), `preLaunch` entrypoints, the
+per-mod Mixin compatibility level for mods built for loaders older than 0.17 (every mod gets the
+latest), and saving patched classes so later starts skip Mixin.

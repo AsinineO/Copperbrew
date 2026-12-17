@@ -11,9 +11,11 @@ cargo build --release
 target/release/copperbrew-run call --java 25 --cp ../../cache/bench/bench.jar cb.bench.Sieve
 # Try to load and link every Fabric mod's entrypoint classes in a folder:
 target/release/copperbrew-run link --java 25 --cp <minecraft client jar>:<its libraries> ../../jars
-# Start Fabric mods with Copperbrew's Fabric front end (build it first: python fabric/build.py):
+# Start Fabric mods with Copperbrew's Fabric front end (first: python ../scripts/fetch_mixin_libs.py
+# and python fabric/build.py); --frontend takes the front end and the jars in ../../cache/mixin-libs:
 target/release/copperbrew-run fabric --java 25 --cp <minecraft client jar>:<its libraries> \
-    --frontend ../../cache/fabric-frontend/copperbrew-fabric.jar --game <game folder> <mod jars...>
+    --frontend ../../cache/fabric-frontend/copperbrew-fabric.jar:<mixin-libs jars> \
+    --game <game folder> <mod jars...>
 ```
 
 `--java` picks the Java class library; set `RISTRETTO_JDK_25_HOME` to a local Java 25 JDK, or
@@ -26,7 +28,13 @@ patch 0009 makes these accessors check and convert arguments exactly as the JVM 
 do not use them. `--mh-reflection` goes back to the JDK's default. Field access always goes through
 method handles on Java 25 and is still slow (`docs/results/2026-12-16-ristretto-reflection.md`).
 
-## What `fabric` reported on 17 December 2026 (owner's machine, Java 25, Minecraft 26.3)
+## What `fabric` reports with mixins (17 December 2026, later)
+
+All 40 entrypoints of Fabric API, Balm, Shogi and Waystones run, in Ristretto (267 s) as on the
+JVM (7 s), with the mods' access wideners and mixins applied. See
+`docs/results/2026-12-17-fabric-frontend.md`.
+
+## What `fabric` reported on 17 December 2026 (before mixins) (owner's machine, Java 25, Minecraft 26.3)
 
 Fabric API, Balm, Shogi and Waystones (51 jars with the bundled ones): 32 of 40 entrypoints run,
 exactly as on the real JVM with the same front end, including Balm and Shogi. The other 8 need

@@ -1,5 +1,6 @@
 package dev.copperbrew.fabric;
 
+import dev.copperbrew.fabric.mixin.CopperbrewMixinService;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -12,18 +13,22 @@ import java.security.CodeSigner;
 import java.security.CodeSource;
 import java.util.ArrayList;
 import java.util.List;
+import org.spongepowered.asm.mixin.MixinEnvironment;
+import org.spongepowered.asm.mixin.transformer.IMixinTransformer;
 
 /**
- * Loads Minecraft and the mods, and applies Copperbrew's {@link Hooks} to the classes they name as
- * those classes load. Only the front end itself is on the VM's own classpath; everything else is
- * passed in {@code copperbrew.fabric.classpath} (entries separated by the platform's path
- * separator), so every game class comes through here and none can load before its hook is ready.
- * Classes without a hook load exactly as a {@link URLClassLoader} loads them.
+ * Loads Minecraft and the mods, applying mods' access wideners and then Mixin's transformer to
+ * every class, as Fabric Loader's Knot class loader does. Only the front end, Mixin, MixinExtras and
+ * ASM are on the VM's own classpath; everything else is passed in {@code copperbrew.fabric.classpath}
+ * (entries separated by the platform's path separator), so every game class comes through here.
  */
 final class GameClassLoader extends URLClassLoader {
     static {
         registerAsParallelCapable();
     }
+
+    private volatile IMixinTransformer mixin;
+    private volatile AccessWidener widener;
 
     private GameClassLoader(URL[] urls, ClassLoader parent) {
         super("copperbrew-game", urls, parent);
@@ -49,35 +54,64 @@ final class GameClassLoader extends URLClassLoader {
         return new GameClassLoader(urls.toArray(URL[]::new), GameClassLoader.class.getClassLoader());
     }
 
+    void useAccessWidener(AccessWidener accessWidener) {
+        this.widener = accessWidener;
+    }
+
+    /** A class as Mixin should see it: from its jar, with access widened. */
+    byte[] preMixin(String name, byte[] bytes) {
+        AccessWidener w = widener;
+        return w == null ? bytes : w.apply(name.replace('.', '/'), bytes);
+    }
+
+    void useMixin(IMixinTransformer transformer) {
+        this.mixin = transformer;
+    }
+
+    boolean isLoaded(String name) {
+        return findLoadedClass(name) != null;
+    }
+
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
-        Hooks.Hook hook = Hooks.forClass(name);
-        if (hook == null) {
-            return super.findClass(name);
+        if (CopperbrewMixinService.isInvalid(name)) {
+            throw new ClassNotFoundException(name + " is a mixin class: it is applied to its target, never loaded");
         }
         String path = name.replace('.', '/') + ".class";
         URL url = findResource(path);
-        if (url == null) {
+        byte[] bytes = null;
+        CodeSource source = null;
+        if (url != null) {
+            try {
+                URLConnection connection = url.openConnection();
+                try (InputStream in = connection.getInputStream()) {
+                    bytes = in.readAllBytes();
+                }
+                // Minecraft's jar is signed, but classes changed by access wideners and Mixin, and
+                // classes Mixin makes itself, cannot keep a signature, and the JVM refuses a package
+                // whose classes are signed differently. As Fabric Loader does, every game class is
+                // defined unsigned, from its jar's location.
+                URL location = connection instanceof JarURLConnection jar ? jar.getJarFileURL() : url;
+                source = new CodeSource(location, (CodeSigner[]) null);
+            } catch (IOException e) {
+                throw new ClassNotFoundException(name, e);
+            }
+        }
+        if (bytes != null) {
+            bytes = preMixin(name, bytes);
+        }
+        IMixinTransformer transformer = mixin;
+        if (transformer != null) {
+            if (bytes == null) {
+                // A class Mixin makes itself (for example to carry arguments between injectors).
+                bytes = transformer.generateClass(MixinEnvironment.getCurrentEnvironment(), name);
+            } else {
+                bytes = transformer.transformClassBytes(name, name, bytes);
+            }
+        }
+        if (bytes == null) {
             throw new ClassNotFoundException(name);
         }
-        byte[] bytes;
-        CodeSource source = null;
-        try {
-            URLConnection connection = url.openConnection();
-            try (InputStream in = connection.getInputStream()) {
-                bytes = in.readAllBytes();
-            }
-            // Minecraft's jar is signed, and the JVM refuses a class whose signers differ from the
-            // rest of its package. The changed class keeps its jar's code source, as the classes
-            // loaded beside it have; the JVM does not check signatures against the bytes it defines.
-            if (connection instanceof JarURLConnection jar) {
-                CodeSigner[] signers = jar.getJarEntry().getCodeSigners();
-                source = new CodeSource(jar.getJarFileURL(), signers);
-            }
-        } catch (IOException e) {
-            throw new ClassNotFoundException(name, e);
-        }
-        byte[] changed = hook.apply(bytes, this);
         int dot = name.lastIndexOf('.');
         if (dot > 0 && getDefinedPackage(name.substring(0, dot)) == null) {
             try {
@@ -86,6 +120,6 @@ final class GameClassLoader extends URLClassLoader {
                 // Another thread defined it first.
             }
         }
-        return defineClass(name, changed, 0, changed.length, source);
+        return defineClass(name, bytes, 0, bytes.length, source);
     }
 }

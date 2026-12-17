@@ -18,12 +18,16 @@ public final class Launch {
 
     /** For checking the front end on the real JVM: prints {@link #run()}'s report. */
     public static void main(String[] args) {
-        System.out.print(run());
+        // Minecraft's bootstrap sends System.out to its log; the report goes to the real stdout.
+        java.io.PrintStream out = System.out;
+        out.print(run());
+        out.flush();
     }
 
     /** Runs the entrypoints and returns a report, one line per entrypoint. */
     public static String run() {
         long start = System.nanoTime();
+        StringBuilder report = new StringBuilder();
         GameClassLoader game = GameClassLoader.fromProperty();
         if (game != null) {
             Thread.currentThread().setContextClassLoader(game);
@@ -31,9 +35,25 @@ public final class Launch {
         CopperbrewLoader loader = CopperbrewLoader.instance();
         if (game == null) {
             CopperbrewLoader.warn("copperbrew.fabric.classpath is not set: game classes load from the VM's"
-                    + " classpath, without Copperbrew's hooks");
+                    + " classpath, without mixins");
         }
-        StringBuilder report = new StringBuilder();
+        boolean mixin = false;
+        if (game != null) {
+            long t = System.nanoTime();
+            AccessWidener widener = loader.accessWideners();
+            game.useAccessWidener(widener);
+            report.append(String.format("ok      access wideners: %d entries for %d classes%n", widener.size(),
+                    widener.targets().size()));
+            try {
+                int configs = MixinStart.start(game, loader);
+                mixin = true;
+                report.append(String.format("ok      Mixin started with %d configs (%d ms)%n", configs,
+                        (System.nanoTime() - t) / 1_000_000));
+            } catch (Throwable e) {
+                report.append("FAILED  Mixin start\n");
+                describe(e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e, report);
+            }
+        }
         List<Mod> order = loader.ordered();
         List<String> ids = new ArrayList<>();
         for (Mod m : order) {
@@ -44,7 +64,7 @@ public final class Launch {
         report.append("mods, in start order: ").append(String.join(", ", ids)).append('\n');
         int[] counts = new int[2];
         try {
-            GameStart.beforeEntrypoints();
+            GameStart.beforeEntrypoints(mixin);
             report.append("ok      Minecraft bootstrap, registries open\n");
         } catch (Throwable e) {
             report.append("FAILED  Minecraft bootstrap\n");
@@ -59,14 +79,14 @@ public final class Launch {
             }
         }
         try {
-            GameStart.afterEntrypoints();
+            GameStart.afterEntrypoints(mixin);
             report.append("ok      registries frozen and checked\n");
         } catch (Throwable e) {
             report.append("FAILED  registry freeze and checks\n");
             describe(e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e, report);
         }
-        for (String h : Hooks.applied()) {
-            report.append("hook    ").append(h).append('\n');
+        for (String p : dev.copperbrew.fabric.mixin.MixinLog.problems()) {
+            report.append("mixin   ").append(p).append('\n');
         }
         for (String w : loader.warnings()) {
             report.append("warning ").append(w).append('\n');

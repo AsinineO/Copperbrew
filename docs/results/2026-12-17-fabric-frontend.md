@@ -83,3 +83,36 @@ wideners. Writing a hook by hand for each Fabric API patch that a mod needs woul
 time; the alternative is to apply mods' own mixins and access wideners to Minecraft's classes in
 this class loader, as Fabric Loader does, with the Mixin library running as bytecode. That is the
 decision for the next step.
+
+## Later still: the mods' own mixins and access wideners; all 40 entrypoints run
+
+Instead of writing a hook for each Fabric API patch, the front end now applies the mods' own
+patches as Fabric Loader does, so the hand-written registry hook is gone (Fabric API's
+`MappedRegistryMixin` now does that job):
+
+- Access wideners (903 entries for 259 classes, from 34 jars), read by Copperbrew's own reader and
+  applied with ASM as each class loads.
+- Then Mixin: Fabric's build of the Mixin library (0.17.4, Mixin 0.8.7) with MixinExtras 0.5.5 and
+  ASM 9.10.1, the versions Fabric Loader 0.19.5 lists, downloaded by
+  `scripts/fetch_mixin_libs.py` and checked against Fabric's published hashes. Mixin runs as its
+  own bytecode; Copperbrew is its host (`runtime/fabric/src/dev/copperbrew/fabric/mixin/`), in the
+  place of Fabric Loader's Knot. 70 mixin configs load (562 mixin classes).
+- Game classes are defined unsigned, as Fabric Loader does: Minecraft's jar is signed, and changed
+  classes and the classes Mixin generates cannot carry the signature.
+
+| | Real JVM | Ristretto |
+|---|---|---|
+| Entrypoints that run | **40 of 40** | **40 of 40** |
+| Mixin start (configs read) | 0.4 s | 16 s |
+| Minecraft bootstrap, freeze and checks | about 6 s | about 229 s |
+| The 40 entrypoints | 0.6 s | 22 s |
+| Whole run | 6.8 s (3.9 s before mixins) | 267 s (165 s before mixins) |
+
+Waystones, Balm, Shogi and every Fabric API module start, on both, with no Mixin warning or
+error. Minecraft's own `Bootstrap.bootStrap()` runs now, as Fabric API's patch keeps registries
+open; the registries then freeze and pass Minecraft's checks.
+
+Speed: a mixin is applied once, as its class loads; after that the class is ordinary bytecode,
+the same as on a real Fabric install, so play runs at the same speed as with hand-written hooks.
+The cost is at start-up: about 100 s more in Ristretto. Saving the patched classes on the first
+start (keyed by the jars' hashes) would remove most of it from later starts.

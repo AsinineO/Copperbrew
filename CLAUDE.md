@@ -36,8 +36,8 @@ project/
 - `runtime/`: the start of M1, a separate workspace on Ristretto: `copperbrew-run call` runs a
   static method, `copperbrew-run link` tries to load each Fabric mod's entrypoint classes and names
   what is missing; `copperbrew-run fabric` starts Fabric mods through Copperbrew's own Fabric
-  front end (`runtime/fabric/`, Java: the Fabric Loader API mods call, and Minecraft's bootstrap
-  with registries open while mods register). It turns on the JDK's native reflection accessors (`--mh-reflection` turns them
+  front end (`runtime/fabric/`, Java: the Fabric Loader API mods call, a game class loader that
+  applies mods' access wideners and mixins, and Minecraft's bootstrap). It turns on the JDK's native reflection accessors (`--mh-reflection` turns them
   off). See `runtime/README.md`.
 - `scripts/setup_upstream.py` clones hfc, Horizon, Pumpkin and Ristretto at the pinned commits in
   `upstream.json` and applies `patches/`; `scripts/build_bench.py` builds the benchmark jars.
@@ -88,13 +88,11 @@ need downloading again: the Forge 1.20.1 and NeoForge 26.3 installers, and Sable
 Done from the list below: steps 1 to 3, the Java 25 benchmarks and 0008 from step 4 (results:
 `docs/results/2026-12-17-java25-owner-machine.md`; patch 0007 had broken every lambda on Java 25
 and is fixed), and the first part of step 6 (`link` with Minecraft 26.3: 30 of 38 entrypoints link
-once Fabric Loader's entrypoint types exist). The Fabric front end is started: with Fabric API,
-Balm, Shogi and Waystones, 32 of 40 entrypoints run in Ristretto exactly as on the JVM (Balm and
-Shogi start; `docs/results/2026-12-17-fabric-frontend.md`); the other 8, Waystones among them, need
-Fabric's patches. The first hook (registry values bound on register, `runtime/fabric/.../Hooks.java`)
-gets Waystones to its blocks, where it needs Fabric's `Registry.addAlias`; the four mods carry 562
-mixin classes, so the next decision is whether to apply mods' own mixins and access wideners in the
-front end's class loader instead of writing hooks one by one. Still to do: Ristretto's unit tests for the patched
+once Fabric Loader's entrypoint types exist). The Fabric front end runs Fabric API, Balm, Shogi and Waystones: all 40 entrypoints, in
+Ristretto (267 s) as on the JVM (7 s), with the mods' own mixins and access wideners applied by
+Fabric's Mixin library running as bytecode (`docs/results/2026-12-17-fabric-frontend.md`; fetch
+the libraries with `python scripts/fetch_mixin_libs.py`). Next: save patched classes so later
+starts skip Mixin, and make Minecraft's bootstrap faster in Ristretto. Still to do: Ristretto's unit tests for the patched
 files and its conformance suite with Java 25 (step 4), step 5, and the rest of step 6.
 
 ## Next steps (first session on the owner's PC)

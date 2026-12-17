@@ -135,7 +135,29 @@ public final class CopperbrewLoader implements FabricLoader, MappingResolver {
         }
     }
 
-    private static String read(Path jar, String entry) {
+    /** Every mod's access widener, read into one set of rules. */
+    AccessWidener accessWideners() {
+        AccessWidener widener = new AccessWidener();
+        for (Mod mod : ordered()) {
+            String path = mod.accessWidener();
+            if (path == null) {
+                continue;
+            }
+            String text = read(mod.jar, path);
+            if (text == null) {
+                warn(mod.getId() + ": access widener " + path + " not found");
+                continue;
+            }
+            try {
+                widener.add(text, mod.getId() + "/" + path);
+            } catch (RuntimeException e) {
+                warn(mod.getId() + ": " + e.getMessage());
+            }
+        }
+        return widener;
+    }
+
+    static String read(Path jar, String entry) {
         try (ZipFile zip = new ZipFile(jar.toFile())) {
             ZipEntry e = zip.getEntry(entry);
             if (e == null) {

@@ -19,9 +19,17 @@ import java.lang.reflect.Method;
 final class GameStart {
     private GameStart() {}
 
-    /** Bootstraps Minecraft with its registries left open. */
-    static void beforeEntrypoints() throws ReflectiveOperationException {
+    /**
+     * Bootstraps Minecraft with its registries left open. With Mixin running, Fabric API's own
+     * patch ({@code BootstrapMixin}) keeps them open, so this is Minecraft's own
+     * {@code Bootstrap.bootStrap()}; without it, the front end runs the same steps itself.
+     */
+    static void beforeEntrypoints(boolean mixin) throws ReflectiveOperationException {
         call("net.minecraft.SharedConstants", "tryDetectVersion");
+        if (mixin) {
+            call("net.minecraft.server.Bootstrap", "bootStrap");
+            return;
+        }
         Class<?> bootstrap = load("net.minecraft.server.Bootstrap");
         Field done = bootstrap.getDeclaredField("isBootstrapped");
         done.setAccessible(true);
@@ -45,7 +53,15 @@ final class GameStart {
      * its {@code createContents()} already ran), then the checks vanilla runs at the end of its
      * bootstrap.
      */
-    static void afterEntrypoints() throws ReflectiveOperationException {
+    static void afterEntrypoints(boolean mixin) throws ReflectiveOperationException {
+        if (mixin) {
+            // Fabric API's BuiltInRegistriesMixin makes the second createContents() do nothing,
+            // so this freezes and validates, as Fabric API's MainMixin does after the entrypoints.
+            call("net.minecraft.core.registries.BuiltInRegistries", "bootStrap");
+            call("net.minecraft.world.item.CreativeModeTabs", "validate");
+            call("net.minecraft.world.level.storage.loot.parameters.LootContextParamSets", "validate");
+            return;
+        }
         Class<?> registries = load("net.minecraft.core.registries.BuiltInRegistries");
         call("net.minecraft.core.registries.BuiltInRegistries", "freeze");
         Field root = registries.getDeclaredField("REGISTRY");

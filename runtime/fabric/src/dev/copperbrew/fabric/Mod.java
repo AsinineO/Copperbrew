@@ -58,6 +58,29 @@ final class Mod implements ModContainer, ModMetadata {
         return out;
     }
 
+    /** The path of the mod's access widener in its jar, or {@code null}. */
+    String accessWidener() {
+        return json.get("accessWidener") instanceof String s ? s : null;
+    }
+
+    /** The mod's mixin configs for one side ({@code client} or {@code server}). */
+    List<String> mixinConfigs(String side) {
+        List<String> out = new ArrayList<>();
+        if (json.get("mixins") instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof String s) {
+                    out.add(s);
+                } else if (item instanceof Map<?, ?> m && m.get("config") instanceof String s) {
+                    Object env = m.get("environment");
+                    if (env == null || "*".equals(env) || side.equals(env)) {
+                        out.add(s);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     // ModContainer
 
     @Override

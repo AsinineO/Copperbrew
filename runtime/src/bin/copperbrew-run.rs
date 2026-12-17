@@ -2,13 +2,13 @@
 //!
 //!   copperbrew-run call --cp A.jar[:B.jar...] CLASS [METHOD]   (METHOD defaults to run, returning a String)
 //!   copperbrew-run link --cp EXTRA.jar[:...] MODS_FOLDER        (load each Fabric mod's entrypoint classes)
-//!   copperbrew-run fabric --cp GAME.jar[:...] --frontend copperbrew-fabric.jar --game DIR MOD.jar...
+//!   copperbrew-run fabric --cp GAME.jar[:...] --frontend copperbrew-fabric.jar[:MIXIN.jar...] --game DIR MOD.jar...
 //!                                                                (start Fabric mods: run their entrypoints)
 //!
 //! `fabric` copies the jars bundled in each mod (`META-INF/jars`, at any depth) to
 //! `DIR/.copperbrew/jars`, puts the front end (`runtime/fabric`, built by `runtime/fabric/build.py`)
-//! on the VM's classpath and `--cp`, the mods and their bundled jars on the front end's game class
-//! loader (which applies Copperbrew's hooks to Minecraft classes), and calls the front end's
+//! with Mixin, MixinExtras and ASM (`--frontend`) on the VM's classpath and `--cp`, the mods and their bundled jars on the front end's game class
+//! loader (which applies the mods' access wideners and mixins as classes load), and calls the front end's
 //! `dev.copperbrew.fabric.Launch.run()`, which prints one line per entrypoint. `--side server`
 //! runs server entrypoints instead of client ones.
 //!
@@ -40,10 +40,12 @@ async fn main() {
     );
     let mut native_reflection = true;
     let (mut frontend, mut game, mut side) =
-        (None::<PathBuf>, None::<PathBuf>, "client".to_string());
+        (Vec::<PathBuf>::new(), None::<PathBuf>, "client".to_string());
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--frontend" => frontend = Some(PathBuf::from(args.next().unwrap_or_else(|| usage()))),
+            "--frontend" => frontend.extend(std::env::split_paths(
+                &args.next().unwrap_or_else(|| usage()),
+            )),
             "--game" => game = Some(PathBuf::from(args.next().unwrap_or_else(|| usage()))),
             "--side" => side = args.next().unwrap_or_else(|| usage()),
             "--cp" => cp.extend(std::env::split_paths(
@@ -114,10 +116,8 @@ async fn main() {
             println!("{ok} entrypoint classes linked, {failed} did not");
         }
         "fabric" => {
-            let (Some(frontend), Some(game)) = (frontend, game) else {
-                usage()
-            };
-            if rest.is_empty() {
+            let Some(game) = game else { usage() };
+            if rest.is_empty() || frontend.is_empty() {
                 usage();
             }
             let jars_dir = game.join(".copperbrew").join("jars");
@@ -146,7 +146,7 @@ async fn main() {
                 .unwrap_or_else(|e| panic!("classpath: {e}"))
                 .to_string_lossy()
                 .to_string();
-            let class_path = vec![frontend];
+            let class_path = frontend;
             let game_dir = std::path::absolute(&game).unwrap_or(game);
             let properties = vec![
                 ("copperbrew.fabric.classpath".to_string(), game_class_path),
