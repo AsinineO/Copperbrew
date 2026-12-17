@@ -222,6 +222,18 @@ transformers do the same. The patch registers the module that holds the resource
 code. The new `JavassistBytecode` workload failed with `NotFoundException: java.lang.Object`
 before it and matches the JVM after it.
 
+## 0013-jit-compile-panic-rejects-method.patch
+
+A panic inside Cranelift while it compiled one method ended the whole VM. On the owner's machine,
+starting Minecraft 26.3 with Fabric API's mixins applied, `regalloc2`'s move resolution
+(`ion/moves.rs:676`) unwrapped `None`; the panic left the process to crash with a segmentation
+fault. It happened in one run of two with the same jars, as background compiles (0008) make the
+order of compiles vary. The JIT already handles a compile error by leaving the method to the
+interpreter; the patch catches a panic from `Context::compile` and returns it as that same error,
+with the panic message and the method's name. The default panic hook still prints the panic, so
+it stays visible for a report to Cranelift. Needs the binary built with `panic = "unwind"`
+(Ristretto's release profile aborts on panic; Copperbrew's runtime unwinds).
+
 ## Measured
 
 On a 2-core cloud machine with JDK 21's class library (rerun on the owner's machine with Java 25):
