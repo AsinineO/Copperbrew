@@ -94,3 +94,14 @@ edit("ristretto_vm/src/fast_jit/indy.rs", [
 """),
 ])
 print("stage 11 applied")
+
+# A conformance case for Ristretto's own suite, checked against OpenJDK by its harness.
+from conformance_cases import add_case
+add_case(root, "jls/modern_features", "s14_11_switch_label_kinds", """
+[[case]]
+id = "JLS.14.11.SWITCH_LABEL_KINDS"
+spec = ["jls14_11", "jls14_30"]
+java = "$jdk21_plus"
+evidence = ["Test.java#main"]
+expect = "Pattern switches match class, string, integer, character, qualified enum constant and enum labels, restart after failed guards, and read Enum.name even when an enum declares its own name field."
+""")

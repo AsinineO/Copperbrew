@@ -149,3 +149,14 @@ async fn lambda_constructor_fast(
 ''' + anchor, 1)
 p.write_text(s)
 print("stage 7 applied")
+
+# A conformance case for Ristretto's own suite, checked against OpenJDK by its harness.
+from conformance_cases import add_case
+add_case(root, "jls/lambdas_methods", "s15_27_lambda_linkage_edges", """
+[[case]]
+id = "JLS.15.27.LAMBDA_LINKAGE_EDGES"
+spec = ["jls15_27", "jls15_13"]
+java = "$jdk21_plus"
+evidence = ["Test.java#main"]
+expect = "Lambdas and every kind of method reference link with captured values of each type, boxing, unboxing, widening and casts to their targets, default and static interface methods, and serializable, marker and protected-target call sites, as OpenJDK does."
+""")

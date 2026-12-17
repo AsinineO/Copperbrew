@@ -287,3 +287,14 @@ s = s.replace(jit, jit + '''                if let Some(plan) = record_plan_for(
 ''', 1)
 p.write_text(s)
 print("stage 2 applied")
+
+# A conformance case for Ristretto's own suite, checked against OpenJDK by its harness.
+from conformance_cases import add_case
+add_case(root, "jls/modern_features", "s8_10_record_method_edges", """
+[[case]]
+id = "JLS.8.10.RECORD_METHOD_EDGES"
+spec = ["jls8_10"]
+java = "$jdk21_plus"
+evidence = ["Test.java#main"]
+expect = "Record equals, hashCode and toString handle every primitive type, -0.0 and NaN, null and array components, nested, empty and local records, and records of different classes, as OpenJDK does."
+""")

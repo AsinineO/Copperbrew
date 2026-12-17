@@ -410,3 +410,15 @@ assert s.count(old_receiver) == 1
 s = s.replace(old_receiver, new_receiver, 1)
 p.write_text(s)
 print("stage 9 applied")
+
+# A conformance case for Ristretto's own suite, checked against OpenJDK by its harness.
+from conformance_cases import add_case
+add_case(root, "api/reflect/reflection", "native_accessor_arguments", """
+[[case]]
+id = "API.REFLECT.NATIVE_ACCESSOR_ARGUMENTS"
+spec = ["reflect"]
+java = "$jdk21_plus"
+jvm_args = ["-Djdk.reflect.useNativeAccessorOnly=true"]
+evidence = ["Test.java#main"]
+expect = "With native accessors, Method.invoke and Constructor.newInstance check the argument count and receiver, unbox with widening conversions only, reject null primitives and mismatched references, and initialize only the declaring class, as HotSpot does."
+""")

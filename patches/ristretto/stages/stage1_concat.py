@@ -345,3 +345,14 @@ s = s.replace(jit_anchor, '''                let (param_types, ret_type) = Field
                 let call_site = resolve_call_site_for_class_file(''', 1)
 p.write_text(s)
 print("stage 1 applied")
+
+# A conformance case for Ristretto's own suite, checked against OpenJDK by its harness.
+from conformance_cases import add_case
+add_case(root, "jls/expressions_statements", "s15_18_string_concat_edges", """
+[[case]]
+id = "JLS.15.18.STRING_CONCAT_EDGES"
+spec = ["jls15_18"]
+java = "$jdk21_plus"
+evidence = ["Test.java#main"]
+expect = "String concatenation formats every primitive type, floats and doubles, nulls, objects whose toString is null, constants mixed with arguments, and lone or split surrogates, as OpenJDK does."
+""")

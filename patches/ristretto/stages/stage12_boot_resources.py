@@ -150,3 +150,14 @@ s = s.replace(test_anchor, test_anchor + '''
 ''', 1)
 p.write_text(s)
 print("stage 12 applied")
+
+# A conformance case for Ristretto's own suite, checked against OpenJDK by its harness.
+from conformance_cases import add_case
+add_case(root, "api/lang/runtime", "system_resources_from_modules", """
+[[case]]
+id = "API.LANG.SYSTEM_RESOURCES_FROM_MODULES"
+spec = ["lang"]
+java = "$jdk21_plus"
+evidence = ["Test.java#main"]
+expect = "ClassLoader.getResource, getResourceAsStream and getResources find class files of the JDK's modules through the built-in loaders on first use and keep resources of packages that are not open encapsulated."
+""")

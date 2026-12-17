@@ -6,6 +6,20 @@ applies them in order. Every line they add passes Ristretto's own lint rules (it
 workspace's clippy settings, checked with clippy 1.97: the patched files show no warnings on added
 lines) and is formatted with rustfmt; recheck with clippy for Rust 1.100.1 before offering them.
 
+Each patch that changes behaviour also adds a case to Ristretto's own conformance suite
+(`tests/conformance/...`, listed in `docs/conformance/...toml`), which Ristretto's harness runs
+against OpenJDK in the interpreter and with the JIT: 0001 `JLS.15.18.STRING_CONCAT_EDGES`, 0002
+`JLS.8.10.RECORD_METHOD_EDGES`, 0007 `JLS.15.27.LAMBDA_LINKAGE_EDGES`, 0009
+`API.REFLECT.NATIVE_ACCESSOR_ARGUMENTS`, 0010 `API.LANG.HELPFUL_NPE_LOCAL_NAMES`, 0011
+`JLS.14.11.SWITCH_LABEL_KINDS` and 0012 `API.LANG.SYSTEM_RESOURCES_FROM_MODULES`. Most come from
+Copperbrew's correctness workloads (`stages/conformance/make_tests.py`). They are declared for Java 21
+and later, the versions they were checked on; widen them once checked on older ones. Run them with
+
+```sh
+CONFORMANCE_SUITE='jls/modern_features' CONFORMANCE_JAVA='21,25' \
+  cargo test --profile release-tests -p ristretto_vm --test conformance -- --exact conformance_tests --nocapture
+```
+
 ## 0000-build-with-rust-1.97.patch
 
 Only for a Rust older than the 1.100.1 that Ristretto pins (with rustup, the right version installs

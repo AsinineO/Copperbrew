@@ -112,3 +112,15 @@ rep("""    #[tokio::test]
     async fn test_describe_source_this() {""")
 p.write_text(s)
 print("stage 10 applied")
+
+# A conformance case for Ristretto's own suite, checked against OpenJDK by its harness.
+from conformance_cases import add_case
+add_case(root, "api/lang/runtime", "helpful_npe_local_names", """
+[[case]]
+id = "API.LANG.HELPFUL_NPE_LOCAL_NAMES"
+spec = ["lang"]
+java = "$jdk21_plus"
+javac_args = ["-g"]
+evidence = ["Test.java#main"]
+expect = "Helpful NullPointerException messages name parameters, locals and loop variables from the LocalVariableTable, including in JDK code, as HotSpot does."
+""")
