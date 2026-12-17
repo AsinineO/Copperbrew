@@ -2,6 +2,14 @@
 //!
 //!   copperbrew-run call --cp A.jar[:B.jar...] CLASS [METHOD]   (METHOD defaults to run, returning a String)
 //!   copperbrew-run link --cp EXTRA.jar[:...] MODS_FOLDER        (load each Fabric mod's entrypoint classes)
+//!   copperbrew-run fabric --cp GAME.jar[:...] --frontend copperbrew-fabric.jar --game DIR MOD.jar...
+//!                                                                (start Fabric mods: run their entrypoints)
+//!
+//! `fabric` copies the jars bundled in each mod (`META-INF/jars`, at any depth) to
+//! `DIR/.copperbrew/jars`, puts the mods, their bundled jars and the front end (`runtime/fabric`,
+//! built by `runtime/fabric/build.py`) on the classpath after `--cp`, and calls the front end's
+//! `dev.copperbrew.fabric.Launch.run()`, which prints one line per entrypoint. `--side server`
+//! runs server entrypoints instead of client ones.
 //!
 //! `--java 25` picks the Java class library (default 25); set `RISTRETTO_JDK_25_HOME` to a local JDK
 //! to avoid a download. `--mh-reflection` runs `Method.invoke` through method handles, as the JDK
@@ -15,7 +23,7 @@ use std::path::PathBuf;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: copperbrew-run call --cp JARS CLASS [METHOD] | copperbrew-run link [--cp JARS] MODS_FOLDER [--java N] [--mh-reflection]"
+        "usage: copperbrew-run call --cp JARS CLASS [METHOD] | copperbrew-run link [--cp JARS] MODS_FOLDER | copperbrew-run fabric --cp JARS --frontend JAR --game DIR [--side client|server] MOD.jar... [--java N] [--mh-reflection]"
     );
     std::process::exit(2)
 }
@@ -30,8 +38,13 @@ async fn main() {
         Vec::<String>::new(),
     );
     let mut native_reflection = true;
+    let (mut frontend, mut game, mut side) =
+        (None::<PathBuf>, None::<PathBuf>, "client".to_string());
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--frontend" => frontend = Some(PathBuf::from(args.next().unwrap_or_else(|| usage()))),
+            "--game" => game = Some(PathBuf::from(args.next().unwrap_or_else(|| usage()))),
+            "--side" => side = args.next().unwrap_or_else(|| usage()),
             "--cp" => cp.extend(std::env::split_paths(
                 &args.next().unwrap_or_else(|| usage()),
             )),
@@ -99,7 +112,123 @@ async fn main() {
             }
             println!("{ok} entrypoint classes linked, {failed} did not");
         }
+        "fabric" => {
+            let (Some(frontend), Some(game)) = (frontend, game) else {
+                usage()
+            };
+            if rest.is_empty() {
+                usage();
+            }
+            let jars_dir = game.join(".copperbrew").join("jars");
+            std::fs::create_dir_all(&jars_dir)
+                .unwrap_or_else(|e| panic!("{}: {e}", jars_dir.display()));
+            // One line per jar: its path, then a tab and the jar it came bundled in, if any.
+            let mut mods = Vec::<(PathBuf, Option<PathBuf>)>::new();
+            for jar in &rest {
+                let jar = std::path::absolute(jar).unwrap_or_else(|_| PathBuf::from(jar));
+                unpack_bundled(&jar, None, &jars_dir, &mut mods);
+            }
+            let list = game.join(".copperbrew").join("mods.txt");
+            let text: String = mods
+                .iter()
+                .map(|(jar, parent)| match parent {
+                    Some(p) => format!("{}\t{}\n", jar.display(), p.display()),
+                    None => format!("{}\n", jar.display()),
+                })
+                .collect();
+            std::fs::write(&list, text).unwrap_or_else(|e| panic!("{}: {e}", list.display()));
+            let mut class_path = cp.clone();
+            class_path.push(frontend);
+            class_path.extend(mods.iter().map(|(jar, _)| jar.clone()));
+            let game_dir = std::path::absolute(&game).unwrap_or(game);
+            let properties = vec![
+                (
+                    "copperbrew.fabric.mods".to_string(),
+                    list.display().to_string(),
+                ),
+                ("copperbrew.fabric.side".to_string(), side),
+                (
+                    "copperbrew.gameDir".to_string(),
+                    game_dir.display().to_string(),
+                ),
+            ];
+            eprintln!(
+                "{} jars ({} bundled)",
+                mods.len(),
+                mods.iter().filter(|m| m.1.is_some()).count()
+            );
+            let config = RuntimeConfig {
+                native_reflection,
+                properties,
+                ..RuntimeConfig::new(class_path, java)
+            };
+            let runtime = match Runtime::start(&config).await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("the VM did not start: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let start = std::time::Instant::now();
+            match runtime
+                .call_static_string("dev.copperbrew.fabric.Launch", "run()Ljava/lang/String;")
+                .await
+            {
+                Ok(report) => {
+                    print!("{report}");
+                    eprintln!("({} ms in the VM)", start.elapsed().as_millis());
+                }
+                Err(e) => {
+                    eprintln!("the front end failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         _ => usage(),
+    }
+}
+
+/// Lists `jar` and, depth first, the jars bundled in it, copying each bundled jar out to `out`
+/// (once: a copy already there with the same size is kept).
+fn unpack_bundled(
+    jar: &PathBuf,
+    parent: Option<&PathBuf>,
+    out: &std::path::Path,
+    mods: &mut Vec<(PathBuf, Option<PathBuf>)>,
+) {
+    if mods.iter().any(|(j, _)| j == jar) {
+        return;
+    }
+    mods.push((jar.clone(), parent.cloned()));
+    let Ok(file) = std::fs::File::open(jar) else {
+        eprintln!("cannot open {}", jar.display());
+        return;
+    };
+    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+        eprintln!("{} is not a readable jar", jar.display());
+        return;
+    };
+    let names: Vec<String> = zip
+        .file_names()
+        .filter(|n| n.starts_with("META-INF/jars/") && n.ends_with(".jar"))
+        .map(str::to_string)
+        .collect();
+    for name in names {
+        let Ok(mut entry) = zip.by_name(&name) else {
+            continue;
+        };
+        let file_name = name.rsplit('/').next().unwrap_or(&name).to_string();
+        let dest = out.join(&file_name);
+        let fresh = std::fs::metadata(&dest).is_ok_and(|m| m.len() == entry.size());
+        if !fresh {
+            let mut bytes = Vec::with_capacity(entry.size() as usize);
+            if entry.read_to_end(&mut bytes).is_err() || std::fs::write(&dest, &bytes).is_err() {
+                eprintln!("cannot copy {name} out of {}", jar.display());
+                continue;
+            }
+        }
+        drop(entry);
+        unpack_bundled(&dest, Some(jar), out, mods);
     }
 }
 

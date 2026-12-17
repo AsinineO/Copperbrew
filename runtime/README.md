@@ -10,7 +10,10 @@ cargo build --release
 # Run a static method returning a String (default method: run()Ljava/lang/String;):
 target/release/copperbrew-run call --java 25 --cp ../../cache/bench/bench.jar cb.bench.Sieve
 # Try to load and link every Fabric mod's entrypoint classes in a folder:
-target/release/copperbrew-run link --java 25 --cp <minecraft client jar>:<its libraries>:<fabric-loader jar> ../../jars
+target/release/copperbrew-run link --java 25 --cp <minecraft client jar>:<its libraries> ../../jars
+# Start Fabric mods with Copperbrew's Fabric front end (build it first: python fabric/build.py):
+target/release/copperbrew-run fabric --java 25 --cp <minecraft client jar>:<its libraries> \
+    --frontend ../../cache/fabric-frontend/copperbrew-fabric.jar --game <game folder> <mod jars...>
 ```
 
 `--java` picks the Java class library; set `RISTRETTO_JDK_25_HOME` to a local Java 25 JDK, or
@@ -22,6 +25,13 @@ Ristretto interprets slowly: about 12 times faster per call, with no set-up on f
 patch 0009 makes these accessors check and convert arguments exactly as the JVM does; without it,
 do not use them. `--mh-reflection` goes back to the JDK's default. Field access always goes through
 method handles on Java 25 and is still slow (`docs/results/2026-12-16-ristretto-reflection.md`).
+
+## What `fabric` reported on 17 December 2026 (owner's machine, Java 25, Minecraft 26.3)
+
+Fabric API, Balm, Shogi and Waystones (51 jars with the bundled ones): 32 of 40 entrypoints run,
+exactly as on the real JVM with the same front end, including Balm and Shogi. The other 8 need
+Fabric's patches (mixins and access wideners), Waystones among them. Ristretto takes 202 s, the
+JVM 3.7 s, mostly Minecraft's bootstrap. Details: `docs/results/2026-12-17-fabric-frontend.md`.
 
 ## What `link` reported on 17 December 2026 (owner's machine, Java 25, Minecraft 26.3)
 

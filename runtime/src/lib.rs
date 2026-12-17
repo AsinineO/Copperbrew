@@ -24,6 +24,8 @@ pub struct RuntimeConfig {
     /// Needs Ristretto patch 0009, which makes those accessors check and convert arguments as the
     /// JVM does. Field access is not affected.
     pub native_reflection: bool,
+    /// Extra system properties, as `-Dname=value` sets them on the JVM.
+    pub properties: Vec<(String, String)>,
 }
 
 impl RuntimeConfig {
@@ -34,6 +36,7 @@ impl RuntimeConfig {
             class_path,
             java_version,
             native_reflection: true,
+            properties: Vec::new(),
         }
     }
 }
@@ -57,6 +60,9 @@ impl Runtime {
             .java_version(config.java_version.clone());
         if config.native_reflection {
             builder = builder.add_system_property("jdk.reflect.useNativeAccessorOnly", "true");
+        }
+        for (name, value) in &config.properties {
+            builder = builder.add_system_property(name, value);
         }
         let configuration = builder.build()?;
         let vm = VM::new(configuration).await?;
