@@ -111,6 +111,13 @@ Call sites the JDK treats specially keep the JDK's path: `altMetafactory` (seria
 marker interfaces, bridges), `invokespecial` targets, protected targets in another class, hidden
 callers and targets, interfaces that extend `Serializable`, Java versions before 15, and any call
 site that does not read as expected (the JDK then reports errors as it normally would).
+A call site reached while the same thread is defining another lambda's class also keeps the JDK's
+path, and its plan is not stored, so a later call can link it here. With JDK 22 and later,
+`defineHiddenClass` reads the new class with the JDK's class-file API, whose static initializers
+contain lambdas (`ClassFileImpl`); linking those here again defined another class, which read it
+again, until the stack overflowed. With JDK 25 every lambda then failed with
+`ExceptionInInitializerError` in `MethodType.invokers` (found on the owner's machine, 17 December
+2026; the first measurements used JDK 21, which does not take that path).
 `RISTRETTO_NO_LAMBDA_FAST_PATH=1` turns it off. The new `LambdaRules` workload checks identity,
 captured values of every type, every kind of method reference, the conversions, exceptions, the
 class's shape (name, synthetic, hidden, final, interfaces, nest host) and the special cases.

@@ -37,7 +37,8 @@ use ristretto_classfile::{
 };
 use ristretto_classloader::{Class, Method, Object, ObjectArray, Reference, Value};
 use ristretto_types::Assignable;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
 use tracing::debug;
 
 const LAMBDA_INSTANCE: &str = "LAMBDA_INSTANCE$";
@@ -77,6 +78,38 @@ impl LambdaPlan {
 
 static LAMBDA_PLANS: OnceLock<PlanMap<LambdaPlan>> = OnceLock::new();
 static LAMBDA_OFF: OnceLock<bool> = OnceLock::new();
+/// Threads that are writing and defining a lambda class right now.
+static LAMBDA_BUILDING: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+
+/// Marks a thread as building a lambda class until dropped, so the mark is cleared on every path
+/// out, errors included.
+struct BuildingGuard(usize);
+
+impl BuildingGuard {
+    /// `None` if the thread is already building one. Defining the class runs JDK code
+    /// (`Lookup.defineHiddenClass`), and in JDK 22 and later that code reads the class with the
+    /// JDK's class-file API, whose own static initializers contain lambdas. Linking those through
+    /// this fast path again would define another class, which reads it again, without end: the
+    /// JDK's path handles them, as it does in the JVM, where a class being initialized by the
+    /// current thread is used as it stands.
+    fn enter(thread: &Arc<Thread>) -> Option<Self> {
+        let key = Arc::as_ptr(thread) as usize;
+        let building = LAMBDA_BUILDING.get_or_init(Default::default);
+        // The lock is released before a guard exists: dropping a guard takes it again.
+        let entered = building.lock().ok()?.insert(key);
+        entered.then(|| Self(key))
+    }
+}
+
+impl Drop for BuildingGuard {
+    fn drop(&mut self) {
+        if let Some(building) = LAMBDA_BUILDING.get()
+            && let Ok(mut building) = building.lock()
+        {
+            building.remove(&self.0);
+        }
+    }
+}
 
 /// The plan for a `LambdaMetafactory.metafactory` call site, linking it on first use, or `None` to
 /// take the JDK's path.
@@ -103,6 +136,9 @@ pub(crate) async fn lambda_plan_for(
     if let Some(plan) = cached {
         return plan;
     }
+    // A call site reached while this thread builds another lambda's class takes the JDK's path,
+    // and its plan is not stored, so a later call can still link it here.
+    let _building = BuildingGuard::enter(thread)?;
     let plan = match build_lambda_plan(thread, class, class_file, method_index).await {
         Ok(plan) => plan.map(Arc::new),
         Err(error) => {

@@ -1,5 +1,5 @@
 diff --git a/docs/conformance/jls/lambdas_methods.toml b/docs/conformance/jls/lambdas_methods.toml
-index f2a63ed..5cee20c 100644
+index f2a63edb..5cee20c6 100644
 --- a/docs/conformance/jls/lambdas_methods.toml
 +++ b/docs/conformance/jls/lambdas_methods.toml
 @@ -109,3 +109,10 @@ spec = ["jls15_12"]
@@ -14,7 +14,7 @@ index f2a63ed..5cee20c 100644
 +evidence = ["Test.java#main"]
 +expect = "Lambdas and every kind of method reference link with captured values of each type, boxing, unboxing, widening and casts to their targets, default and static interface methods, and serializable, marker and protected-target call sites, as OpenJDK does."
 diff --git a/ristretto_vm/src/fast_jit/indy.rs b/ristretto_vm/src/fast_jit/indy.rs
-index 162d7f2..175f264 100644
+index 162d7f2a..175f2649 100644
 --- a/ristretto_vm/src/fast_jit/indy.rs
 +++ b/ristretto_vm/src/fast_jit/indy.rs
 @@ -5,8 +5,8 @@ use super::{
@@ -114,7 +114,7 @@ index 162d7f2..175f264 100644
      vm: &Arc<VM>,
      thread: &Arc<Thread>,
 diff --git a/ristretto_vm/src/instruction.rs b/ristretto_vm/src/instruction.rs
-index 7e21989..07a7b18 100644
+index 7e219894..07a7b18f 100644
 --- a/ristretto_vm/src/instruction.rs
 +++ b/ristretto_vm/src/instruction.rs
 @@ -55,6 +55,7 @@ mod invokeinterface;
@@ -134,7 +134,7 @@ index 7e21989..07a7b18 100644
  pub(crate) use long::*;
  pub(crate) use method_resolver::{resolve_method_ref, resolve_symbolic_class};
 diff --git a/ristretto_vm/src/instruction/invokedynamic.rs b/ristretto_vm/src/instruction/invokedynamic.rs
-index cbdb4b8..bf6a45a 100644
+index cbdb4b8c..bf6a45a3 100644
 --- a/ristretto_vm/src/instruction/invokedynamic.rs
 +++ b/ristretto_vm/src/instruction/invokedynamic.rs
 @@ -129,6 +129,7 @@
@@ -204,10 +204,10 @@ index cbdb4b8..bf6a45a 100644
          "invokedynamic: Starting for class '{}' at CP index {}",
 diff --git a/ristretto_vm/src/instruction/lambda.rs b/ristretto_vm/src/instruction/lambda.rs
 new file mode 100644
-index 0000000..4b2d9f2
+index 00000000..37879015
 --- /dev/null
 +++ b/ristretto_vm/src/instruction/lambda.rs
-@@ -0,0 +1,860 @@
+@@ -0,0 +1,896 @@
 +//! `LambdaMetafactory.metafactory` call sites, linked without running the JDK's lambda factory.
 +//!
 +//! javac compiles each lambda and method reference into an `invokedynamic` instruction whose
@@ -247,7 +247,8 @@ index 0000000..4b2d9f2
 +};
 +use ristretto_classloader::{Class, Method, Object, ObjectArray, Reference, Value};
 +use ristretto_types::Assignable;
-+use std::sync::{Arc, OnceLock};
++use std::collections::HashSet;
++use std::sync::{Arc, Mutex, OnceLock};
 +use tracing::debug;
 +
 +const LAMBDA_INSTANCE: &str = "LAMBDA_INSTANCE$";
@@ -287,6 +288,38 @@ index 0000000..4b2d9f2
 +
 +static LAMBDA_PLANS: OnceLock<PlanMap<LambdaPlan>> = OnceLock::new();
 +static LAMBDA_OFF: OnceLock<bool> = OnceLock::new();
++/// Threads that are writing and defining a lambda class right now.
++static LAMBDA_BUILDING: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
++
++/// Marks a thread as building a lambda class until dropped, so the mark is cleared on every path
++/// out, errors included.
++struct BuildingGuard(usize);
++
++impl BuildingGuard {
++    /// `None` if the thread is already building one. Defining the class runs JDK code
++    /// (`Lookup.defineHiddenClass`), and in JDK 22 and later that code reads the class with the
++    /// JDK's class-file API, whose own static initializers contain lambdas. Linking those through
++    /// this fast path again would define another class, which reads it again, without end: the
++    /// JDK's path handles them, as it does in the JVM, where a class being initialized by the
++    /// current thread is used as it stands.
++    fn enter(thread: &Arc<Thread>) -> Option<Self> {
++        let key = Arc::as_ptr(thread) as usize;
++        let building = LAMBDA_BUILDING.get_or_init(Default::default);
++        // The lock is released before a guard exists: dropping a guard takes it again.
++        let entered = building.lock().ok()?.insert(key);
++        entered.then(|| Self(key))
++    }
++}
++
++impl Drop for BuildingGuard {
++    fn drop(&mut self) {
++        if let Some(building) = LAMBDA_BUILDING.get()
++            && let Ok(mut building) = building.lock()
++        {
++            building.remove(&self.0);
++        }
++    }
++}
 +
 +/// The plan for a `LambdaMetafactory.metafactory` call site, linking it on first use, or `None` to
 +/// take the JDK's path.
@@ -313,6 +346,9 @@ index 0000000..4b2d9f2
 +    if let Some(plan) = cached {
 +        return plan;
 +    }
++    // A call site reached while this thread builds another lambda's class takes the JDK's path,
++    // and its plan is not stored, so a later call can still link it here.
++    let _building = BuildingGuard::enter(thread)?;
 +    let plan = match build_lambda_plan(thread, class, class_file, method_index).await {
 +        Ok(plan) => plan.map(Arc::new),
 +        Err(error) => {
@@ -1070,7 +1106,7 @@ index 0000000..4b2d9f2
 +}
 diff --git a/tests/conformance/jls/lambdas_methods/s15_27_lambda_linkage_edges/Test.java b/tests/conformance/jls/lambdas_methods/s15_27_lambda_linkage_edges/Test.java
 new file mode 100644
-index 0000000..6e322ba
+index 00000000..6e322bae
 --- /dev/null
 +++ b/tests/conformance/jls/lambdas_methods/s15_27_lambda_linkage_edges/Test.java
 @@ -0,0 +1,208 @@
