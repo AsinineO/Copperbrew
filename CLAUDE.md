@@ -49,6 +49,8 @@ project/
   joining and 0002 record methods (37 and 227 times faster in the interpreter), 0003 cheaper
   safepoints, 0004 to 0006 JIT fixes (a per-call class lookup, a 2 µs slow path after an inlining
   guard misses, slow hashing), 0007 lambda call sites linked in Rust (12 times faster to set up),
+  0008 background first compiles (15% faster in JIT mode on the owner's 24 threads; applied by
+  default since 17 December 2026),
   0009 native reflection checks and converts arguments as the JVM does (so the runtime can use it:
   `Method.invoke` 12 times faster), 0010 helpful NullPointerException messages name variables,
   0011 pattern-matching `switch` call sites matched in Rust (about 200 times faster), 0012
@@ -69,6 +71,23 @@ project/
   libraries from the owner's mods (`...-mod-libraries.md`: night-config and javassist match the
   JVM after patch 0012; load-time code runs 5 to 8 times slower than the JVM's interpreter, and
   slower still with the JIT).
+
+## Owner's machine (done 17 December 2026)
+
+Windows 11, Ryzen 9 5900X (24 threads), 32 GB. Rust 1.100.1, Oracle JDK 25.0.3 (`JAVA_HOME`),
+Python 3.12 (`python`; `python3` is only the Store placeholder, so run `make_patches.sh` with
+`PYTHON=python`). Upstream clones are in `../upstream`; `../upstream/ristretto-clean` is a scratch
+worktree for `make_patches.sh` and bisecting, built into `../cache/ristretto-clean-target`.
+Minecraft 26.3's client jar and libraries are in the Horizon launcher's folder
+(`%APPDATA%\horizon-launcher\minecraft`); `../cache/mc-26.3-classpath.txt` holds the classpath.
+Never commit or upload them. Catalogue of the jars: `docs/test-corpus.md` (three are cut off and
+need downloading again: the Forge 1.20.1 and NeoForge 26.3 installers, and Sable).
+
+Done from the list below: steps 1 to 3, the Java 25 benchmarks and 0008 from step 4 (results:
+`docs/results/2026-12-17-java25-owner-machine.md`; patch 0007 had broken every lambda on Java 25
+and is fixed), and the first part of step 6 (`link` with Minecraft 26.3: 30 of 38 entrypoints link
+once Fabric Loader's entrypoint types exist). Still to do: Ristretto's unit tests for the patched
+files and its conformance suite with Java 25 (step 4), step 5, and the Fabric front end (step 6).
 
 ## Next steps (first session on the owner's PC)
 

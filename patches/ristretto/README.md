@@ -122,7 +122,7 @@ again, until the stack overflowed. With JDK 25 every lambda then failed with
 captured values of every type, every kind of method reference, the conversions, exceptions, the
 class's shape (name, synthetic, hidden, final, interfaces, nest host) and the special cases.
 
-## 0008-background-first-tier-compile.patch (experimental, not applied by default)
+## 0008-background-first-tier-compile.patch
 
 Ristretto compiles a method on the thread that needs it, once the method has been called often
 enough, so that thread waits for Cranelift. This patch hands those compiles to the background
@@ -140,11 +140,16 @@ on this 2-core machine (JIT mode, best of two runs), the 16 workloads take 7% le
 22.0 s, while `Colls`, `Strs`, `Records`, `RecordRules` and `StreamDrive` took 9% to 14% longer,
 about the size of run-to-run noise here. Output matches the JVM on all workloads and all 479
 conformance checks in both modes. One background thread on two cores is the worst case for this
-change; measure it on a machine with more cores before applying it by default:
+change.
 
-```
-git -C ../upstream/ristretto apply ../../copperbrew/patches/ristretto/0008-background-first-tier-compile.patch
-```
+On the owner's machine (Ryzen 9 5900X, 12 cores and 24 threads, JDK 25.0.3, 17 December 2026; JIT
+mode, one run of each of the 20 workloads), the total fell 15%, from 65.6 to 55.8 s, and 17 of the
+20 got faster: `LambdaRules` 1,250 to 354 ms, `RecordRules` 789 to 327 ms, `ReflectRules` 3.7 to
+2.0 s, javassist 7.3 to 5.3 s, night-config 6.2 to 4.8 s. Repeated three times, two got slower:
+`InlineMiss` (median 772 to 1,006 ms; why is not yet measured) and Kotlin's JSON (3,423 to
+3,645 ms). Output matches the JVM on every
+workload. It is applied by default since then (`upstream.json`). Results:
+`docs/results/2026-12-17-java25-owner-machine.md`.
 
 ## 0009-native-reflection-arguments.patch
 

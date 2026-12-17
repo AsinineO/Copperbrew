@@ -23,6 +23,16 @@ patch 0009 makes these accessors check and convert arguments exactly as the JVM 
 do not use them. `--mh-reflection` goes back to the JDK's default. Field access always goes through
 method handles on Java 25 and is still slow (`docs/results/2026-12-16-ristretto-reflection.md`).
 
+## What `link` reported on 17 December 2026 (owner's machine, Java 25, Minecraft 26.3)
+
+With the Minecraft 26.3 client jar and its libraries on `--cp` (on Windows, separate entries with
+`;`), 8 of the 38 entrypoints link; the others stop at Fabric Loader's `ModInitializer` and
+`ClientModInitializer`. With stand-ins for Fabric Loader's five entrypoint types, 30 link,
+including Waystones, Balm and Shogi; the other 8 are optional integrations with mods that are not
+installed, Fabric's data generator, and two classes that sit in another jar. Details:
+`docs/results/2026-12-17-java25-owner-machine.md`. Before that, every lambda failed on Java 25
+until Ristretto patch 0007 was fixed.
+
 ## What `link` reported on 16 December 2026 (2-core cloud machine, Java 21 only)
 
 - The 26.x mods stop at `UnsupportedClassVersionError: class file version 69.0 is not supported by

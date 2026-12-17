@@ -137,9 +137,36 @@ fn read_text<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) -> Option
     read_entry(zip, path).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').to_string())
 }
 
+/// A main-section attribute of a jar manifest. The manifest format wraps lines at 72 bytes and
+/// continues them on the next line after one space, so a long value (Balm's `MixinConfigs`, for
+/// one) has to be joined back together before it is read.
 fn manifest_attr(manifest: &str, key: &str) -> Option<String> {
+    let mut logical: Vec<String> = Vec::new();
+    for line in manifest.lines() {
+        match (line.strip_prefix(' '), logical.last_mut()) {
+            (Some(rest), Some(last)) => last.push_str(rest),
+            _ => logical.push(line.to_string()),
+        }
+    }
     let prefix = format!("{key}:");
-    manifest.lines().find_map(|l| l.strip_prefix(&prefix).map(|v| v.trim().to_string())).filter(|v| !v.is_empty())
+    logical.iter().find_map(|l| l.strip_prefix(&prefix).map(|v| v.trim().to_string())).filter(|v| !v.is_empty())
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::manifest_attr;
+
+    #[test]
+    fn joins_continuation_lines() {
+        // As Balm 26.3.0.4's manifest has it: the value is wrapped after 72 bytes.
+        let manifest = "Manifest-Version: 1.0\r\nMixinConfigs: balm.mixins.json,balm.api.mixins.json,balm.fabric.mixins.j\r\n son\r\nFabric-Mixin-Version: 0.17.4\r\n";
+        assert_eq!(
+            manifest_attr(manifest, "MixinConfigs").as_deref(),
+            Some("balm.mixins.json,balm.api.mixins.json,balm.fabric.mixins.json")
+        );
+        assert_eq!(manifest_attr(manifest, "Fabric-Mixin-Version").as_deref(), Some("0.17.4"));
+        assert_eq!(manifest_attr(manifest, "FMLAT"), None);
+    }
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
