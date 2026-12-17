@@ -91,8 +91,10 @@ and is fixed), and the first part of step 6 (`link` with Minecraft 26.3: 30 of 3
 once Fabric Loader's entrypoint types exist). The Fabric front end is started: with Fabric API,
 Balm, Shogi and Waystones, 32 of 40 entrypoints run in Ristretto exactly as on the JVM (Balm and
 Shogi start; `docs/results/2026-12-17-fabric-frontend.md`); the other 8, Waystones among them, need
-Fabric's patches, so the next piece is host hooks for them (registry binding on register first,
-then access wideners). Still to do: Ristretto's unit tests for the patched
+Fabric's patches. The first hook (registry values bound on register, `runtime/fabric/.../Hooks.java`)
+gets Waystones to its blocks, where it needs Fabric's `Registry.addAlias`; the four mods carry 562
+mixin classes, so the next decision is whether to apply mods' own mixins and access wideners in the
+front end's class loader instead of writing hooks one by one. Still to do: Ristretto's unit tests for the patched
 files and its conformance suite with Java 25 (step 4), step 5, and the rest of step 6.
 
 ## Next steps (first session on the owner's PC)

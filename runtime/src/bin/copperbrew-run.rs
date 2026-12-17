@@ -6,8 +6,9 @@
 //!                                                                (start Fabric mods: run their entrypoints)
 //!
 //! `fabric` copies the jars bundled in each mod (`META-INF/jars`, at any depth) to
-//! `DIR/.copperbrew/jars`, puts the mods, their bundled jars and the front end (`runtime/fabric`,
-//! built by `runtime/fabric/build.py`) on the classpath after `--cp`, and calls the front end's
+//! `DIR/.copperbrew/jars`, puts the front end (`runtime/fabric`, built by `runtime/fabric/build.py`)
+//! on the VM's classpath and `--cp`, the mods and their bundled jars on the front end's game class
+//! loader (which applies Copperbrew's hooks to Minecraft classes), and calls the front end's
 //! `dev.copperbrew.fabric.Launch.run()`, which prints one line per entrypoint. `--side server`
 //! runs server entrypoints instead of client ones.
 //!
@@ -137,11 +138,18 @@ async fn main() {
                 })
                 .collect();
             std::fs::write(&list, text).unwrap_or_else(|e| panic!("{}: {e}", list.display()));
-            let mut class_path = cp.clone();
-            class_path.push(frontend);
-            class_path.extend(mods.iter().map(|(jar, _)| jar.clone()));
+            // Only the front end goes on the VM's classpath; the game and the mods load through the
+            // front end's class loader, which applies Copperbrew's hooks.
+            let mut game_class_path = cp.clone();
+            game_class_path.extend(mods.iter().map(|(jar, _)| jar.clone()));
+            let game_class_path = std::env::join_paths(&game_class_path)
+                .unwrap_or_else(|e| panic!("classpath: {e}"))
+                .to_string_lossy()
+                .to_string();
+            let class_path = vec![frontend];
             let game_dir = std::path::absolute(&game).unwrap_or(game);
             let properties = vec![
+                ("copperbrew.fabric.classpath".to_string(), game_class_path),
                 (
                     "copperbrew.fabric.mods".to_string(),
                     list.display().to_string(),

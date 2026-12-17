@@ -24,7 +24,15 @@ public final class Launch {
     /** Runs the entrypoints and returns a report, one line per entrypoint. */
     public static String run() {
         long start = System.nanoTime();
+        GameClassLoader game = GameClassLoader.fromProperty();
+        if (game != null) {
+            Thread.currentThread().setContextClassLoader(game);
+        }
         CopperbrewLoader loader = CopperbrewLoader.instance();
+        if (game == null) {
+            CopperbrewLoader.warn("copperbrew.fabric.classpath is not set: game classes load from the VM's"
+                    + " classpath, without Copperbrew's hooks");
+        }
         StringBuilder report = new StringBuilder();
         List<Mod> order = loader.ordered();
         List<String> ids = new ArrayList<>();
@@ -56,6 +64,9 @@ public final class Launch {
         } catch (Throwable e) {
             report.append("FAILED  registry freeze and checks\n");
             describe(e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e, report);
+        }
+        for (String h : Hooks.applied()) {
+            report.append("hook    ").append(h).append('\n');
         }
         for (String w : loader.warnings()) {
             report.append("warning ").append(w).append('\n');

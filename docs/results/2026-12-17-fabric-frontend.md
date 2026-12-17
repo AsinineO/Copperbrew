@@ -57,3 +57,29 @@ to build is registry binding on register (Fabric's `MappedRegistryMixin`), which
 Waystones; then access wideners (open a final class, a private method), which can be applied while
 loading classes. Ristretto's speed on Minecraft's bootstrap (3 minutes) is the next performance
 target, for profiling as patches 0001, 0002 and 0007 were.
+
+## Later the same day: the first hook, registry values bound on register
+
+The front end now loads Minecraft and the mods through its own class loader (`GameClassLoader`;
+only the front end is on the VM's classpath) and applies Copperbrew's hooks as classes load. The
+first hook rewrites `MappedRegistry.register` to bind each value as it is registered, the
+behaviour of Fabric API's `MappedRegistryMixin`. It uses the JDK's class-file library, so it runs
+unchanged on the JVM and in Ristretto. Minecraft's jar is signed, so the rewritten class keeps its
+jar's code source; otherwise the JVM refuses it beside the signed classes of its package.
+
+| | Real JVM | Ristretto |
+|---|---|---|
+| Entrypoints that run | 32 of 40 | 32 of 40 (the same ones) |
+| Whole run | 3.9 s | 165 s (one run; 202 s before, with every jar on the VM's classpath) |
+
+Balm's registrations now read back, and Waystones gets past its items and data components into
+its blocks. It stops at the next Fabric API addition: `Registry.addAlias` (Waystones maps its
+old block names to new ones), which Fabric adds by making Minecraft's `Registry` interface extend
+its `FabricRegistry` (`RegistryMixin`) and implementing aliases in `MappedRegistryMixin`, including
+redirects at the start of five lookup methods.
+
+The four mods bring 562 mixin classes (Fabric API's modules, and 46 in Balm) and 34 access
+wideners. Writing a hook by hand for each Fabric API patch that a mod needs would go on for a long
+time; the alternative is to apply mods' own mixins and access wideners to Minecraft's classes in
+this class loader, as Fabric Loader does, with the Mixin library running as bytecode. That is the
+decision for the next step.

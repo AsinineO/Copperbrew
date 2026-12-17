@@ -14,6 +14,12 @@ copied from Fabric Loader. Fabric API itself runs as its original bytecode, like
   registry-sync module arranges with its patches, and freezes them after. `Launch.run()` runs every
   `main` entrypoint, then every `client` (or `server`) one, and returns one report line per
   entrypoint; one failure does not stop the rest.
+- `GameClassLoader` loads Minecraft and the mods (only the front end is on the VM's own classpath)
+  and applies `Hooks` as classes load. A hook provides behaviour that mods rely on and that Fabric
+  API adds with its own patches; each names the Fabric patch it stands for. It rewrites one method
+  with the JDK's class-file library (`java.lang.classfile`), so the same hook runs on the JVM and in
+  Ristretto. The first: `MappedRegistry.register` binds each value as it is registered
+  (Fabric API's `MappedRegistryMixin`), which Balm needs to read back what it registers.
 - Minecraft 26.x ships unobfuscated, so `MappingResolver` maps every name to itself.
 
 Build with a Java 25 JDK: `python runtime/fabric/build.py` (writes
