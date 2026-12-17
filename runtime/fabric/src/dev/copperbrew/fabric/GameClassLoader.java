@@ -12,6 +12,7 @@ import java.net.URLConnection;
 import java.security.CodeSigner;
 import java.security.CodeSource;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.transformer.IMixinTransformer;
@@ -29,6 +30,8 @@ final class GameClassLoader extends URLClassLoader {
 
     private volatile IMixinTransformer mixin;
     private volatile AccessWidener widener;
+    private volatile ClassCache cache;
+    private volatile boolean fromCache;
 
     private GameClassLoader(URL[] urls, ClassLoader parent) {
         super("copperbrew-game", urls, parent);
@@ -64,6 +67,15 @@ final class GameClassLoader extends URLClassLoader {
         return w == null ? bytes : w.apply(name.replace('.', '/'), bytes);
     }
 
+    /**
+     * Saves changed classes to {@code classCache}, or, if it is complete, loads classes from it
+     * as they are and applies no mixins (access wideners still apply to classes not in it).
+     */
+    void useCache(ClassCache classCache) {
+        this.cache = classCache;
+        this.fromCache = classCache != null && classCache.complete();
+    }
+
     void useMixin(IMixinTransformer transformer) {
         this.mixin = transformer;
     }
@@ -97,16 +109,30 @@ final class GameClassLoader extends URLClassLoader {
                 throw new ClassNotFoundException(name, e);
             }
         }
-        if (bytes != null) {
-            bytes = preMixin(name, bytes);
-        }
-        IMixinTransformer transformer = mixin;
-        if (transformer != null) {
-            if (bytes == null) {
-                // A class Mixin makes itself (for example to carry arguments between injectors).
-                bytes = transformer.generateClass(MixinEnvironment.getCurrentEnvironment(), name);
-            } else {
-                bytes = transformer.transformClassBytes(name, name, bytes);
+        ClassCache classCache = cache;
+        if (fromCache) {
+            byte[] cached = classCache.get(name);
+            if (cached != null) {
+                bytes = cached;
+            } else if (bytes != null) {
+                bytes = preMixin(name, bytes);
+            }
+        } else {
+            byte[] original = bytes;
+            if (bytes != null) {
+                bytes = preMixin(name, bytes);
+            }
+            IMixinTransformer transformer = mixin;
+            if (transformer != null) {
+                if (bytes == null) {
+                    // A class Mixin makes itself (for example to carry arguments between injectors).
+                    bytes = transformer.generateClass(MixinEnvironment.getCurrentEnvironment(), name);
+                } else {
+                    bytes = transformer.transformClassBytes(name, name, bytes);
+                }
+            }
+            if (classCache != null && bytes != null && (original == null || !Arrays.equals(original, bytes))) {
+                classCache.put(name, bytes);
             }
         }
         if (bytes == null) {

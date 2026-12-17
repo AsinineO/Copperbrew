@@ -38,6 +38,7 @@ public final class Launch {
                     + " classpath, without mixins");
         }
         boolean mixin = false;
+        ClassCache cache = null;
         if (game != null) {
             long t = System.nanoTime();
             AccessWidener widener = loader.accessWideners();
@@ -45,13 +46,31 @@ public final class Launch {
             report.append(String.format("ok      access wideners: %d entries for %d classes%n", widener.size(),
                     widener.targets().size()));
             try {
-                int configs = MixinStart.start(game, loader);
-                mixin = true;
-                report.append(String.format("ok      Mixin started with %d configs (%d ms)%n", configs,
-                        (System.nanoTime() - t) / 1_000_000));
-            } catch (Throwable e) {
-                report.append("FAILED  Mixin start\n");
-                describe(e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e, report);
+                cache = PatchCache.open(loader);
+            } catch (Exception e) {
+                CopperbrewLoader.warn("class cache not used: " + e);
+            }
+            game.useCache(cache);
+            if (cache != null && cache.complete()) {
+                try {
+                    int extras = PatchCache.restoreExtras(cache);
+                    mixin = true;
+                    report.append(String.format("ok      patched classes from the cache, Mixin not started"
+                            + " (%d MixinExtras classes restored, %d ms)%n", extras, (System.nanoTime() - t) / 1_000_000));
+                } catch (Throwable e) {
+                    report.append("FAILED  reading the class cache\n");
+                    describe(e, report);
+                }
+            } else {
+                try {
+                    int configs = MixinStart.start(game, loader);
+                    mixin = true;
+                    report.append(String.format("ok      Mixin started with %d configs (%d ms)%n", configs,
+                            (System.nanoTime() - t) / 1_000_000));
+                } catch (Throwable e) {
+                    report.append("FAILED  Mixin start\n");
+                    describe(e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e, report);
+                }
             }
         }
         List<Mod> order = loader.ordered();
@@ -84,6 +103,16 @@ public final class Launch {
         } catch (Throwable e) {
             report.append("FAILED  registry freeze and checks\n");
             describe(e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e, report);
+        }
+        if (cache != null && !cache.complete() && mixin) {
+            long t = System.nanoTime();
+            try {
+                String what = PatchCache.finishFirstStart(cache);
+                report.append(String.format("ok      %s (%d ms)%n", what, (System.nanoTime() - t) / 1_000_000));
+            } catch (Throwable e) {
+                report.append("FAILED  saving the class cache\n");
+                describe(e, report);
+            }
         }
         for (String p : dev.copperbrew.fabric.mixin.MixinLog.problems()) {
             report.append("mixin   ").append(p).append('\n');

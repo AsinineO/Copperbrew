@@ -56,7 +56,8 @@ project/
   0009 native reflection checks and converts arguments as the JVM does (so the runtime can use it:
   `Method.invoke` 12 times faster), 0010 helpful NullPointerException messages name variables,
   0011 pattern-matching `switch` call sites matched in Rust (about 200 times faster), 0012
-  `ClassLoader.getResource` finds the JDK's own class files (javassist and Mixin read them).
+  `ClassLoader.getResource` finds the JDK's own class files (javassist and Mixin read them), 0013
+  a panic inside Cranelift leaves the method interpreted instead of ending the VM.
   Output matches the JVM on every workload and conformance check in both modes. The patches are
   generated from clean source by `patches/ristretto/stages/`; give any second Ristretto checkout
   its own `CARGO_TARGET_DIR`, because cargo reuses build outputs across checkouts of one crate.
@@ -91,8 +92,9 @@ and is fixed), and the first part of step 6 (`link` with Minecraft 26.3: 30 of 3
 once Fabric Loader's entrypoint types exist). The Fabric front end runs Fabric API, Balm, Shogi and Waystones: all 40 entrypoints, in
 Ristretto (267 s) as on the JVM (7 s), with the mods' own mixins and access wideners applied by
 Fabric's Mixin library running as bytecode (`docs/results/2026-12-17-fabric-frontend.md`; fetch
-the libraries with `python scripts/fetch_mixin_libs.py`). Next: save patched classes so later
-starts skip Mixin, and make Minecraft's bootstrap faster in Ristretto. Still to do: Ristretto's unit tests for the patched
+the libraries with `python scripts/fetch_mixin_libs.py`). Patched classes are saved on the first
+start, so later starts skip Mixin (189 s in Ristretto, 5.7 s on the JVM). Next: make Minecraft's
+bootstrap faster in Ristretto, and find the methods that make Cranelift panic (patch 0013). Still to do: Ristretto's unit tests for the patched
 files and its conformance suite with Java 25 (step 4), step 5, and the rest of step 6.
 
 ## Next steps (first session on the owner's PC)

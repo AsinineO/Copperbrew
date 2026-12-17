@@ -116,3 +116,41 @@ Speed: a mixin is applied once, as its class loads; after that the class is ordi
 the same as on a real Fabric install, so play runs at the same speed as with hand-written hooks.
 The cost is at start-up: about 100 s more in Ristretto. Saving the patched classes on the first
 start (keyed by the jars' hashes) would remove most of it from later starts.
+
+## Saved patched classes: later starts skip Mixin
+
+The first start now saves every class the access wideners and mixins changed, under
+`<game>/.copperbrew/class-cache/<key>/`, keyed by every jar on both classpaths (path, size, time),
+the mod list and the side. Later starts with the same jars load those classes as they are and
+never start Mixin. For the cache to be whole, the first start also:
+
+- has Mixin patch every class any mixin targets, loaded or not (Mixin's audit);
+- makes the classes Mixin only makes when first loaded: renamed copies of classes nested in
+  mixins (`...$Anonymous$<hash>`). A check of the cache found 7 of these that the first start
+  never needed; a cached start would have failed the first time play ran that code. The first
+  start now makes and saves every class a saved class names that exists nowhere else;
+- saves the 5 classes MixinExtras defines for itself, which later starts define again.
+
+The check of every saved class against everything it refers to now finds nothing missing but one
+annotation (`org.jetbrains.annotations.UnmodifiableView`, which the JVM ignores when absent).
+609 classes, 12 MB.
+
+| | Real JVM | Ristretto |
+|---|---|---|
+| First start (fills the cache) | 9.4 s | 281 s |
+| Later starts (from the cache) | 5.7 s | 189 s |
+| Before mixins, for comparison | 3.9 s | 165 s |
+
+All 40 entrypoints run in every case. Most of what is left in Ristretto is Minecraft's own
+bootstrap.
+
+## Ristretto patch 0013: a crash in Cranelift no longer ends the VM
+
+One first start in Ristretto ended with a panic in Cranelift's register allocator
+(`regalloc2` `ion/moves.rs:676`, unwrapping `None`), then a segmentation fault; the next run with
+the same jars passed, as background compiles change the order of compiles. Patch 0013 catches a
+panic from `Context::compile` and treats it like any other compile error: the method stays
+interpreted. With it, a later run hit a different panic in a background compile ("register
+allocation: EntryLivein", which suggests Ristretto gave Cranelift IR using a value it never
+defined) and finished normally. Both are worth reporting to Ristretto with the method that
+triggers them; Copperbrew's runtime does not log compiles yet, so that method is not known.

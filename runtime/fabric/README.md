@@ -25,6 +25,14 @@ copied from Fabric Loader. Fabric API itself runs as its original bytecode, like
   mixin configs for this side labelled with the mod's id, and moves Mixin to its default phase.
   With Fabric API's mixins applied, `GameStart` runs Minecraft's own `Bootstrap.bootStrap()`: Fabric
   API's patch keeps the registries open for the entrypoints.
+- `ClassCache` and `PatchCache`: the first start saves every class the access wideners and
+  mixins changed to `<game>/.copperbrew/class-cache/<key>/`; later starts load those as they are
+  and never start Mixin. The key covers every jar on both classpaths (path, size, time), the mod
+  list and the side, so any change makes a new cache. Before the cache counts as whole, the first
+  start has Mixin patch every class any mixin targets (its audit), makes the classes Mixin only
+  makes on first use (renamed copies of classes nested in mixins: every name a saved class
+  mentions that exists nowhere else), and saves the classes MixinExtras defines for itself, which
+  later starts define again. `-Dcopperbrew.fabric.cache=false` turns the cache off.
 - Mixin, MixinExtras and ASM are the versions Fabric Loader 0.19.5 lists (Fabric's Mixin
   0.17.4+mixin.0.8.7, MixinExtras 0.5.5, ASM 9.10.1). They are open source (MIT, MIT,
   BSD-3-Clause) and run as their own bytecode; `build.py` expects them in `../cache/mixin-libs`.
@@ -37,4 +45,4 @@ front end on the real JVM with the same jars.
 
 Not done yet: language adapters (Kotlin mods' `adapter: "kotlin"`), `preLaunch` entrypoints, the
 per-mod Mixin compatibility level for mods built for loaders older than 0.17 (every mod gets the
-latest), and saving patched classes so later starts skip Mixin.
+latest), and removing old class caches when the jars change.

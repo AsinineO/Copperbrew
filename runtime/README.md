@@ -30,8 +30,10 @@ method handles on Java 25 and is still slow (`docs/results/2026-12-16-ristretto-
 
 ## What `fabric` reports with mixins (17 December 2026, later)
 
-All 40 entrypoints of Fabric API, Balm, Shogi and Waystones run, in Ristretto (267 s) as on the
-JVM (7 s), with the mods' access wideners and mixins applied. See
+All 40 entrypoints of Fabric API, Balm, Shogi and Waystones run, in Ristretto as on the JVM, with
+the mods' access wideners and mixins applied. The first start saves the patched classes in the
+game folder (281 s in Ristretto, 9.4 s on the JVM); later starts load them and skip Mixin (189 s
+and 5.7 s). See
 `docs/results/2026-12-17-fabric-frontend.md`.
 
 ## What `fabric` reported on 17 December 2026 (before mixins) (owner's machine, Java 25, Minecraft 26.3)
