@@ -291,6 +291,11 @@ handle, so the gain there should be smaller but still large (a method-handle cal
 
 ## Suggestions for Ristretto, not patched
 
+- `native.encoding`, `sun.jnu.encoding`, `stdout.encoding` and `stderr.encoding` are always
+  UTF-8. The JVM takes them from the locale: with `LANG` unset (the POSIX locale) it reports
+  `ANSI_X3.4-1968` and prints `?` for characters outside ASCII where Ristretto prints UTF-8, and on
+  Windows it reports the ANSI and console code pages. Output differs only outside UTF-8 locales;
+  `file.encoding` (UTF-8 since JDK 18) matches.
 - Method handles are interpreted in Rust by walking each `LambdaForm` and reading the Java
   objects that describe it (`MemberName`, `NamedFunction`, `MethodType`) field by field, by name,
   on every call: about 550,000 instructions for one `Field.getInt` through the JDK's
