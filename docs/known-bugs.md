@@ -17,8 +17,13 @@ Bugs found while testing, with what is known about each. Newest first.
   update and a `native-build --update`, though `instance list` names the native build; the world then
   asks for the missing bridge. Workaround: `play --version native-7ec3f5b-…` (the name
   `native-build` prints).
-- **Breaking a waystone leaves its top half** (and a bottom half without its top). Waystones'
-  `playerWillDestroy` and `updateShape` do not cross the bridge yet.
+- **The two halves of a waystone break separately** (seen by the owner, 18 December 2026):
+  breaking the top leaves the bottom, and breaking the bottom leaves the top, as if they were two
+  unrelated blocks. In Minecraft, Waystones' `playerWillDestroy` removes the other half, and its
+  `updateShape` turns a half whose partner is gone into air. Neither crosses the bridge yet: Horizon
+  breaks the half it was asked to and tells Copperbrew nothing. Fix after the functionality: bridge
+  breaking (`playerWillDestroy`, `playerDestroy`) and neighbour shape updates (`updateShape`), and
+  the drops, which should come from one half only.
 - **Using a waystone does nothing.** `useWithoutItem` needs a player in Copperbrew, then Waystones'
   screens in Horizon.
 - **Block entity data is not kept in Horizon.** Copperbrew holds the mods' block entities in memory,
