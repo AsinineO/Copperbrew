@@ -66,6 +66,32 @@ def toml_string(s):
     return json.dumps(s)
 
 
+def enable(home, mod_id):
+    enabled = home / "horizon-mods.txt"
+    line = f"mod.{mod_id}:true"
+    existing = enabled.read_text(encoding="utf-8").splitlines() if enabled.exists() else []
+    if line not in existing:
+        enabled.write_text("\n".join(existing + [line]) + "\n", encoding="utf-8", newline="\n")
+
+
+BRIDGE_SOURCE = Path(__file__).resolve().parent.parent / "horizon-bridge"
+
+
+def install_bridge(home, export, command):
+    """Copies the native bridge mod into the instance with its bridge.json, and turns it on."""
+    target = home / "horizon-mods" / "copperbrew_bridge"
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(BRIDGE_SOURCE, target, ignore=shutil.ignore_patterns(".horizon", "target", "bridge.json"))
+    work = home / "copperbrew"
+    work.mkdir(exist_ok=True)
+    block_items = sorted([b["id"] for b in export.get("blocks", []) if b.get("item")]
+                         + [i["id"] for i in export.get("items", []) if "block" in i])
+    write_json(target / "bridge.json", {"command": command, "dir": str(work), "placed_by": block_items})
+    enable(home, "copperbrew_bridge")
+    print(f"{target}: native bridge, {len(block_items)} block items run their block's own placement code")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("export")
@@ -74,6 +100,10 @@ def main():
     ap.add_argument("--id", default="copperbrew_fabric")
     ap.add_argument("--properties", default=",".join(NIGHTLY_2026_12_13),
                     help="block properties the target Horizon build accepts, comma-separated ('all' for every one)")
+    ap.add_argument("--bridge", metavar="JAVA_COMMAND_JSON",
+                    help="also install the native bridge mod (horizon-bridge/), which starts Copperbrew with this "
+                         "command (a JSON list, run in the instance's copperbrew/ folder) and runs the mods' own "
+                         "code for their blocks")
     args = ap.parse_args()
 
     export = json.loads(Path(args.export).read_text(encoding="utf-8"))
@@ -121,11 +151,9 @@ def main():
                   f"sha512 = {toml_string(digest)}"]
     (mod / "horizon-mod.toml").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
-    enabled = home / "horizon-mods.txt"
-    line = f"mod.{args.id}:true"
-    existing = enabled.read_text(encoding="utf-8").splitlines() if enabled.exists() else []
-    if line not in existing:
-        enabled.write_text("\n".join(existing + [line]) + "\n", encoding="utf-8", newline="\n")
+    enable(home, args.id)
+    if args.bridge:
+        install_bridge(home, export, json.loads(args.bridge))
 
     print(f"{mod}: {counts.get('blocks', 0)} blocks, {counts.get('items', 0)} items, "
           f"{counts.get('creative_tabs', 0)} creative tabs, {len(jars)} jar layers")

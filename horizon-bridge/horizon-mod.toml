@@ -1,0 +1,13 @@
+id = "copperbrew_bridge"
+name = "Copperbrew bridge"
+version = "0.1.0"
+description = "Runs Fabric mods' own code (through Copperbrew) for their blocks and items in Horizon."
+authors = ["Copperbrew"]
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
