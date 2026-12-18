@@ -24,6 +24,9 @@ pub struct RuntimeConfig {
     /// Needs Ristretto patch 0009, which makes those accessors check and convert arguments as the
     /// JVM does. Field access is not affected.
     pub native_reflection: bool,
+    /// Compile methods on a background thread while the caller keeps interpreting (the default);
+    /// `false` compiles on the calling thread, as the JVM's `-Xbatch` does.
+    pub background_compile: bool,
     /// Extra system properties, as `-Dname=value` sets them on the JVM.
     pub properties: Vec<(String, String)>,
 }
@@ -36,6 +39,7 @@ impl RuntimeConfig {
             class_path,
             java_version,
             native_reflection: true,
+            background_compile: true,
             properties: Vec::new(),
         }
     }
@@ -57,7 +61,8 @@ impl Runtime {
     pub async fn start(config: &RuntimeConfig) -> Result<Self> {
         let mut builder = ConfigurationBuilder::new()
             .class_path(ClassPath::from(&config.class_path))
-            .java_version(config.java_version.clone());
+            .java_version(config.java_version.clone())
+            .batch_compilation(config.background_compile);
         if config.native_reflection {
             builder = builder.add_system_property("jdk.reflect.useNativeAccessorOnly", "true");
         }

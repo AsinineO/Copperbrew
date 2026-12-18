@@ -27,6 +27,8 @@ public final class Launch {
     /** Runs the entrypoints and returns a report, one line per entrypoint. */
     public static String run() {
         long start = System.nanoTime();
+        Watchdog.startIfAsked();
+        Sampler sampler = Sampler.startIfAsked();
         StringBuilder report = new StringBuilder();
         GameClassLoader game = GameClassLoader.fromProperty();
         if (game != null) {
@@ -119,6 +121,10 @@ public final class Launch {
         }
         for (String w : loader.warnings()) {
             report.append("warning ").append(w).append('\n');
+        }
+        if (sampler != null) {
+            sampler.finish();
+            report.append("ok      profile written to ").append(System.getProperty("copperbrew.profile")).append('\n');
         }
         report.append(counts[0]).append(" entrypoints ran, ").append(counts[1]).append(" failed, in ")
                 .append((System.nanoTime() - start) / 1_000_000).append(" ms\n");

@@ -28,12 +28,25 @@ patch 0009 makes these accessors check and convert arguments exactly as the JVM 
 do not use them. `--mh-reflection` goes back to the JDK's default. Field access always goes through
 method handles on Java 25 and is still slow (`docs/results/2026-12-16-ristretto-reflection.md`).
 
+More `fabric` options: `-Dname=value` sets a system property; `--xbatch` compiles methods on the
+thread that wants them instead of in the background (Ristretto's `-Xbatch`), to rule background
+compiles in or out when something goes wrong. Properties the front end reads:
+
+- `-Dcopperbrew.profile=FILE` samples the main thread's stack every 5 ms
+  (`copperbrew.profile.interval`) and writes where the time went: the methods on top, the methods
+  anywhere on the stack, the first frame outside the JDK and the hottest three-frame paths. It
+  runs in Java, so it works the same in Ristretto and on the JVM; it costs about 4% in Ristretto.
+- `-Dcopperbrew.watchdog=FILE` writes every thread's stack to FILE every 5 s
+  (`copperbrew.watchdog.interval`), so a start that stops making progress shows where it was.
+- `-Dcopperbrew.fabric.cache=false` turns the class cache off; `-Dcopperbrew.fabric.jarReader=plain`
+  reads resources the faster way that makes Ristretto hang (see `runtime/fabric/README.md`).
+
 ## What `fabric` reports with mixins (17 December 2026, later)
 
 All 40 entrypoints of Fabric API, Balm, Shogi and Waystones run, in Ristretto as on the JVM, with
 the mods' access wideners and mixins applied. The first start saves the patched classes in the
-game folder (281 s in Ristretto, 9.4 s on the JVM); later starts load them and skip Mixin (189 s
-and 5.7 s). See
+game folder (253 s in Ristretto, 8.9 s on the JVM); later starts load them and skip Mixin (164 to
+175 s and 4.8 s, after the profiling of 18 December 2026). See
 `docs/results/2026-12-17-fabric-frontend.md`.
 
 ## What `fabric` reported on 17 December 2026 (before mixins) (owner's machine, Java 25, Minecraft 26.3)

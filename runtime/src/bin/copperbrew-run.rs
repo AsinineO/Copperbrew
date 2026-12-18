@@ -10,7 +10,8 @@
 //! with Mixin, MixinExtras and ASM (`--frontend`) on the VM's classpath and `--cp`, the mods and their bundled jars on the front end's game class
 //! loader (which applies the mods' access wideners and mixins as classes load), and calls the front end's
 //! `dev.copperbrew.fabric.Launch.run()`, which prints one line per entrypoint. `--side server`
-//! runs server entrypoints instead of client ones.
+//! runs server entrypoints instead of client ones; `-Dname=value` sets a system property, for
+//! example `-Dcopperbrew.profile=FILE` to sample where the main thread spends its time.
 //!
 //! `--java 25` picks the Java class library (default 25); set `RISTRETTO_JDK_25_HOME` to a local JDK
 //! to avoid a download. `--mh-reflection` runs `Method.invoke` through method handles, as the JDK
@@ -39,6 +40,8 @@ async fn main() {
         Vec::<String>::new(),
     );
     let mut native_reflection = true;
+    let mut background_compile = true;
+    let mut extra_properties = Vec::<(String, String)>::new();
     let (mut frontend, mut game, mut side) =
         (Vec::<PathBuf>::new(), None::<PathBuf>, "client".to_string());
     while let Some(a) = args.next() {
@@ -48,11 +51,16 @@ async fn main() {
             )),
             "--game" => game = Some(PathBuf::from(args.next().unwrap_or_else(|| usage()))),
             "--side" => side = args.next().unwrap_or_else(|| usage()),
+            d if d.starts_with("-D") && d.contains('=') => {
+                let (name, value) = d[2..].split_once('=').unwrap_or_default();
+                extra_properties.push((name.to_string(), value.to_string()));
+            }
             "--cp" => cp.extend(std::env::split_paths(
                 &args.next().unwrap_or_else(|| usage()),
             )),
             "--java" => java = args.next().unwrap_or_else(|| usage()),
             "--mh-reflection" => native_reflection = false,
+            "--xbatch" => background_compile = false,
             _ => rest.push(a),
         }
     }
@@ -160,6 +168,8 @@ async fn main() {
                     game_dir.display().to_string(),
                 ),
             ];
+            let mut properties = properties;
+            properties.extend(extra_properties);
             eprintln!(
                 "{} jars ({} bundled)",
                 mods.len(),
@@ -167,6 +177,7 @@ async fn main() {
             );
             let config = RuntimeConfig {
                 native_reflection,
+                background_compile,
                 properties,
                 ..RuntimeConfig::new(class_path, java)
             };
@@ -243,6 +254,7 @@ fn unpack_bundled(
 async fn start(class_path: Vec<PathBuf>, java_version: String, native_reflection: bool) -> Runtime {
     let config = RuntimeConfig {
         native_reflection,
+        background_compile: true,
         ..RuntimeConfig::new(class_path, java_version)
     };
     match Runtime::start(&config).await {

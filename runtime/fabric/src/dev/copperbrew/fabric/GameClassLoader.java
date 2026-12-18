@@ -1,17 +1,24 @@
 package dev.copperbrew.fabric;
 
 import dev.copperbrew.fabric.mixin.CopperbrewMixinService;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.JarURLConnection;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.net.URLConnection;
 import java.security.CodeSigner;
 import java.security.CodeSource;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
 import java.util.Arrays;
 import java.util.List;
 import org.spongepowered.asm.mixin.MixinEnvironment;
@@ -33,8 +40,19 @@ final class GameClassLoader extends URLClassLoader {
     private volatile ClassCache cache;
     private volatile boolean fromCache;
 
+    /** The classpath in order: a jar's location ({@code file:...}) or a folder. */
+    private final List<Object> entries = new ArrayList<>();
+
     private GameClassLoader(URL[] urls, ClassLoader parent) {
         super("copperbrew-game", urls, parent);
+        for (URL url : urls) {
+            try {
+                File file = new File(url.toURI());
+                entries.add(file.isDirectory() ? file : url.toString());
+            } catch (URISyntaxException | IllegalArgumentException e) {
+                entries.add(url.toString());
+            }
+        }
     }
 
     /** The game class loader for {@code copperbrew.fabric.classpath}, or {@code null} if it is not set. */
@@ -55,6 +73,160 @@ final class GameClassLoader extends URLClassLoader {
             }
         }
         return new GameClassLoader(urls.toArray(URL[]::new), GameClassLoader.class.getClassLoader());
+    }
+
+    /**
+     * A jar read as a plain zip file. Reading a class through the class loader's own
+     * {@code JarFile} checks the jar's signature for every entry: SHA-512 over each class in
+     * Minecraft's signed jar, a tenth of a start in Ristretto, where the JDK's hashing runs as
+     * interpreted Java. Game classes are defined unsigned (see {@link #findClass}), so the check
+     * buys nothing; the class loader still finds which jar holds a class.
+     */
+    private static final class Jar {
+        final ZipFile zip;
+        final CodeSource source;
+
+        Jar(File file, URL location) throws IOException {
+            this.zip = new ZipFile(file);
+            this.source = new CodeSource(location, (CodeSigner[]) null);
+        }
+
+        byte[] read(String entry) throws IOException {
+            ZipEntry e = zip.getEntry(entry);
+            if (e == null) {
+                throw new IOException(entry + " not found in " + zip.getName());
+            }
+            try (InputStream in = zip.getInputStream(e)) {
+                return in.readAllBytes();
+            }
+        }
+    }
+
+    private final Map<String, Jar> jars = new ConcurrentHashMap<>();
+
+    /** The jar a {@code jar:file:...!/...} URL points into, opened once; null for other URLs. */
+    private Jar jarOf(URL url) throws IOException {
+        String spec = url.toString();
+        int bang = spec.indexOf("!/");
+        if (!spec.startsWith("jar:file:") || bang < 0) {
+            return null;
+        }
+        String location = spec.substring("jar:".length(), bang);
+        return jarAt(location);
+    }
+
+    private Jar jarAt(String location) throws IOException {
+        Jar jar = jars.get(location);
+        if (jar == null) {
+            try {
+                URL fileUrl = new URI(location).toURL();
+                jar = new Jar(new File(fileUrl.toURI()), fileUrl);
+            } catch (URISyntaxException | IllegalArgumentException e) {
+                throw new IOException(location + ": " + e.getMessage(), e);
+            }
+            Jar raced = jars.putIfAbsent(location, jar);
+            if (raced != null) {
+                jar.zip.close();
+                jar = raced;
+            }
+        }
+        return jar;
+    }
+
+    /**
+     * The URL of {@code name} in each classpath entry that has it, in classpath order, found in
+     * the class loader's own plain zip files. URLClassLoader's own lookup opens each jar again as a
+     * {@code JarFile}, and the first read from Minecraft's signed jar checks its whole signature
+     * list (SHA-512 over a manifest that lists every class: 8% of a start in Ristretto).
+     */
+    private List<URL> find(String name, boolean all) {
+        List<URL> found = new ArrayList<>(1);
+        if (name.startsWith("/")) {
+            return found;
+        }
+        for (Object entry : entries) {
+            try {
+                if (entry instanceof File dir) {
+                    File file = new File(dir, name);
+                    if (file.exists()) {
+                        found.add(file.toURI().toURL());
+                    }
+                } else {
+                    String location = (String) entry;
+                    if (jarAt(location).zip.getEntry(name) != null) {
+                        // The location is already encoded (from File.toURI); only the entry name needs it.
+                        String entryPath = new URI(null, null, name, null).getRawPath();
+                        found.add(new URI("jar:" + location + "!/" + entryPath).toURL());
+                    }
+                }
+            } catch (IOException | URISyntaxException | IllegalArgumentException e) {
+                // An entry that cannot be read or named has nothing to give, as in URLClassLoader.
+            }
+            if (!all && !found.isEmpty()) {
+                break;
+            }
+        }
+        return found;
+    }
+
+    /** Resources up to this size are handed out as a copy in memory. */
+    private static final long SMALL_RESOURCE = 1 << 20;
+
+    /**
+     * {@code -Dcopperbrew.fabric.jarReader=plain} also finds and reads resources (not only
+     * classes) through the plain zip files, which skips the signature check on the first read
+     * from Minecraft's jar (8% of a cached start in Ristretto). Off by default: with it, every
+     * first start tried in Ristretto (5 of 5) stopped making progress at a random point, all
+     * threads waiting, while with the JDK's lookup none did (3 of 3). The cause is in Ristretto and
+     * not yet found; this switch reproduces it.
+     */
+    private static final boolean JDK_RESOURCES = !"plain".equals(System.getProperty("copperbrew.fabric.jarReader"));
+
+    @Override
+    public URL findResource(String name) {
+        if (JDK_RESOURCES) {
+            return super.findResource(name);
+        }
+        List<URL> found = find(name, false);
+        return found.isEmpty() ? null : found.get(0);
+    }
+
+    @Override
+    public Enumeration<URL> findResources(String name) throws IOException {
+        if (JDK_RESOURCES) {
+            return super.findResources(name);
+        }
+        return Collections.enumeration(find(name, true));
+    }
+
+    /** Reads a resource found in a classpath jar straight from the plain zip file. */
+    @Override
+    public InputStream getResourceAsStream(String name) {
+        if (JDK_RESOURCES) {
+            return super.getResourceAsStream(name);
+        }
+        URL url = getResource(name);
+        if (url == null) {
+            return null;
+        }
+        try {
+            Jar jar = jarOf(url);
+            if (jar != null) {
+                ZipEntry e = jar.zip.getEntry(name);
+                // Small entries are read whole: an open zip stream holds a native decompressor
+                // until it is closed or cleaned up, and callers often never close it. In
+                // Ristretto, thousands of those left for the cleaner thread made starts hang.
+                if (e != null && e.getSize() >= 0 && e.getSize() <= SMALL_RESOURCE) {
+                    return new ByteArrayInputStream(jar.read(name));
+                }
+                if (e != null) {
+                    return jar.zip.getInputStream(e);
+                }
+            }
+            return url.openStream();
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     void useAccessWidener(AccessWidener accessWidener) {
@@ -95,16 +267,16 @@ final class GameClassLoader extends URLClassLoader {
         CodeSource source = null;
         if (url != null) {
             try {
-                URLConnection connection = url.openConnection();
-                try (InputStream in = connection.getInputStream()) {
-                    bytes = in.readAllBytes();
+                Jar jar = jarOf(url);
+                if (jar != null) {
+                    bytes = jar.read(path);
+                    source = jar.source;
+                } else {
+                    try (InputStream in = url.openStream()) {
+                        bytes = in.readAllBytes();
+                    }
+                    source = new CodeSource(url, (CodeSigner[]) null);
                 }
-                // Minecraft's jar is signed, but classes changed by access wideners and Mixin, and
-                // classes Mixin makes itself, cannot keep a signature, and the JVM refuses a package
-                // whose classes are signed differently. As Fabric Loader does, every game class is
-                // defined unsigned, from its jar's location.
-                URL location = connection instanceof JarURLConnection jar ? jar.getJarFileURL() : url;
-                source = new CodeSource(location, (CodeSigner[]) null);
             } catch (IOException e) {
                 throw new ClassNotFoundException(name, e);
             }

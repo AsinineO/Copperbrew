@@ -57,7 +57,9 @@ project/
   `Method.invoke` 12 times faster), 0010 helpful NullPointerException messages name variables,
   0011 pattern-matching `switch` call sites matched in Rust (about 200 times faster), 0012
   `ClassLoader.getResource` finds the JDK's own class files (javassist and Mixin read them), 0013
-  a panic inside Cranelift leaves the method interpreted instead of ending the VM.
+  a panic inside Cranelift leaves the method interpreted instead of ending the VM, 0014
+  `VarHandle` calls passing `null` or a reference for an `Object` field take the direct path (about
+  5 times faster; the JDK's concurrent collections do this on nearly every update).
   Output matches the JVM on every workload and conformance check in both modes. The patches are
   generated from clean source by `patches/ristretto/stages/`; give any second Ristretto checkout
   its own `CARGO_TARGET_DIR`, because cargo reuses build outputs across checkouts of one crate.
@@ -93,8 +95,12 @@ once Fabric Loader's entrypoint types exist). The Fabric front end runs Fabric A
 Ristretto (267 s) as on the JVM (7 s), with the mods' own mixins and access wideners applied by
 Fabric's Mixin library running as bytecode (`docs/results/2026-12-17-fabric-frontend.md`; fetch
 the libraries with `python scripts/fetch_mixin_libs.py`). Patched classes are saved on the first
-start, so later starts skip Mixin (189 s in Ristretto, 5.7 s on the JVM). Next: make Minecraft's
-bootstrap faster in Ristretto, and find the methods that make Cranelift panic (patch 0013). Still to do: Ristretto's unit tests for the patched
+start, so later starts skip Mixin. Profiling the start (`-Dcopperbrew.profile=FILE`) led to plain
+jar reads for classes and patch 0014: later starts now take 164 to 175 s in Ristretto (from 189 s),
+4.8 s on the JVM. Found: a hang in Ristretto, reproduced by `-Dcopperbrew.fabric.jarReader=plain`
+(cause unknown; needs a native debugger, see the results file). Next: Minecraft's block shape loop,
+DataFixerUpper and Guava's cache in Ristretto (`VarHandle` and atomics still about 20 times slower
+than the JVM's), and the methods that make Cranelift panic (patch 0013). Still to do: Ristretto's unit tests for the patched
 files and its conformance suite with Java 25 (step 4), step 5, and the rest of step 6.
 
 ## Next steps (first session on the owner's PC)

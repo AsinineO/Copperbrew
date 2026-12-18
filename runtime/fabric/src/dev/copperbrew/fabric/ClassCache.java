@@ -10,8 +10,10 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -30,12 +32,16 @@ final class ClassCache {
     private final Path classes;
     private final Path extras;
     private final boolean complete;
+    /** For a complete cache, the classes in it, listed once: most classes are not, and asking the
+     *  file system about each costs more than loading it (a tenth of a start on the JVM). */
+    private final Set<String> saved;
 
     private ClassCache(Path root) {
         this.root = root;
         this.classes = root.resolve("classes");
         this.extras = root.resolve("mixinextras");
         this.complete = Files.exists(root.resolve("complete"));
+        this.saved = complete ? new HashSet<>(classNames()) : null;
     }
 
     /** The cache for this start's inputs, under {@code dir}; a cache left unfinished is cleared. */
@@ -58,7 +64,11 @@ final class ClassCache {
     }
 
     byte[] get(String className) {
-        Path file = classes.resolve(className.replace('.', '/') + ".class");
+        String internal = className.replace('.', '/');
+        if (saved != null && !saved.contains(internal)) {
+            return null;
+        }
+        Path file = classes.resolve(internal + ".class");
         try {
             return Files.exists(file) ? Files.readAllBytes(file) : null;
         } catch (IOException e) {

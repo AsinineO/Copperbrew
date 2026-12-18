@@ -154,3 +154,58 @@ interpreted. With it, a later run hit a different panic in a background compile 
 allocation: EntryLivein", which suggests Ristretto gave Cranelift IR using a value it never
 defined) and finished normally. Both are worth reporting to Ristretto with the method that
 triggers them; Copperbrew's runtime does not log compiles yet, so that method is not known.
+
+## Profiling Minecraft's start in Ristretto (18 December 2026)
+
+A sampling profiler in the front end (`-Dcopperbrew.profile=FILE`: the main thread's stack every
+5 ms, in Java, so it works the same in Ristretto and on the JVM) on a start from the class cache,
+189 s in Ristretto:
+
+- 52% is one loop in `Blocks`: every block state builds its shape cache
+  (`BlockStateBase.initCache`), comparing voxel shapes (`Shapes.joinIsNotEmpty`) through Guava's
+  `LoadingCache` (`Block.isShapeFullBlock`). On the JVM the same loop is 31% of 5 s.
+- 22% is loading classes, and half of that was Java checking Minecraft's jar signature: SHA-512
+  over every class read (`JarVerifier`), plus the whole signed manifest on the first read of any
+  file (`version.json`). The JDK's hashing runs as interpreted Java in Ristretto.
+- 16% is `EntityTypes` asking DataFixerUpper for each entity's data type, mostly `hashCode` over
+  DFU's type templates; 15% is Guava's cache recording each read in a `ConcurrentLinkedQueue`.
+
+Changes:
+
+1. The game class loader reads class files from each jar as a plain zip file, without the
+   signature check (classes are defined unsigned anyway), and a complete class cache lists its
+   classes once instead of asking the disk for each class (a tenth of a cached start on the JVM).
+2. Ristretto patch 0014: `VarHandle` calls that pass `null` (typed `Void` by javac) or a reference
+   for an `Object` field take Ristretto's direct path instead of the JDK's adapter and access code.
+   The JDK's concurrent collections do this on nearly every update: a `compareAndSet` passing `null`
+   costs 3.5 to 5.6 µs instead of 18 to 24 µs.
+
+| | Real JVM | Ristretto |
+|---|---|---|
+| First start (fills the cache), before | 9.4 s | 281 s |
+| First start, after | 8.9 s | 253 s |
+| Later starts, before | 5.7 s | 189 s |
+| Later starts, after | 4.8 s | 164 s and 175 s |
+
+All 40 entrypoints run in every case. Ristretto's 42 `VarHandle` conformance cases (with the new
+`VH.NULL.ARGUMENTS`) pass in the interpreter and with the JIT.
+
+### A hang in Ristretto, not yet explained
+
+Reading the other files in the jars (`version.json`, mod metadata, mixin configs) the plain way
+too would save another 8% in Ristretto. But with it every first start tried in Ristretto stopped
+at a random point (5 of 5; Mixin's audit, a class definition, a constructor), with every thread
+waiting and no CPU in use, while with the JDK's way none did (3 of 3). Handing out in-memory
+copies instead of open zip streams did not help, nor did turning background compiles off
+(`--xbatch`). A stack dump thread stopped at the same moment as the main thread, so all Java
+threads stopped together, which points at Ristretto's thread handshakes or its collector rather
+than at a Java lock. A small program leaving 80,000 zip streams unclosed did not hang. The faster
+way stays behind `-Dcopperbrew.fabric.jarReader=plain`, which reproduces the hang for a report to
+Ristretto; finding the cause needs a native debugger to see Ristretto's own threads.
+
+### What is left
+
+Most of the time is now Minecraft's own Java running slowly in Ristretto: the block shape loop,
+DataFixerUpper's hashing and Guava's cache. A `VarHandle` call still costs about 4 µs (the JVM:
+under 0.2 µs), and `AtomicInteger.incrementAndGet` 1.5 µs in the interpreter but 6 µs with the
+JIT. Measured with the small program in the patch notes; these are the next things to look at.

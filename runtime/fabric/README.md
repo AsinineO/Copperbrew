@@ -33,6 +33,16 @@ copied from Fabric Loader. Fabric API itself runs as its original bytecode, like
   makes on first use (renamed copies of classes nested in mixins: every name a saved class
   mentions that exists nowhere else), and saves the classes MixinExtras defines for itself, which
   later starts define again. `-Dcopperbrew.fabric.cache=false` turns the cache off.
+- `GameClassLoader` reads class files from each jar as a plain zip file, so Java does not check
+  Minecraft's jar signature for every class (SHA-512 over each class, a tenth of a start in
+  Ristretto, where the JDK's hashing runs as interpreted Java); classes are defined unsigned
+  anyway. Other files (`version.json`, mod metadata, mixin configs) are still found and read the
+  JDK's way by default. Reading those the plain way too (`-Dcopperbrew.fabric.jarReader=plain`)
+  saves another 8% in Ristretto, but with it every first start tried in Ristretto (5 of 5)
+  stopped at a random point, every thread waiting and no CPU in use; with the JDK's way none did
+  (3 of 3). The cause is in Ristretto and not yet found; the switch reproduces it.
+- `Sampler` and `Watchdog`: the profiler and stack dumper behind `-Dcopperbrew.profile` and
+  `-Dcopperbrew.watchdog` (`runtime/README.md`).
 - Mixin, MixinExtras and ASM are the versions Fabric Loader 0.19.5 lists (Fabric's Mixin
   0.17.4+mixin.0.8.7, MixinExtras 0.5.5, ASM 9.10.1). They are open source (MIT, MIT,
   BSD-3-Clause) and run as their own bytecode; `build.py` expects them in `../cache/mixin-libs`.
