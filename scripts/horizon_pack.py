@@ -20,18 +20,28 @@ the behaviour bridge, not Horizon's, and are left out.
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sys
 import zipfile
 from pathlib import Path
 
 
-def fabric_identity(jar):
+def mod_identity(jar):
+    """A mod jar's id and version, from Fabric's fabric.mod.json or NeoForge's neoforge.mods.toml
+    (its first mod), and whether it carries assets or data to layer."""
     with zipfile.ZipFile(jar) as z:
-        meta = json.loads(z.read("fabric.mod.json").decode("utf-8"))
         names = z.namelist()
+        if "fabric.mod.json" in names:
+            meta = json.loads(z.read("fabric.mod.json").decode("utf-8"))
+            mod_id, version = meta["id"], str(meta["version"])
+        else:
+            toml = z.read("META-INF/neoforge.mods.toml").decode("utf-8")
+            mods = toml[toml.index("[[mods]]"):]
+            mod_id = re.search(r'^\s*modId\s*=\s*"([^"]+)"', mods, re.M).group(1)
+            version = re.search(r'^\s*version\s*=\s*"([^"]+)"', mods, re.M).group(1)
     has_layers = any(n.startswith(("assets/", "data/")) for n in names)
-    return meta["id"], str(meta["version"]), has_layers
+    return mod_id, version, has_layers
 
 
 def sha512(path):
@@ -102,12 +112,12 @@ def toml_string(s):
     return json.dumps(s)
 
 
-def enable(home, mod_id):
+def enable(home, mod_id, on=True):
+    """Turns a Horizon mod on or off in the instance's horizon-mods.txt (off keeps its files)."""
     enabled = home / "horizon-mods.txt"
-    line = f"mod.{mod_id}:true"
     existing = enabled.read_text(encoding="utf-8").splitlines() if enabled.exists() else []
-    if line not in existing:
-        enabled.write_text("\n".join(existing + [line]) + "\n", encoding="utf-8", newline="\n")
+    kept = [l for l in existing if not l.startswith(f"mod.{mod_id}:")]
+    enabled.write_text("\n".join(kept + [f"mod.{mod_id}:{'true' if on else 'false'}"]) + "\n", encoding="utf-8", newline="\n")
 
 
 BRIDGE_SOURCE = Path(__file__).resolve().parent.parent / "horizon-bridge"
@@ -151,6 +161,8 @@ def main():
     ap.add_argument("--jar", action="append", default=[], help="a mod jar whose assets and data to layer")
     ap.add_argument("--instance", required=True, help="the Horizon instance's game folder")
     ap.add_argument("--id", default="copperbrew_fabric")
+    ap.add_argument("--disable", action="append", default=[],
+                    help="a Horizon mod of the instance to turn off (another Copperbrew set), keeping its files")
     ap.add_argument("--properties", default=",".join(NIGHTLY_2026_12_13),
                     help="block properties the target Horizon build accepts, comma-separated ('all' for every one)")
     ap.add_argument("--bridge", metavar="JAVA_COMMAND_JSON",
@@ -178,7 +190,7 @@ def main():
     store = home / "jars"
     store.mkdir(parents=True, exist_ok=True)
     for jar in args.jar:
-        jar_id, version, has_layers = fabric_identity(jar)
+        jar_id, version, has_layers = mod_identity(jar)
         if not has_layers:
             continue
         digest = sha512(jar)
@@ -189,12 +201,25 @@ def main():
         if args.bridge:
             counts["java_features"] = counts.get("java_features", 0) + java_features(jar, mod)
 
+    # The mods' conditional data files whose conditions Horizon cannot answer (a mod's own
+    # condition, a Java mod being loaded), answered by the mods in Java at export: a copy saying only
+    # yes or no, which Horizon puts in front of the jar's file.
+    answered = export.get("data_conditions", {})
+    for jar in args.jar:
+        with zipfile.ZipFile(jar) as z:
+            for path, holds in answered.items():
+                if path in z.namelist():
+                    data = json.loads(z.read(path).decode("utf-8"))
+                    data["neoforge:conditions"] = [{"type": "neoforge:true" if holds else "neoforge:false"}]
+                    write_json(mod / path, data)
+                    counts["conditions"] = counts.get("conditions", 0) + 1
+
     namespaces = [ns for ns in export.get("namespaces", []) if ns != args.id]
     lines = [
         f"id = {toml_string(args.id)}",
-        'name = "Fabric mods through Copperbrew"',
+        'name = "Mods through Copperbrew"',
         'version = "0.1.0"',
-        'description = "Blocks, items and creative tabs of Fabric mods, read from the mods running in Copperbrew."',
+        'description = "Blocks, items and creative tabs of Fabric and NeoForge mods, read from the mods running in Copperbrew."',
         'authors = ["Copperbrew"]',
         'api = "0.2"',
         'side = "both"',
@@ -207,12 +232,15 @@ def main():
     (mod / "horizon-mod.toml").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
     enable(home, args.id)
+    for other in args.disable:
+        enable(home, other, on=False)
     if args.bridge:
         install_bridge(home, export, json.loads(args.bridge))
 
     print(f"{mod}: {counts.get('blocks', 0)} blocks, {counts.get('items', 0)} items, "
           f"{counts.get('creative_tabs', 0)} creative tabs, {len(jars)} jar layers, "
-          f"{counts.get('java_features', 0)} features placed by the mods' own code")
+          f"{counts.get('java_features', 0)} features placed by the mods' own code, "
+          f"{counts.get('conditions', 0)} conditional data files answered by the mods")
     left = export.get("mod_component_types_left_out", [])
     if left:
         print("component types the mods registered, left out until the behaviour bridge: " + ", ".join(left))

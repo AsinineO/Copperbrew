@@ -367,7 +367,7 @@ public class BridgeLevel extends ServerLevel {
      * the bridge carries them, a search (Waystones' for leashed animals to bring along) finds none.
      */
     @Override
-    protected net.minecraft.world.level.entity.LevelEntityGetter<net.minecraft.world.entity.Entity> getEntities() {
+    public net.minecraft.world.level.entity.LevelEntityGetter<net.minecraft.world.entity.Entity> getEntities() {
         return new net.minecraft.world.level.entity.LevelEntityGetter<>() {
             @Override
             public net.minecraft.world.entity.Entity get(int id) {

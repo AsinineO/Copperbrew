@@ -67,8 +67,8 @@ import net.minecraft.core.BlockPos;
 public final class HorizonExport {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
-    private final RegistryOps<JsonElement> ops =
-            RegistryOps.create(JsonOps.INSTANCE, RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY));
+    /** Encodes values with every registry the mods' data defines (damage types, banner patterns...). */
+    private final RegistryOps<JsonElement> ops;
     private final Map<Class<?>, List<Block>> vanillaBlocks = new HashMap<>();
     private final Map<Class<?>, List<Item>> vanillaItems = new HashMap<>();
     private final Map<SoundType, Block> soundBlocks = new IdentityHashMap<>();
@@ -78,7 +78,7 @@ public final class HorizonExport {
     private final Set<String> modComponents = new TreeSet<>();
 
     private HorizonExport() {
-        bindComponents(warnings);
+        ops = bindComponents(warnings).createSerializationContext(JsonOps.INSTANCE);
         for (Block block : BuiltInRegistries.BLOCK) {
             Identifier id = BuiltInRegistries.BLOCK.getKey(block);
             if (!id.getNamespace().equals("minecraft")) {
@@ -120,6 +120,16 @@ public final class HorizonExport {
             worldRegistries = world;
             lookup = net.minecraft.core.HolderLookup.Provider.create(
                     java.util.stream.Stream.concat(builtIn.listRegistries(), world.listRegistries()));
+            // The reloadable data registries too (block transformers...), which items' components name.
+            try {
+                RegistryAccess.Frozen reloadable = net.minecraft.resources.RegistryDataLoader.load(data,
+                        java.util.stream.Stream.concat(lookups.stream(), world.listRegistries()).toList(),
+                        net.minecraft.resources.RegistryDataLoader.RELOADABLE_REGISTRIES, Runnable::run).join();
+                lookup = net.minecraft.core.HolderLookup.Provider.create(java.util.stream.Stream.of(
+                        builtIn.listRegistries(), world.listRegistries(), reloadable.listRegistries()).flatMap(x -> x));
+            } catch (RuntimeException | LinkageError e) {
+                warnings.add("reloadable data registries not loaded: " + e);
+            }
             registries = new RegistryAccess.ImmutableRegistryAccess(
                     java.util.stream.Stream.concat(builtIn.registries(), world.registries())).freeze();
         } catch (RuntimeException | LinkageError e) {
@@ -860,6 +870,13 @@ public final class HorizonExport {
             }
             try {
                 JsonElement value = (JsonElement) ((DataComponentType) type).codecOrThrow().encodeStart(ops, mv).getOrThrow();
+                if (mv instanceof Enum<?> && value.isJsonPrimitive() && value.getAsString().contains(":")) {
+                    // A value a mod added to one of Minecraft's own lists (NeoForge's enum
+                    // extensions: a rarity of its own): Horizon has vanilla's values only.
+                    warnings.add(owner + ": component " + name + " is " + value.getAsString()
+                            + ", a value its mod added to Minecraft's list; the template's is used");
+                    continue;
+                }
                 out.add(name, value);
             } catch (RuntimeException e) {
                 warnings.add(owner + ": component " + name + " not written: " + e.getMessage());
@@ -872,8 +889,7 @@ public final class HorizonExport {
 
     private JsonObject tab(Identifier id, CreativeModeTab tab) {
         tab.buildContents(new CreativeModeTab.ItemDisplayParameters(
-                net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS, false,
-                RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY)));
+                net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS, false, bindComponents(warnings)));
         Collection<ItemStack> stacks = tab.getDisplayItems();
         JsonArray items = new JsonArray();
         Set<String> seen = new LinkedHashSet<>();

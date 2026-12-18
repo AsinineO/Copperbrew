@@ -20,8 +20,27 @@ import net.minecraft.server.packs.resources.ResourceManager;
  * order (a mod's file over Minecraft's). {@code assets} for the client, {@code data} for the server
  * (tags). Listing reads the jars' entries once.
  */
-final class BridgeResources implements ResourceManager {
+public final class BridgeResources implements ResourceManager {
     private final ClassLoader loader = BridgeResources.class.getClassLoader();
+
+    /**
+     * The jars and folders resources come from, lowest first, when the front end names them (FML's
+     * class loader is no list of jars): Minecraft's, the loader's own, then the mods'. Null: the
+     * class loader's entries.
+     */
+    private static volatile List<URL> sources;
+
+    public static void useSources(List<java.nio.file.Path> paths) {
+        List<URL> urls = new ArrayList<>();
+        for (java.nio.file.Path p : paths) {
+            try {
+                urls.add(p.toUri().toURL());
+            } catch (java.net.MalformedURLException e) {
+                throw new IllegalArgumentException(p.toString(), e);
+            }
+        }
+        sources = List.copyOf(urls);
+    }
     private final String root;
     /** Every file under the root, by identifier, Minecraft's first: built on the first listing. */
     private Map<Identifier, List<URL>> files;
@@ -43,7 +62,8 @@ final class BridgeResources implements ResourceManager {
             return files;
         }
         Map<Identifier, List<URL>> found = new java.util.LinkedHashMap<>();
-        URL[] urls = loader instanceof java.net.URLClassLoader u ? u.getURLs() : new URL[0];
+        URL[] urls = sources != null ? sources.toArray(URL[]::new)
+                : loader instanceof java.net.URLClassLoader u ? u.getURLs() : new URL[0];
         for (URL url : urls) {
             try {
                 java.nio.file.Path where = java.nio.file.Path.of(url.toURI());
@@ -119,6 +139,12 @@ final class BridgeResources implements ResourceManager {
     @Override
     public List<Resource> getResourceStack(Identifier id) {
         List<Resource> found = new ArrayList<>();
+        if (sources != null) {
+            for (URL url : files().getOrDefault(id, List.of())) {
+                found.add(new Resource(pack(url), url::openStream));
+            }
+            return found;
+        }
         try {
             Enumeration<URL> urls = loader.getResources(path(id));
             List<URL> all = Collections.list(urls);

@@ -208,7 +208,7 @@ final class BridgeClient {
     private void receive(Packet<?> packet) {
         if (packet instanceof ClientboundCustomPayloadPacket custom) {
             CustomPacketPayload payload = custom.payload();
-            if (!FabricNetworking.CLIENT.receive(payload, clientContext())) {
+            if (!BridgeNetworking.get().receiveOnClient(payload, this)) {
                 bridge.note("no client-side receiver for " + payload.type().id());
             }
         } else if (packet instanceof ClientboundOpenScreenPacket open) {
@@ -226,7 +226,7 @@ final class BridgeClient {
             try {
                 if (packet instanceof ServerboundCustomPayloadPacket custom) {
                     CustomPacketPayload payload = custom.payload();
-                    if (!FabricNetworking.SERVER.receive(payload, serverContext())) {
+                    if (!BridgeNetworking.get().receiveOnServer(payload, this)) {
                         bridge.note("no server-side receiver for " + payload.type().id());
                     }
                 } else if (packet instanceof ServerboundContainerClosePacket close) {
@@ -245,27 +245,30 @@ final class BridgeClient {
         deliverToClient();
     }
 
-    /** Fabric's {@code ClientPlayNetworking.Context}: the client, its player, and a sender back to the server. */
-    private Object clientContext() {
-        return FabricNetworking.CLIENT.context(Map.of("client", minecraft, "player", player, "responseSender", sender(true)));
+    /** The client side's {@code Minecraft}, its player, and the server side's player. */
+    Object minecraft() {
+        return minecraft;
     }
 
-    /** Fabric's {@code ServerPlayNetworking.Context}: the server, the player, and a sender back to the client. */
-    private Object serverContext() {
-        return FabricNetworking.SERVER.context(Map.of("server", bridge.server(), "player", serverPlayer, "responseSender", sender(false)));
+    StandInPlayer clientPlayer() {
+        return player;
     }
 
-    /** Fabric's {@code PacketSender}, for replies. */
-    private Object sender(boolean fromClient) {
-        return FabricNetworking.sender(
-                payload -> fromClient ? new ServerboundCustomPayloadPacket(payload) : new ClientboundCustomPayloadPacket(payload),
-                packet -> {
-                    if (fromClient) {
-                        toServer.add(packet);
-                    } else {
-                        toClient.add(packet);
-                    }
-                });
+    BridgePlayer serverSidePlayer() {
+        return serverPlayer;
+    }
+
+    Bridge bridge() {
+        return bridge;
+    }
+
+    /** Sends a payload to the other side: from the client to the server, or back. */
+    void send(CustomPacketPayload payload, boolean fromClient) {
+        if (fromClient) {
+            toServer.add(new ServerboundCustomPayloadPacket(payload));
+        } else {
+            toClient.add(new ClientboundCustomPayloadPacket(payload));
+        }
     }
 
     // --- screens ---
