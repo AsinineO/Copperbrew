@@ -38,9 +38,9 @@ copied from Fabric Loader. Fabric API itself runs as its original bytecode, like
   Ristretto, where the JDK's hashing runs as interpreted Java); classes are defined unsigned
   anyway. Other files (`version.json`, mod metadata, mixin configs) are still found and read the
   JDK's way by default. Reading those the plain way too (`-Dcopperbrew.fabric.jarReader=plain`)
-  saves another 8% in Ristretto, but with it every first start tried in Ristretto (5 of 5)
-  stopped at a random point, every thread waiting and no CPU in use; with the JDK's way none did
-  (3 of 3). The cause is in Ristretto and not yet found; the switch reproduces it.
+  saves another 3 to 10% in Ristretto. It used to freeze Ristretto (a deadlock in its garbage
+  collector, fixed by Ristretto patch 0015); it stays off by default until a rare crash seen once
+  with it is understood (`docs/results/2026-12-17-fabric-frontend.md`).
 - `Sampler` and `Watchdog`: the profiler and stack dumper behind `-Dcopperbrew.profile` and
   `-Dcopperbrew.watchdog` (`runtime/README.md`).
 - Mixin, MixinExtras and ASM are the versions Fabric Loader 0.19.5 lists (Fabric's Mixin

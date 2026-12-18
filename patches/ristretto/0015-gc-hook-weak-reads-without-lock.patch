@@ -1,0 +1,41 @@
+diff --git a/ristretto_classloader/src/gc_object/wrappers.rs b/ristretto_classloader/src/gc_object/wrappers.rs
+index f833e3d9..ab20f0e8 100644
+--- a/ristretto_classloader/src/gc_object/wrappers.rs
++++ b/ristretto_classloader/src/gc_object/wrappers.rs
+@@ -149,6 +149,9 @@ impl ClassHeapValue {
+     }
+ 
+     /// Returns the raw [`ObjectHeader`] pointer if this entry holds a non-null, uncleared object.
++    ///
++    /// For collector tracing: never takes the reference-processing lock, which the collector
++    /// holds while it runs class-unloading hooks.
+     #[inline]
+     #[must_use]
+     pub fn raw_header(&self) -> *mut ObjectHeader {
+@@ -156,7 +159,7 @@ impl ClassHeapValue {
+             Self::Strong(Value::Object(Some(obj))) => obj.header_ptr(),
+             Self::Strong(_) => std::ptr::null_mut(),
+             Self::Unrooted { header, weak } => {
+-                if weak.is_cleared() {
++                if weak.target_header_raw().is_null() {
+                     std::ptr::null_mut()
+                 } else {
+                     header.0
+@@ -167,13 +170,16 @@ impl ClassHeapValue {
+ 
+     /// Returns the raw [`ObjectHeader`] pointer if this entry holds an unrooted, uncleared object,
+     /// or null for strong/cleared entries.
++    ///
++    /// For collector tracing: never takes the reference-processing lock, which the collector
++    /// holds while it runs class-unloading hooks.
+     #[inline]
+     #[must_use]
+     pub fn unrooted_header_raw(&self) -> *mut ObjectHeader {
+         match self {
+             Self::Strong(_) => std::ptr::null_mut(),
+             Self::Unrooted { header, weak } => {
+-                if weak.is_cleared() {
++                if weak.target_header_raw().is_null() {
+                     std::ptr::null_mut()
+                 } else {
+                     header.0

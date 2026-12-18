@@ -254,6 +254,26 @@ the JVM: under 0.2 µs). The new case checks every update shape with `null` on i
 array handles, and that a null receiver or array, a bad index, a null into a primitive, a value of
 the wrong type and an exact handle still fail as on the JVM.
 
+## 0015-gc-hook-weak-reads-without-lock.patch
+
+A deadlock in the garbage collector. During a full collection the collector holds its
+`reference_lock` while it runs the class-unloading hooks (`acquire_ref_lock_with_drained_marks`
+calls `drain_class_unloading_fixpoint` under it). The VM's hook reads unrooted class metadata
+(module objects of custom class loaders, packages, protection domains, static fields, resolved
+constants) through `ClassHeapValue::raw_header` and `unrooted_header_raw`, and both asked the weak
+handle `is_cleared()`. While concurrent marking is active, `FlatWeak::is_cleared` takes that same
+lock. `std::sync::Mutex` is not reentrant, so the collector thread waited on itself, and every
+other thread then waited on the collector: 0% CPU, nothing moving. `ClassUnloadingHook`'s own
+contract forbids taking that lock in a hook. Every caller of the two methods is collector tracing
+and gets back a raw header only the collector can use, so they now ask `target_header_raw()`, the
+lock-free read `FlatWeak` provides for collector callbacks (same checks: the cleared flag, then a
+null target). Found with `cdb` on a Minecraft start with four Fabric mods, which froze in six of
+seven starts when the game class loader read resources as plain zip entries (more short-lived
+objects, so more full collections while module objects of custom loaders were live):
+`ristretto-gc-3` sat in `ModuleSystem::trace_full_conditional -> FlatWeak::is_cleared ->
+Mutex::lock_contended`, the main thread in `Reference.refersTo0` waiting for the same lock. It
+has no conformance case: whether a run freezes depends on when full collections happen.
+
 ## Measured
 
 On a 2-core cloud machine with JDK 21's class library (rerun on the owner's machine with Java 25):

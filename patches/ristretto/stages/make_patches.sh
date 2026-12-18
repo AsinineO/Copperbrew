@@ -16,8 +16,8 @@ cd "$WT"
 # keep them.
 git reset -q --hard && git clean -fdq
 git checkout -q --detach 7f6924fa997db8a92206c48628bdbd6fe5539cee
-names=(string-concat-fast-path record-methods-fast-path cache-exit-state skip-vector-type-refresh inline-cache-on-guard-miss ahash-for-jit-method-maps lambda-metafactory-fast-path background-first-tier-compile native-reflection-arguments npe-local-variable-names type-switch-fast-path boot-loader-resources-by-name jit-compile-panic-rejects-method varhandle-null-arguments)
-stages=(stage1_concat stage2_records stage3_exit_state stage4_vector_ids stage5_guarded_miss_ic stage6_jit_map_hasher stage7_lambda stage8_background_compile stage9_native_reflection stage10_npe_local_names stage11_type_switch stage12_boot_resources stage13_jit_compile_panic stage14_varhandle_null_args)
+names=(string-concat-fast-path record-methods-fast-path cache-exit-state skip-vector-type-refresh inline-cache-on-guard-miss ahash-for-jit-method-maps lambda-metafactory-fast-path background-first-tier-compile native-reflection-arguments npe-local-variable-names type-switch-fast-path boot-loader-resources-by-name jit-compile-panic-rejects-method varhandle-null-arguments gc-hook-weak-reads-without-lock)
+stages=(stage1_concat stage2_records stage3_exit_state stage4_vector_ids stage5_guarded_miss_ic stage6_jit_map_hasher stage7_lambda stage8_background_compile stage9_native_reflection stage10_npe_local_names stage11_type_switch stage12_boot_resources stage13_jit_compile_panic stage14_varhandle_null_args stage15_gc_hook_weak_reads)
 for i in "${!stages[@]}"; do
   "$PYTHON" "$HERE/${stages[$i]}.py" . > /dev/null
   add_all

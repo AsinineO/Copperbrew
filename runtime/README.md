@@ -39,7 +39,7 @@ compiles in or out when something goes wrong. Properties the front end reads:
 - `-Dcopperbrew.watchdog=FILE` writes every thread's stack to FILE every 5 s
   (`copperbrew.watchdog.interval`), so a start that stops making progress shows where it was.
 - `-Dcopperbrew.fabric.cache=false` turns the class cache off; `-Dcopperbrew.fabric.jarReader=plain`
-  reads resources the faster way that makes Ristretto hang (see `runtime/fabric/README.md`).
+  reads resources the faster way, off by default (see `runtime/fabric/README.md`).
 
 ## What `fabric` reports with mixins (17 December 2026, later)
 

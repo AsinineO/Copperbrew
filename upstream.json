@@ -20,7 +20,8 @@
     "patches/ristretto/0011-type-switch-fast-path.patch",
     "patches/ristretto/0012-boot-loader-resources-by-name.patch",
     "patches/ristretto/0013-jit-compile-panic-rejects-method.patch",
-    "patches/ristretto/0014-varhandle-null-arguments.patch"
+    "patches/ristretto/0014-varhandle-null-arguments.patch",
+    "patches/ristretto/0015-gc-hook-weak-reads-without-lock.patch"
       ],
       "old_rust_patches": [
         "patches/ristretto/0000-build-with-rust-1.97.patch"

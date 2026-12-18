@@ -190,18 +190,32 @@ Changes:
 All 40 entrypoints run in every case. Ristretto's 42 `VarHandle` conformance cases (with the new
 `VH.NULL.ARGUMENTS`) pass in the interpreter and with the JIT.
 
-### A hang in Ristretto, not yet explained
+### A hang in Ristretto, found and fixed (patch 0015)
 
 Reading the other files in the jars (`version.json`, mod metadata, mixin configs) the plain way
-too would save another 8% in Ristretto. But with it every first start tried in Ristretto stopped
-at a random point (5 of 5; Mixin's audit, a class definition, a constructor), with every thread
-waiting and no CPU in use, while with the JDK's way none did (3 of 3). Handing out in-memory
-copies instead of open zip streams did not help, nor did turning background compiles off
-(`--xbatch`). A stack dump thread stopped at the same moment as the main thread, so all Java
-threads stopped together, which points at Ristretto's thread handshakes or its collector rather
-than at a Java lock. A small program leaving 80,000 zip streams unclosed did not hang. The faster
-way stays behind `-Dcopperbrew.fabric.jarReader=plain`, which reproduces the hang for a report to
-Ristretto; finding the cause needs a native debugger to see Ristretto's own threads.
+too froze Ristretto in six of seven starts, at a random point, every thread waiting and no CPU in
+use; with the JDK's way none froze. Microsoft's debugger (`cdb`, from WinDbg, installed with the
+owner's permission) attached to a frozen run showed the cause: a garbage-collector thread waiting
+for a lock it already held. During a full collection the collector holds its reference-processing
+lock while it asks the VM which class metadata is still reachable, and the VM's answer checked weak
+references with `is_cleared()`, which takes that same lock while marking runs. A Rust `Mutex`
+cannot be taken twice by one thread, so that thread waited for ever, and every other thread waited
+for it. Patch 0015 makes those checks lock-free, as Ristretto's own rules for these callbacks
+require. The plain way makes more short-lived objects, so more full collections, which is why it
+showed the bug. Any program could have hit it.
+
+With the patch, the plain way ran ten starts without freezing (four first starts, six later ones):
+
+| Ristretto, plain reads | First start | Later starts |
+|---|---|---|
+| JDK's way (default) | 253 s | 164 s and 175 s |
+| Plain way, with 0015 | 236 s, 238 s, 240 s, 248 s | 133 s, 156 s to 159 s |
+
+One of the later starts crashed 3 s in instead: tokio's `RwLock` found its semaphore closed, which
+cannot happen unless its memory was overwritten, and the process then hit an access violation. It
+did not happen again in five more runs with backtraces on. Cause unknown; worth a crash dump if it
+recurs. The plain way stays behind `-Dcopperbrew.fabric.jarReader=plain` until that is understood:
+it saves 3 to 10%, and the owner's priority is now Fabric mods running in Horizon, not speed.
 
 ### What is left
 
