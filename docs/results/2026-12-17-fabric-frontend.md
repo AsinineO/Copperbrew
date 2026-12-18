@@ -226,8 +226,8 @@ JIT. Measured with the small program in the patch notes; these are the next thin
 
 ## Fabric mods' code running in Horizon (18 December 2026)
 
-The first behaviour crosses the bridge. In Horizon nightly-2026-12-06 (the launcher, 0.2.109, refuses
-the 12-13 mod tools: `calls.json: unknown asset kind "calls"`), with Waystones' blocks declared by
+The first behaviour crosses the bridge. In Horizon nightly-2026-12-13 (first on 12-06: launcher
+0.2.109 refused the 12-13 mod tools, `calls.json: unknown asset kind "calls"`; 0.2.110 takes them), with Waystones' blocks declared by
 the generated content mod and `horizon-bridge/` built by `horizon-launcher native-build`, placing a
 waystone or sharestone runs Waystones' own `setPlacedBy` in Copperbrew (on the JVM for now). It
 puts the top half in Horizon's world, creates its block entity and its waystone, and saves
