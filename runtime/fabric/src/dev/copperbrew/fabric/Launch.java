@@ -34,6 +34,8 @@ public final class Launch {
             Class.forName("dev.copperbrew.fabric.game.Bridge", true, loader)
                     .getMethod("serve", java.io.InputStream.class, java.io.PrintStream.class)
                     .invoke(null, System.in, out);
+            // Horizon closed the bridge: end Minecraft's background threads with it.
+            System.exit(0);
         } catch (Throwable e) {
             StringBuilder why = new StringBuilder("FAILED  Horizon bridge\n");
             describe(e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e, why);

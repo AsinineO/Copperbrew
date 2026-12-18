@@ -1,4 +1,3 @@
 .horizon/
 target/
-Cargo.lock
-bridge.json
+src/bridge_config.rs

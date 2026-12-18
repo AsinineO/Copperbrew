@@ -223,3 +223,20 @@ Most of the time is now Minecraft's own Java running slowly in Ristretto: the bl
 DataFixerUpper's hashing and Guava's cache. A `VarHandle` call still costs about 4 µs (the JVM:
 under 0.2 µs), and `AtomicInteger.incrementAndGet` 1.5 µs in the interpreter but 6 µs with the
 JIT. Measured with the small program in the patch notes; these are the next things to look at.
+
+## Fabric mods' code running in Horizon (18 December 2026)
+
+The first behaviour crosses the bridge. In Horizon nightly-2026-12-06 (the launcher, 0.2.109, refuses
+the 12-13 mod tools: `calls.json: unknown asset kind "calls"`), with Waystones' blocks declared by
+the generated content mod and `horizon-bridge/` built by `horizon-launcher native-build`, placing a
+waystone or sharestone runs Waystones' own `setPlacedBy` in Copperbrew (on the JVM for now). It
+puts the top half in Horizon's world, creates its block entity and its waystone, and saves
+`waystones.dat`; the player sees the full two-block waystone with Waystones' own model.
+
+- The prebuilt game is reused: only the bridge mod compiles (72 to 86 s).
+- The mod's `Cargo.lock` must use the game's exact versions of the crates both use: a newer
+  `unicode-ident` is refused.
+- The launcher's build takes only the mod's Rust sources, so the packer writes the bridge's settings
+  as `src/bridge_config.rs`.
+- Not yet: using a waystone (needs a stand-in player, then Waystones' screens in Horizon), breaking
+  one (the top half stays), block entities kept in Horizon's chunks, and running in Ristretto.

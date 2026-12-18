@@ -28,6 +28,7 @@ import net.minecraft.world.level.storage.SavedDataStorage;
 public class BridgeServer extends DedicatedServer {
     private SavedDataStorage storage;
     private RegistryAccess.Frozen registries;
+    private net.minecraft.server.players.PlayerList players;
 
     @SuppressWarnings("unused")
     private BridgeServer() {
@@ -45,6 +46,11 @@ public class BridgeServer extends DedicatedServer {
         levels.put(Level.OVERWORLD, overworld);
         set(server, "levels", levels);
         set(server, "savedDataStorage", server.storage);
+        // No players yet: the bridge does not stand in for Horizon's players.
+        server.players = Allocate.instance(net.minecraft.server.dedicated.DedicatedPlayerList.class);
+        Field list = net.minecraft.server.players.PlayerList.class.getDeclaredField("players");
+        list.setAccessible(true);
+        list.set(server.players, new java.util.concurrent.CopyOnWriteArrayList<>());
         return server;
     }
 
@@ -57,6 +63,11 @@ public class BridgeServer extends DedicatedServer {
     /** Writes the saved data that changed, as the server does when it saves the world. */
     void save() {
         storage.scheduleSave().join();
+    }
+
+    @Override
+    public net.minecraft.server.dedicated.DedicatedPlayerList getPlayerList() {
+        return (net.minecraft.server.dedicated.DedicatedPlayerList) players;
     }
 
     @Override

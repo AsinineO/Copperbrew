@@ -1,6 +1,6 @@
 //! Copperbrew's bridge in Horizon: the Fabric mods' blocks and items are declared by the generated
 //! content mod (`scripts/horizon_pack.py`); this mod runs their own Java code for them. At start
-//! it starts Copperbrew (the command in `bridge.json`, written by the packer), which loads the mods
+//! it starts Copperbrew (the command in `bridge_config.rs`, written by the packer), which loads the mods
 //! and serves the bridge on its stdin and stdout. When a bridged block item places its block, the
 //! block's own `setPlacedBy` runs there; its block reads and writes come back here as questions,
 //! answered from and applied to Horizon's world, before it answers.
@@ -14,9 +14,11 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
 const MARK: &str = "\u{1}cb ";
-/// What the packer wrote for this instance: the command that starts Copperbrew, its folder, and the
-/// blocks and items whose code it runs.
-const CONFIG: &str = include_str!("../bridge.json");
+/// What the packer wrote for this instance (JSON in `src/bridge_config.rs`: the launcher's build
+/// takes only Rust sources): the command that starts Copperbrew, its folder, and the block items
+/// whose code it runs.
+mod bridge_config;
+use bridge_config::CONFIG;
 
 struct Link {
     _child: Child,
@@ -43,7 +45,7 @@ fn start(config: &Value) -> Option<Link> {
         Ok(mut child) => {
             let to = child.stdin.take()?;
             let from = BufReader::new(child.stdout.take()?);
-            log(&format!("started {}", command.join(" ")));
+            log(&format!("started {program} ({} arguments)", args.len()));
             Some(Link { _child: child, to, from, ready: false })
         }
         Err(e) => {
@@ -188,7 +190,7 @@ impl Hooks for Mod {
         let config: Value = match serde_json::from_str(CONFIG) {
             Ok(config) => config,
             Err(e) => {
-                log(&format!("bridge.json is not valid: {e}"));
+                log(&format!("bridge_config.rs is not valid JSON: {e}"));
                 return;
             }
         };
