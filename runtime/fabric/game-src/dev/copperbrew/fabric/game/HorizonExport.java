@@ -1,0 +1,572 @@
+package dev.copperbrew.fabric.game;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BooleanProperty;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import net.minecraft.core.BlockPos;
+
+/**
+ * Writes what the mods registered in Minecraft's built-in registries as Horizon content
+ * declarations ({@code data/<ns>/horizon/block/*.json}, {@code item/}, {@code creative_tab/}),
+ * read from the live Java objects after the entrypoints ran and the registries froze.
+ *
+ * <p>Each mod block is declared on the vanilla block whose behaviour class is nearest in the
+ * mod block's class hierarchy and whose state properties match exactly ({@code template}); if
+ * none matches, on {@code minecraft:stone} with the mod's properties declared. Every value Horizon
+ * takes is read from the block: hardness, resistance, light per state, sounds (as a vanilla block
+ * with the same {@code SoundType}), map colour, occlusion, render shape, push reaction, and the
+ * outline and collision shape of every state. Items are declared on the vanilla item of the
+ * nearest class, with every data component that differs written by its own codec, so the
+ * declaration carries exactly what the mod set. Runs inside the game class loader, so it uses
+ * Minecraft's classes directly.
+ */
+public final class HorizonExport {
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
+
+    private final RegistryOps<JsonElement> ops =
+            RegistryOps.create(JsonOps.INSTANCE, RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY));
+    private final Map<Class<?>, List<Block>> vanillaBlocks = new HashMap<>();
+    private final Map<Class<?>, List<Item>> vanillaItems = new HashMap<>();
+    private final Map<SoundType, Block> soundBlocks = new IdentityHashMap<>();
+    private final Map<String, String> translations = new HashMap<>();
+    private final List<String> warnings = new ArrayList<>();
+    private final Set<String> namespaces = new TreeSet<>();
+    private final Set<String> modComponents = new TreeSet<>();
+
+    private HorizonExport() {
+        bindComponents();
+        for (Block block : BuiltInRegistries.BLOCK) {
+            Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+            if (!id.getNamespace().equals("minecraft")) {
+                continue;
+            }
+            vanillaBlocks.computeIfAbsent(block.getClass(), c -> new ArrayList<>()).add(block);
+            soundBlocks.putIfAbsent(block.defaultBlockState().getSoundType(), block);
+        }
+        for (Item item : BuiltInRegistries.ITEM) {
+            Identifier id = BuiltInRegistries.ITEM.getKey(item);
+            if (id.getNamespace().equals("minecraft") && item != Items.AIR) {
+                vanillaItems.computeIfAbsent(item.getClass(), c -> new ArrayList<>()).add(item);
+            }
+        }
+    }
+
+    /**
+     * Binds every item's data components, as a world's data load does
+     * ({@code ReloadableServerResources}: {@code DATA_COMPONENT_INITIALIZERS.build}, then
+     * {@code apply}). Item properties set by vanilla and the mods are initialisers that run then;
+     * before it, {@code Item.components()} throws. Vanilla's code-defined data registries
+     * (enchantments, instruments, jukebox songs) are added to the lookup for initialisers that
+     * name them.
+     */
+    @SuppressWarnings("deprecation")
+    private void bindComponents() {
+        if (Items.STICK.builtInRegistryHolder().areComponentsBound()) {
+            return;
+        }
+        net.minecraft.core.HolderLookup.Provider lookup;
+        try {
+            net.minecraft.core.HolderLookup.Provider data = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            RegistryAccess.Frozen builtIn = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+            lookup = net.minecraft.core.HolderLookup.Provider.create(java.util.stream.Stream.concat(
+                    builtIn.listRegistries(), data.listRegistryKeys().map(k -> data.lookupOrThrow(k))
+                            .filter(r -> builtIn.lookup(r.key()).isEmpty())));
+        } catch (RuntimeException | LinkageError e) {
+            warnings.add("vanilla data registries not built (" + e + "); components bound with built-in registries only");
+            lookup = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        }
+        for (var pending : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(lookup)) {
+            pending.apply();
+        }
+    }
+
+    /** Writes the export to {@code path}; returns a one-line summary for the start report. */
+    public static String write(String path) throws IOException {
+        HorizonExport export = new HorizonExport();
+        JsonObject root = export.build();
+        Files.writeString(Path.of(path), GSON.toJson(root), StandardCharsets.UTF_8);
+        return String.format("%d blocks, %d items, %d creative tabs, %d warnings",
+                root.getAsJsonArray("blocks").size(), root.getAsJsonArray("items").size(),
+                root.getAsJsonArray("creative_tabs").size(), export.warnings.size());
+    }
+
+    private JsonObject build() {
+        JsonArray blocks = new JsonArray();
+        Set<Item> blockItems = new LinkedHashSet<>();
+        for (Block block : BuiltInRegistries.BLOCK) {
+            Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+            if (id.getNamespace().equals("minecraft")) {
+                continue;
+            }
+            namespaces.add(id.getNamespace());
+            try {
+                blocks.add(block(id, block, blockItems));
+            } catch (RuntimeException e) {
+                warnings.add("block " + id + " left out: " + e);
+            }
+        }
+        JsonArray items = new JsonArray();
+        for (Item item : BuiltInRegistries.ITEM) {
+            Identifier id = BuiltInRegistries.ITEM.getKey(item);
+            if (id.getNamespace().equals("minecraft") || blockItems.contains(item)) {
+                continue;
+            }
+            namespaces.add(id.getNamespace());
+            try {
+                items.add(item(id, item));
+            } catch (RuntimeException e) {
+                warnings.add("item " + id + " left out: " + e);
+            }
+        }
+        loadTranslations();
+        JsonArray tabs = new JsonArray();
+        for (CreativeModeTab tab : BuiltInRegistries.CREATIVE_MODE_TAB) {
+            Identifier id = BuiltInRegistries.CREATIVE_MODE_TAB.getKey(tab);
+            if (id == null || id.getNamespace().equals("minecraft")) {
+                continue;
+            }
+            try {
+                JsonObject t = tab(id, tab);
+                if (t != null) {
+                    tabs.add(t);
+                }
+            } catch (RuntimeException | LinkageError e) {
+                warnings.add("creative tab " + id + " left out: " + e);
+            }
+        }
+        JsonObject root = new JsonObject();
+        root.addProperty("minecraft", "26.3");
+        JsonArray ns = new JsonArray();
+        namespaces.forEach(ns::add);
+        root.add("namespaces", ns);
+        root.add("blocks", blocks);
+        root.add("items", items);
+        root.add("creative_tabs", tabs);
+        JsonArray mc = new JsonArray();
+        modComponents.forEach(mc::add);
+        root.add("mod_component_types_left_out", mc);
+        JsonArray w = new JsonArray();
+        warnings.forEach(w::add);
+        root.add("warnings", w);
+        return root;
+    }
+
+    // ---- blocks ----
+
+    private JsonObject block(Identifier id, Block block, Set<Item> blockItems) {
+        List<BlockState> states = block.getStateDefinition().getPossibleStates();
+        for (BlockState state : states) {
+            state.initCache();
+        }
+        BlockState def = block.defaultBlockState();
+        List<Property<?>> props = sortedProperties(block);
+        Block template = template(block, props);
+        JsonObject decl = new JsonObject();
+        decl.addProperty("id", id.toString());
+        decl.addProperty("template", BuiltInRegistries.BLOCK.getKey(template).toString());
+        decl.addProperty("java_class", block.getClass().getName());
+        boolean declared = template == Blocks.STONE && !props.isEmpty();
+        if (declared) {
+            JsonObject sp = new JsonObject();
+            JsonObject ds = new JsonObject();
+            for (Property<?> p : props) {
+                JsonObject one = new JsonObject();
+                if (p instanceof BooleanProperty) {
+                    one.addProperty("type", "boolean");
+                } else {
+                    one.addProperty("type", "enum");
+                    JsonArray values = new JsonArray();
+                    for (String v : valueNames(p)) {
+                        values.add(v);
+                    }
+                    one.add("values", values);
+                }
+                sp.add(p.getName(), one);
+                ds.addProperty(p.getName(), valueName(def, p));
+            }
+            decl.add("state_properties", sp);
+            decl.add("default_state", ds);
+        } else if (!props.isEmpty()) {
+            JsonObject ds = new JsonObject();
+            for (Property<?> p : props) {
+                ds.addProperty(p.getName(), valueName(def, p));
+            }
+            decl.add("default_state", ds);
+        }
+
+        JsonObject p = new JsonObject();
+        p.addProperty("hardness", block.defaultDestroyTime());
+        p.addProperty("explosion_resistance", block.getExplosionResistance());
+        p.addProperty("requires_tool", def.requiresCorrectToolForDrops());
+        p.addProperty("friction", block.getFriction());
+        p.addProperty("map_color", block.defaultMapColor().id);
+        Block sound = soundBlocks.get(def.getSoundType());
+        if (sound != null) {
+            p.addProperty("sounds", BuiltInRegistries.BLOCK.getKey(sound).toString());
+        } else {
+            warnings.add("block " + id + ": its sounds match no vanilla block's; the template's are used");
+        }
+        if (!def.canOcclude()) {
+            p.addProperty("occludes", false);
+        }
+        if (def.getRenderShape() != RenderShape.MODEL) {
+            p.addProperty("render_shape", def.getRenderShape().name());
+        }
+        p.addProperty("push_reaction", def.getPistonPushReaction().name());
+        p.addProperty("ignited_by_lava", def.ignitedByLava());
+        p.addProperty("replaceable", def.canBeReplaced());
+        p.addProperty("instrument", def.instrument().name());
+        boolean anyTicks = false;
+        boolean allTicks = true;
+        for (BlockState s : states) {
+            anyTicks |= s.isRandomlyTicking();
+            allTicks &= s.isRandomlyTicking();
+        }
+        if (anyTicks && !allTicks) {
+            warnings.add("block " + id + ": only some states tick randomly; declared as all");
+        }
+        p.addProperty("random_ticks", anyTicks);
+
+        Map<String, Integer> light = new LinkedHashMap<>();
+        for (BlockState s : states) {
+            light.put(key(s, props), s.getLightEmission());
+        }
+        if (new LinkedHashSet<>(light.values()).size() == 1) {
+            p.addProperty("light", def.getLightEmission());
+        } else {
+            decl.add("state_light", table(states, props, light, v -> new com.google.gson.JsonPrimitive(v)));
+        }
+        decl.add("properties", p);
+
+        Map<String, JsonArray> outline = new LinkedHashMap<>();
+        Map<String, JsonArray> collision = new LinkedHashMap<>();
+        for (BlockState s : states) {
+            outline.put(key(s, props), boxes(s.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)));
+            collision.put(key(s, props), boxes(s.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)));
+        }
+        decl.add("shapes", table(states, props, outline, v -> v));
+        if (!outline.equals(collision)) {
+            decl.add("collision_shapes", table(states, props, collision, v -> v));
+        }
+
+        Item item = block.asItem();
+        boolean ownItem = item instanceof BlockItem bi && bi.getBlock() == block
+                && BuiltInRegistries.ITEM.getKey(item).equals(id);
+        decl.addProperty("item", ownItem);
+        if (ownItem) {
+            blockItems.add(item);
+            JsonObject components = componentDiff(id, item.components(), template.asItem().components());
+            if (components.size() > 0) {
+                decl.add("components", components);
+            }
+        }
+        if (def.hasBlockEntity()) {
+            decl.addProperty("java_block_entity", true);
+        }
+        return decl;
+    }
+
+    /** The block's properties sorted by name, as vanilla lays out a block's states. */
+    private static List<Property<?>> sortedProperties(Block block) {
+        List<Property<?>> props = new ArrayList<>(block.getStateDefinition().getProperties());
+        props.sort((a, b) -> a.getName().compareTo(b.getName()));
+        return props;
+    }
+
+    /**
+     * The vanilla block with the nearest class in the mod block's hierarchy whose state
+     * properties are the same names with the same values; {@code minecraft:stone} if none.
+     */
+    private Block template(Block block, List<Property<?>> props) {
+        Map<String, List<String>> want = signature(props);
+        for (Class<?> c = block.getClass(); c != null && Block.class.isAssignableFrom(c); c = c.getSuperclass()) {
+            if (c == Block.class) {
+                break;
+            }
+            for (Block candidate : vanillaBlocks.getOrDefault(c, List.of())) {
+                if (signature(sortedProperties(candidate)).equals(want)) {
+                    return candidate;
+                }
+            }
+        }
+        return Blocks.STONE;
+    }
+
+    private static Map<String, List<String>> signature(List<Property<?>> props) {
+        Map<String, List<String>> sig = new TreeMap<>();
+        for (Property<?> p : props) {
+            sig.put(p.getName(), valueNames(p));
+        }
+        return sig;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static List<String> valueNames(Property<?> p) {
+        List<String> names = new ArrayList<>();
+        for (Object v : p.getPossibleValues()) {
+            names.add(((Property) p).getName((Comparable) v));
+        }
+        return names;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static String valueName(BlockState state, Property<?> p) {
+        return ((Property) p).getName(state.getValue((Property) p));
+    }
+
+    private static String key(BlockState state, List<Property<?>> props) {
+        StringBuilder sb = new StringBuilder();
+        for (Property<?> p : props) {
+            if (sb.length() > 0) {
+                sb.append(',');
+            }
+            sb.append(valueName(state, p));
+        }
+        return sb.toString();
+    }
+
+    private static JsonArray boxes(VoxelShape shape) {
+        JsonArray list = new JsonArray();
+        if (shape.isEmpty()) {
+            return list;
+        }
+        for (AABB b : shape.toAabbs()) {
+            JsonArray box = new JsonArray();
+            box.add(round(b.minX));
+            box.add(round(b.minY));
+            box.add(round(b.minZ));
+            box.add(round(b.maxX));
+            box.add(round(b.maxY));
+            box.add(round(b.maxZ));
+            list.add(box);
+        }
+        return list;
+    }
+
+    private static double round(double v) {
+        return Math.round(v * 1e6) / 1e6;
+    }
+
+    /**
+     * A Horizon state table: the most common value as {@code default}, the others by their state's
+     * values; a block without properties gets a default-only table.
+     */
+    private static <T> JsonObject table(List<BlockState> states, List<Property<?>> props, Map<String, T> byState,
+            java.util.function.Function<T, JsonElement> json) {
+        // A value decided by one property alone gets a table keyed by that property.
+        for (Property<?> p : props) {
+            Map<String, T> byValue = new LinkedHashMap<>();
+            boolean decides = true;
+            for (BlockState s : states) {
+                T v = byState.get(key(s, props));
+                T before = byValue.putIfAbsent(valueName(s, p), v);
+                if (before != null && !before.equals(v)) {
+                    decides = false;
+                    break;
+                }
+            }
+            if (decides && props.size() > 1) {
+                return table(states, List.of(p), byValue, json, true);
+            }
+        }
+        return table(states, props, byState, json, true);
+    }
+
+    private static <T> JsonObject table(List<BlockState> states, List<Property<?>> props, Map<String, T> byState,
+            java.util.function.Function<T, JsonElement> json, boolean flat) {
+        Map<T, Integer> counts = new LinkedHashMap<>();
+        for (T v : byState.values()) {
+            counts.merge(v, 1, Integer::sum);
+        }
+        T common = null;
+        int best = -1;
+        for (Map.Entry<T, Integer> e : counts.entrySet()) {
+            if (e.getValue() > best) {
+                best = e.getValue();
+                common = e.getKey();
+            }
+        }
+        JsonObject t = new JsonObject();
+        if (!props.isEmpty() && counts.size() > 1) {
+            JsonArray names = new JsonArray();
+            props.forEach(p -> names.add(p.getName()));
+            t.add("properties", names);
+            JsonObject values = new JsonObject();
+            for (Map.Entry<String, T> e : byState.entrySet()) {
+                if (!Objects.equals(e.getValue(), common)) {
+                    values.add(e.getKey(), json.apply(e.getValue()));
+                }
+            }
+            t.add("values", values);
+        }
+        t.add("default", json.apply(common));
+        return t;
+    }
+
+    // ---- items ----
+
+    private JsonObject item(Identifier id, Item item) {
+        Item template = itemTemplate(item);
+        JsonObject decl = new JsonObject();
+        decl.addProperty("id", id.toString());
+        decl.addProperty("template", BuiltInRegistries.ITEM.getKey(template).toString());
+        decl.addProperty("java_class", item.getClass().getName());
+        if (item instanceof BlockItem bi) {
+            decl.addProperty("block", BuiltInRegistries.BLOCK.getKey(bi.getBlock()).toString());
+        }
+        JsonObject components = componentDiff(id, item.components(), template.components());
+        JsonElement stack = components.remove("minecraft:max_stack_size");
+        if (stack != null) {
+            decl.add("max_stack_size", stack);
+        }
+        JsonElement rarity = components.remove("minecraft:rarity");
+        if (rarity != null) {
+            decl.add("rarity", rarity);
+        }
+        if (components.size() > 0) {
+            decl.add("components", components);
+        }
+        return decl;
+    }
+
+    private Item itemTemplate(Item item) {
+        for (Class<?> c = item.getClass(); c != null && Item.class.isAssignableFrom(c); c = c.getSuperclass()) {
+            List<Item> candidates = vanillaItems.get(c);
+            if (candidates != null && !candidates.isEmpty() && c != Item.class && c != BlockItem.class) {
+                return candidates.get(0);
+            }
+        }
+        return Items.STICK;
+    }
+
+    /** The components of {@code mod} that differ from {@code template}'s, as a component patch. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private JsonObject componentDiff(Identifier owner, DataComponentMap mod, DataComponentMap template) {
+        JsonObject out = new JsonObject();
+        Set<DataComponentType<?>> types = new LinkedHashSet<>(mod.keySet());
+        types.addAll(template.keySet());
+        for (DataComponentType<?> type : types) {
+            if (type.isTransient()) {
+                continue;
+            }
+            Object mv = mod.get(type);
+            Object tv = template.get(type);
+            if (Objects.equals(mv, tv)) {
+                continue;
+            }
+            String name = String.valueOf(BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(type));
+            if (!name.startsWith("minecraft:")) {
+                // A component type a mod registered: Horizon takes it only from a code mod that
+                // registers the type, which is the behaviour bridge's work.
+                modComponents.add(name);
+                continue;
+            }
+            if (mv == null) {
+                out.add("!" + name, new JsonObject());
+                continue;
+            }
+            try {
+                JsonElement value = (JsonElement) ((DataComponentType) type).codecOrThrow().encodeStart(ops, mv).getOrThrow();
+                out.add(name, value);
+            } catch (RuntimeException e) {
+                warnings.add(owner + ": component " + name + " not written: " + e.getMessage());
+            }
+        }
+        return out;
+    }
+
+    // ---- creative tabs ----
+
+    private JsonObject tab(Identifier id, CreativeModeTab tab) {
+        tab.buildContents(new CreativeModeTab.ItemDisplayParameters(
+                net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS, false,
+                RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY)));
+        Collection<ItemStack> stacks = tab.getDisplayItems();
+        JsonArray items = new JsonArray();
+        Set<String> seen = new LinkedHashSet<>();
+        for (ItemStack stack : stacks) {
+            String item = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+            if (seen.add(item)) {
+                items.add(item);
+            }
+        }
+        if (items.isEmpty()) {
+            return null;
+        }
+        namespaces.add(id.getNamespace());
+        JsonObject t = new JsonObject();
+        t.addProperty("id", id.toString());
+        String title = tab.getDisplayName().getString();
+        t.addProperty("title", translations.getOrDefault(title, title));
+        t.addProperty("icon", BuiltInRegistries.ITEM.getKey(tab.getIconItem().getItem()).toString());
+        t.add("items", items);
+        return t;
+    }
+
+    /** English names from the mods' own {@code lang/en_us.json}, for creative tab titles. */
+    private void loadTranslations() {
+        ClassLoader loader = HorizonExport.class.getClassLoader();
+        for (String ns : namespaces) {
+            try {
+                Enumeration<java.net.URL> urls = loader.getResources("assets/" + ns + "/lang/en_us.json");
+                while (urls.hasMoreElements()) {
+                    try (InputStream in = urls.nextElement().openStream()) {
+                        JsonObject lang = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8))
+                                .getAsJsonObject();
+                        for (Map.Entry<String, JsonElement> e : lang.entrySet()) {
+                            if (e.getValue().isJsonPrimitive()) {
+                                translations.putIfAbsent(e.getKey(), e.getValue().getAsString());
+                            }
+                        }
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
+                warnings.add("lang for " + ns + " not read: " + e);
+            }
+        }
+    }
+}

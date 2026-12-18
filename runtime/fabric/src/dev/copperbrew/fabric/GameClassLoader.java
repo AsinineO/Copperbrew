@@ -72,7 +72,34 @@ final class GameClassLoader extends URLClassLoader {
                 throw new IllegalArgumentException("classpath entry " + entry + ": " + e.getMessage(), e);
             }
         }
+        File gameSide = gameSideJar();
+        if (gameSide != null) {
+            try {
+                urls.add(gameSide.toURI().toURL());
+            } catch (MalformedURLException e) {
+                throw new IllegalArgumentException("game-side jar " + gameSide + ": " + e.getMessage(), e);
+            }
+        }
         return new GameClassLoader(urls.toArray(URL[]::new), GameClassLoader.class.getClassLoader());
+    }
+
+    /**
+     * Copperbrew's game-side classes ({@code copperbrew-fabric-game.jar} beside the front end's own
+     * jar), which call Minecraft directly and so must be defined by this loader; {@code null} when
+     * the front end runs from a folder or the jar was not built.
+     */
+    private static File gameSideJar() {
+        try {
+            java.security.CodeSource source = GameClassLoader.class.getProtectionDomain().getCodeSource();
+            if (source == null) {
+                return null;
+            }
+            File own = new File(source.getLocation().toURI());
+            File jar = new File(own.getParentFile(), "copperbrew-fabric-game.jar");
+            return own.isFile() && jar.isFile() ? jar : null;
+        } catch (URISyntaxException | IllegalArgumentException | SecurityException e) {
+            return null;
+        }
     }
 
     /**

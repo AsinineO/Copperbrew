@@ -106,6 +106,20 @@ public final class Launch {
             report.append("FAILED  registry freeze and checks\n");
             describe(e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e, report);
         }
+        String export = System.getProperty("copperbrew.horizon.export");
+        if (export != null && !export.isBlank()) {
+            long t = System.nanoTime();
+            try {
+                ClassLoader gameLoader = game != null ? game : Launch.class.getClassLoader();
+                Object summary = Class.forName("dev.copperbrew.fabric.game.HorizonExport", true, gameLoader)
+                        .getMethod("write", String.class).invoke(null, export);
+                report.append(String.format("ok      Horizon export: %s, written to %s (%d ms)%n", summary, export,
+                        (System.nanoTime() - t) / 1_000_000));
+            } catch (Throwable e) {
+                report.append("FAILED  Horizon export\n");
+                describe(e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e, report);
+            }
+        }
         if (cache != null && !cache.complete() && mixin) {
             long t = System.nanoTime();
             try {

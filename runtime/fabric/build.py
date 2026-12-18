@@ -53,6 +53,27 @@ def main():
         out.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run([tool("jar"), "cf", str(out), "-C", classes, "."], check=True)
     print(f"{len(sources)} sources -> {out}")
+    build_game_side(out.parent / "copperbrew-fabric-game.jar")
+
+
+def build_game_side(out):
+    """The game-side classes (game-src/): code that calls Minecraft directly, such as the Horizon
+    export. They are compiled against the player's own Minecraft jar and libraries, listed in
+    ../cache/mc-26.3-classpath.txt (one line, entries separated by the system's path separator),
+    and loaded by the game class loader, which reads copperbrew-fabric-game.jar beside the front
+    end. The compiled classes hold only names from Minecraft, as any mod's classes do."""
+    listing = REPO.parent / "cache" / "mc-26.3-classpath.txt"
+    sources = sorted(str(p) for p in (HERE / "game-src").rglob("*.java"))
+    if not listing.exists():
+        print(f"game-side classes not built: {listing} not found")
+        return
+    with tempfile.TemporaryDirectory() as classes:
+        result = subprocess.run([tool("javac"), "--release", "25", "-Xlint:all,-processing,-classfile,-options",
+                        "-proc:none", "-cp", listing.read_text(encoding="utf-8").strip(), "-d", classes, *sources])
+        if result.returncode != 0:
+            sys.exit("javac failed (game side)")
+        subprocess.run([tool("jar"), "cf", str(out), "-C", classes, "."], check=True)
+    print(f"{len(sources)} game-side sources -> {out}")
 
 
 if __name__ == "__main__":
