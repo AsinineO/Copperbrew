@@ -1,0 +1,734 @@
+package dev.copperbrew.fabric.game;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.screens.MenuScreens;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.network.protocol.game.ClientboundContainerClosePacket;
+import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
+import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Abilities;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.entity.EntityInLevelCallback;
+
+/**
+ * The mods' client-side code, run in Copperbrew next to their server-side code as in singleplayer
+ * Minecraft: the packets one sends the other pass in memory, unencoded, as they do over
+ * Minecraft's own in-memory connection. Their screens draw into a {@link BridgeGraphics}, which
+ * Horizon replays, and Horizon's mouse and keyboard input on such a screen comes back to it.
+ *
+ * <p>The client objects mods reach for ({@code Minecraft.getInstance()}, its window, font, screen
+ * manager, player, level and connection) are stand-ins allocated without their constructors, with
+ * the fields mods read filled in; the player mirrors the {@link BridgePlayer} the server side has
+ * for the local player.
+ */
+final class BridgeClient {
+    private final Bridge bridge;
+    final StandInMinecraft minecraft;
+    final Font font;
+    private final StandInGui gui;
+    private final StandInListener listener;
+    private final StandInLevel clientLevel;
+    private final StandInNarrator narrator;
+    private StandInPlayer player;
+    private BridgePlayer serverPlayer;
+    private int width = 427;
+    private int height = 240;
+    private boolean screenChanged;
+    private final ArrayDeque<Packet<?>> toServer = new ArrayDeque<>();
+    private final ArrayDeque<Packet<?>> toClient = new ArrayDeque<>();
+
+    private BridgeClient(Bridge bridge) throws ReflectiveOperationException, IOException {
+        this.bridge = bridge;
+        injectLanguage();
+        this.font = BridgeFont.create();
+        this.minecraft = Allocate.instance(StandInMinecraft.class);
+        this.gui = Allocate.instance(StandInGui.class);
+        this.listener = Allocate.instance(StandInListener.class);
+        this.clientLevel = Allocate.instance(StandInLevel.class);
+        this.narrator = Allocate.instance(StandInNarrator.class);
+        minecraft.client = this;
+        gui.client = this;
+        listener.client = this;
+        set(Minecraft.class, minecraft, "font", font);
+        set(Minecraft.class, minecraft, "gui", gui);
+        set(Minecraft.class, minecraft, "textInputManager", Allocate.instance(StandInTextInput.class));
+        StandInSounds sounds = Allocate.instance(StandInSounds.class);
+        sounds.client = this;
+        set(Minecraft.class, minecraft, "soundManager", sounds);
+        StandInHud hud = Allocate.instance(StandInHud.class);
+        set(Gui.class, gui, "hud", hud);
+        com.mojang.blaze3d.platform.Window window = Allocate.instance(com.mojang.blaze3d.platform.Window.class);
+        set(Minecraft.class, minecraft, "window", window);
+        set(Level.class, clientLevel, "isClientSide", true);
+        set(Level.class, clientLevel, "dimension", Level.OVERWORLD);
+        minecraft.level = clientLevel;
+        setStatic(Minecraft.class, "instance", minecraft);
+        java.io.File optionsFolder = new java.io.File(System.getProperty("copperbrew.bridge.data", "."));
+        set(Minecraft.class, minecraft, "options", new net.minecraft.client.Options(minecraft, optionsFolder));
+        setFabricAddon(listener);
+        resize(width, height);
+        fireClientStarted();
+    }
+
+    /**
+     * Fabric's {@code ClientLifecycleEvents.CLIENT_STARTED}, which its hook in {@code Minecraft.run}
+     * fires once the game is up: mods set up client-side things there (Balm registers its client
+     * message handlers). The stand-in client never runs, so the bridge fires it.
+     */
+    private void fireClientStarted() {
+        try {
+            ClassLoader l = BridgeClient.class.getClassLoader();
+            Class<?> events = Class.forName("net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents", true, l);
+            Object event = events.getField("CLIENT_STARTED").get(null);
+            Object invoker = Class.forName("net.fabricmc.fabric.api.event.Event", true, l).getMethod("invoker").invoke(event);
+            Class<?> listenerType = Class.forName(
+                    "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents$ClientStarted", true, l);
+            listenerType.getMethod("onClientStarted", Minecraft.class).invoke(invoker, minecraft);
+        } catch (ClassNotFoundException e) {
+            // No Fabric API.
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            bridge.note("a mod failed when told the client started: " + e.getCause());
+            bridge.problem(e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static BridgeClient create(Bridge bridge) throws ReflectiveOperationException, IOException {
+        return new BridgeClient(bridge);
+    }
+
+    // --- the local player ---
+
+    /** The client side follows {@code player}: what it is sent arrives here, what it sends goes from it. */
+    void follow(BridgePlayer player) {
+        if (serverPlayer == player) {
+            mirror();
+            return;
+        }
+        serverPlayer = player;
+        try {
+            this.player = Allocate.instance(StandInPlayer.class);
+            this.player.client = this;
+            set(net.minecraft.world.entity.Entity.class, this.player, "levelCallback", EntityInLevelCallback.NULL);
+            set(net.minecraft.world.entity.Entity.class, this.player, "uuid", player.getUUID());
+            set(net.minecraft.world.entity.Entity.class, this.player, "level", clientLevel);
+            set(net.minecraft.world.entity.Entity.class, this.player, "position", net.minecraft.world.phys.Vec3.ZERO);
+            set(net.minecraft.world.entity.Entity.class, this.player, "blockPosition", net.minecraft.core.BlockPos.ZERO);
+            set(net.minecraft.world.entity.Entity.class, this.player, "chunkPosition", net.minecraft.world.level.ChunkPos.ZERO);
+            set(Player.class, this.player, "gameProfile", player.getGameProfile());
+            set(Player.class, this.player, "abilities", new Abilities());
+            set(Player.class, this.player, "inventory", new Inventory(this.player, new net.minecraft.world.entity.EntityEquipment()));
+            set(LocalPlayer.class, this.player, "connection", listener);
+            set(LocalPlayer.class, this.player, "minecraft", minecraft);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+        minecraft.player = this.player;
+        mirror();
+    }
+
+    BridgePlayer serverPlayer() {
+        return serverPlayer;
+    }
+
+    /** The client player shows what the server player is now. */
+    private void mirror() {
+        if (player == null) {
+            return;
+        }
+        player.setPosRaw(serverPlayer.getX(), serverPlayer.getY(), serverPlayer.getZ());
+        player.experienceLevel = serverPlayer.experienceLevel;
+        player.experienceProgress = serverPlayer.experienceProgress;
+        player.totalExperience = serverPlayer.totalExperience;
+        player.getAbilities().instabuild = serverPlayer.getAbilities().instabuild;
+        player.getAbilities().mayfly = serverPlayer.getAbilities().mayfly;
+        Inventory from = serverPlayer.getInventory();
+        Inventory to = player.getInventory();
+        for (int i = 0; i < Math.min(from.getContainerSize(), to.getContainerSize()); i++) {
+            to.setItem(i, from.getItem(i).copy());
+        }
+        to.setSelectedSlot(from.getSelectedSlot());
+    }
+
+    // --- packets ---
+
+    /** The server sent the local player a packet: it reaches the client side after the call. */
+    void fromServer(Packet<?> packet) {
+        toClient.add(packet);
+    }
+
+    boolean pendingForServer() {
+        return !toServer.isEmpty();
+    }
+
+    /** Runs the client side's handling of what the server sent, in order. */
+    void deliverToClient() {
+        int guard = 0;
+        while (!toClient.isEmpty() && guard++ < 10_000) {
+            Packet<?> packet = toClient.poll();
+            try {
+                receive(packet);
+            } catch (RuntimeException e) {
+                bridge.note("client-side handling of " + packet.type() + " failed: " + e);
+                bridge.problem(e);
+            }
+        }
+    }
+
+    private void receive(Packet<?> packet) {
+        if (packet instanceof ClientboundCustomPayloadPacket custom) {
+            CustomPacketPayload payload = custom.payload();
+            if (!FabricNetworking.CLIENT.receive(payload, clientContext())) {
+                bridge.note("no client-side receiver for " + payload.type().id());
+            }
+        } else if (packet instanceof ClientboundOpenScreenPacket open) {
+            MenuScreens.create(open.getType(), minecraft, open.getContainerId(), open.getTitle());
+        } else if (packet instanceof ClientboundContainerClosePacket) {
+            gui.setScreen(null);
+        }
+    }
+
+    /** Runs the server side's handling of what the client side sent: on Horizon's server thread. */
+    void deliverToServer() {
+        int guard = 0;
+        while (!toServer.isEmpty() && guard++ < 10_000) {
+            Packet<?> packet = toServer.poll();
+            try {
+                if (packet instanceof ServerboundCustomPayloadPacket custom) {
+                    CustomPacketPayload payload = custom.payload();
+                    if (!FabricNetworking.SERVER.receive(payload, serverContext())) {
+                        bridge.note("no server-side receiver for " + payload.type().id());
+                    }
+                } else if (packet instanceof ServerboundContainerClosePacket close) {
+                    // A close for a menu that is no longer open (a newer one replaced it) is old news.
+                    if (serverPlayer.containerMenu.containerId == close.getContainerId()) {
+                        serverPlayer.doCloseContainer();
+                    }
+                } else {
+                    bridge.note("packet to the server not handled: " + packet.type());
+                }
+            } catch (RuntimeException e) {
+                bridge.note("server-side handling of " + packet.type() + " failed: " + e);
+                bridge.problem(e);
+            }
+        }
+        deliverToClient();
+    }
+
+    /** Fabric's {@code ClientPlayNetworking.Context}: the client, its player, and a sender back to the server. */
+    private Object clientContext() {
+        return FabricNetworking.CLIENT.context(Map.of("client", minecraft, "player", player, "responseSender", sender(true)));
+    }
+
+    /** Fabric's {@code ServerPlayNetworking.Context}: the server, the player, and a sender back to the client. */
+    private Object serverContext() {
+        return FabricNetworking.SERVER.context(Map.of("server", bridge.server(), "player", serverPlayer, "responseSender", sender(false)));
+    }
+
+    /** Fabric's {@code PacketSender}, for replies. */
+    private Object sender(boolean fromClient) {
+        return FabricNetworking.sender(
+                payload -> fromClient ? new ServerboundCustomPayloadPacket(payload) : new ClientboundCustomPayloadPacket(payload),
+                packet -> {
+                    if (fromClient) {
+                        toServer.add(packet);
+                    } else {
+                        toClient.add(packet);
+                    }
+                });
+    }
+
+    // --- screens ---
+
+    Screen screen() {
+        return gui.current;
+    }
+
+    /** Whether a screen opened or closed since the last call; cleared by the call. */
+    boolean takeScreenChanged() {
+        boolean changed = screenChanged;
+        screenChanged = false;
+        return changed;
+    }
+
+    private void resize(int width, int height) {
+        this.width = width;
+        this.height = height;
+        com.mojang.blaze3d.platform.Window window = minecraft.getWindow();
+        try {
+            set(com.mojang.blaze3d.platform.Window.class, window, "guiScaledWidth", width);
+            set(com.mojang.blaze3d.platform.Window.class, window, "guiScaledHeight", height);
+            set(com.mojang.blaze3d.platform.Window.class, window, "guiScale", 2);
+            set(com.mojang.blaze3d.platform.Window.class, window, "framebufferWidth", width * 2);
+            set(com.mojang.blaze3d.platform.Window.class, window, "framebufferHeight", height * 2);
+            set(com.mojang.blaze3d.platform.Window.class, window, "windowedWidth", width * 2);
+            set(com.mojang.blaze3d.platform.Window.class, window, "windowedHeight", height * 2);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+        Screen screen = screen();
+        if (screen != null) {
+            screen.resize(width, height);
+        }
+    }
+
+    /** One frame of the open screen: its draw ops. */
+    JsonArray render(int width, int height, int mouseX, int mouseY, float delta) throws ReflectiveOperationException {
+        if (width != this.width || height != this.height) {
+            resize(width, height);
+        }
+        Screen screen = screen();
+        if (screen == null) {
+            return new JsonArray();
+        }
+        mirror();
+        BridgeGraphics graphics = BridgeGraphics.create(this, width, height, mouseX, mouseY);
+        screen.extractRenderStateWithTooltipAndSubtitles(graphics, mouseX, mouseY, delta);
+        return graphics.ops();
+    }
+
+    void tick() {
+        Screen screen = screen();
+        if (screen != null) {
+            screen.tick();
+        }
+    }
+
+    /** Horizon's input on the open screen; true when the screen used it. */
+    boolean input(JsonObject request) {
+        Screen screen = screen();
+        if (screen == null) {
+            return false;
+        }
+        String kind = request.get("input").getAsString();
+        double x = number(request, "x");
+        double y = number(request, "y");
+        int button = (int) number(request, "button");
+        int mods = (int) number(request, "mods");
+        return switch (kind) {
+            case "press" -> {
+                boolean used = screen.mouseClicked(new MouseButtonEvent(x, y, new MouseButtonInfo(button, mods)), false);
+                yield used;
+            }
+            case "release" -> screen.mouseReleased(new MouseButtonEvent(x, y, new MouseButtonInfo(button, mods)));
+            case "drag" -> screen.mouseDragged(new MouseButtonEvent(x, y, new MouseButtonInfo(button, mods)),
+                    number(request, "dx"), number(request, "dy"));
+            case "scroll" -> screen.mouseScrolled(x, y, number(request, "dx"), number(request, "dy"));
+            case "move" -> {
+                screen.mouseMoved(x, y);
+                yield false;
+            }
+            case "key" -> screen.keyPressed(new KeyEvent(key(request), 0, mods));
+            case "key_release" -> screen.keyReleased(new KeyEvent(key(request), 0, mods));
+            case "char" -> screen.charTyped(new CharacterEvent((int) number(request, "codepoint")));
+            case "close" -> {
+                screen.onClose();
+                if (screen() == screen) {
+                    gui.setScreen(null);
+                }
+                yield true;
+            }
+            default -> false;
+        };
+    }
+
+    /** A key Horizon names ({@code key.keyboard.escape}) as Minecraft's key code. */
+    private static int key(JsonObject request) {
+        if (request.has("name")) {
+            return com.mojang.blaze3d.platform.InputConstants.getKey(request.get("name").getAsString()).getValue();
+        }
+        return (int) number(request, "key");
+    }
+
+    private static double number(JsonObject o, String key) {
+        return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsDouble() : 0;
+    }
+
+    // --- set-up ---
+
+    /**
+     * Minecraft's client translates with every resource pack's language file; the mods' screens
+     * measure their text after translating it, so the bridge loads the same: Minecraft's English
+     * file, then each mod's.
+     */
+    private static void injectLanguage() throws ReflectiveOperationException, IOException {
+        Map<String, String> translations = new HashMap<>();
+        Set<String> namespaces = new TreeSet<>();
+        namespaces.add("minecraft");
+        try {
+            Class<?> fabric = Class.forName("net.fabricmc.loader.api.FabricLoader", true, BridgeClient.class.getClassLoader());
+            Object loader = fabric.getMethod("getInstance").invoke(null);
+            ClassLoader l = BridgeClient.class.getClassLoader();
+            var getMetadata = Class.forName("net.fabricmc.loader.api.ModContainer", true, l).getMethod("getMetadata");
+            var getId = Class.forName("net.fabricmc.loader.api.metadata.ModMetadata", true, l).getMethod("getId");
+            for (Object mod : (java.util.Collection<?>) fabric.getMethod("getAllMods").invoke(loader)) {
+                namespaces.add((String) getId.invoke(getMetadata.invoke(mod)));
+            }
+        } catch (ClassNotFoundException e) {
+            // Not a Fabric game: the registries' namespaces are enough.
+        }
+        for (var registry : net.minecraft.core.registries.BuiltInRegistries.REGISTRY) {
+            registry.keySet().forEach(id -> namespaces.add(id.getNamespace()));
+        }
+        ClassLoader loader = BridgeClient.class.getClassLoader();
+        for (String namespace : namespaces) {
+            var files = loader.getResources("assets/" + namespace + "/lang/en_us.json");
+            while (files.hasMoreElements()) {
+                try (InputStream in = files.nextElement().openStream()) {
+                    net.minecraft.locale.Language.loadFromJson(in, translations::put);
+                } catch (RuntimeException e) {
+                    // A broken file: Minecraft skips it too.
+                }
+            }
+        }
+        var constructor = net.minecraft.client.resources.language.ClientLanguage.class
+                .getDeclaredConstructor(Map.class, boolean.class);
+        constructor.setAccessible(true);
+        net.minecraft.locale.Language.inject(constructor.newInstance(translations, false));
+    }
+
+    private static void setFabricAddon(ClientPacketListener listener) throws ReflectiveOperationException {
+        Class<?> addonType = Class.forName("net.fabricmc.fabric.impl.networking.client.ClientPlayNetworkAddon", false,
+                BridgeClient.class.getClassLoader());
+        Object addon = Allocate.instance(addonType);
+        for (Class<?> c = addonType; c != null; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (f.getName().equals("sendableChannels")) {
+                    f.setAccessible(true);
+                    f.set(addon, BridgeConnection.everyChannel());
+                }
+            }
+        }
+        for (Field f : ClientPacketListener.class.getDeclaredFields()) {
+            if (f.getType() == addonType) {
+                f.setAccessible(true);
+                f.set(listener, addon);
+            }
+        }
+        var setter = Class.forName("net.fabricmc.fabric.impl.networking.client.ClientNetworkingImpl", true,
+                BridgeClient.class.getClassLoader()).getDeclaredMethod("setClientPlayAddon", addonType);
+        setter.invoke(null, addon);
+    }
+
+    static void set(Class<?> owner, Object target, String name, Object value) throws ReflectiveOperationException {
+        Field f = owner.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+
+    private static void setStatic(Class<?> owner, String name, Object value) throws ReflectiveOperationException {
+        Field f = owner.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(null, value);
+    }
+
+    // --- stand-ins ---
+
+    /** {@code Minecraft.getInstance()}. */
+    static class StandInMinecraft extends Minecraft {
+        BridgeClient client;
+
+        @SuppressWarnings("unused")
+        private StandInMinecraft() {
+            super(null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public ClientPacketListener getConnection() {
+            return client.listener;
+        }
+
+        @Override
+        public boolean isSameThread() {
+            return true;
+        }
+
+        @Override
+        public void execute(Runnable task) {
+            task.run();
+        }
+
+        @Override
+        public boolean hasSingleplayerServer() {
+            return true;
+        }
+
+        private net.minecraft.server.packs.resources.ResourceManager resources;
+
+        @Override
+        public net.minecraft.server.packs.resources.ResourceManager getResourceManager() {
+            if (resources == null) {
+                resources = new BridgeResources();
+            }
+            return resources;
+        }
+
+        @Override
+        public net.minecraft.client.GameNarrator getNarrator() {
+            return client.narrator;
+        }
+
+        /** The window's text input (IME) state: Horizon's own window has it. */
+        @Override
+        public void onTextInputFocusChange(net.minecraft.client.gui.components.events.GuiEventListener listener, boolean focused) {
+        }
+
+        @Override
+        public net.minecraft.client.InputType getLastInputType() {
+            return net.minecraft.client.InputType.MOUSE;
+        }
+    }
+
+    /** The screen manager: the screen open on the local player's client. */
+    static class StandInGui extends Gui {
+        BridgeClient client;
+        Screen current;
+
+        @SuppressWarnings("unused")
+        private StandInGui() {
+            super(null, null, null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public Screen screen() {
+            return current;
+        }
+
+        @Override
+        public void setScreen(Screen screen) {
+            Screen old = current;
+            if (old != null && old != screen) {
+                old.removed();
+            }
+            current = screen;
+            client.screenChanged = true;
+            if (screen != null) {
+                screen.added();
+                screen.init(client.width, client.height);
+            }
+        }
+    }
+
+    /** The window's text input (IME) area: Horizon's own window handles typing. */
+    static class StandInTextInput extends com.mojang.blaze3d.platform.TextInputManager {
+        @SuppressWarnings("unused")
+        private StandInTextInput() {
+            super(null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public void setTextInputArea(int x, int y, int width, int height) {
+        }
+
+        @Override
+        public void startTextInput(Object owner) {
+        }
+
+        @Override
+        public void stopTextInput(Object owner) {
+        }
+
+        @Override
+        public void stopTextInput() {
+        }
+
+        @Override
+        public void onTextInputFocusChange(Object owner, boolean focused) {
+        }
+    }
+
+    /** Client-side sounds (a button's click): Horizon plays them to the local player. */
+    static class StandInSounds extends net.minecraft.client.sounds.SoundManager {
+        BridgeClient client;
+
+        @SuppressWarnings("unused")
+        private StandInSounds() {
+            super(null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public net.minecraft.client.sounds.SoundEngine.PlayResult play(net.minecraft.client.resources.sounds.SoundInstance sound) {
+            if (client.serverPlayer != null) {
+                client.bridge.toPlayer(client.serverPlayer, "ui_sound", o -> {
+                    o.addProperty("sound", sound.getIdentifier().toString());
+                    o.addProperty("volume", 0.25f);
+                    o.addProperty("pitch", 1.0f);
+                });
+            }
+            return net.minecraft.client.sounds.SoundEngine.PlayResult.NOT_STARTED;
+        }
+    }
+
+    /** The narrator, off. */
+    static class StandInNarrator extends net.minecraft.client.GameNarrator {
+        @SuppressWarnings("unused")
+        private StandInNarrator() {
+            super(null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public boolean isActive() {
+            return false;
+        }
+
+        @Override
+        public void sayChatQueued(Component message) {
+        }
+
+        @Override
+        public void saySystemChatQueued(Component message) {
+        }
+
+        @Override
+        public void saySystemQueued(Component message) {
+        }
+
+        @Override
+        public void saySystemNow(Component message) {
+        }
+
+        @Override
+        public void saySystemNow(String message) {
+        }
+
+        @Override
+        public void clear() {
+        }
+    }
+
+    /** The in-game HUD, which the bridge does not draw: Horizon draws its own. */
+    static class StandInHud extends net.minecraft.client.gui.Hud {
+        @SuppressWarnings("unused")
+        private StandInHud() {
+            super(null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public void extractDeferredSubtitles() {
+        }
+    }
+
+    /** The client's connection: what mods' client code sends reaches the server side's receivers. */
+    static class StandInListener extends ClientPacketListener {
+        BridgeClient client;
+
+        @SuppressWarnings("unused")
+        private StandInListener() {
+            super(null, null, null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public void send(Packet<?> packet) {
+            client.toServer.add(packet);
+        }
+
+        @Override
+        public RegistryAccess.Frozen registryAccess() {
+            return client.bridge.server().registryAccess();
+        }
+    }
+
+    /** The client's level: client-side, in the overworld. */
+    static class StandInLevel extends ClientLevel {
+        @SuppressWarnings("unused")
+        private StandInLevel() {
+            super(null, null, null, null, 0, 0, null, false, 0, 0);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public RegistryAccess registryAccess() {
+            return net.minecraft.client.Minecraft.getInstance() instanceof StandInMinecraft m
+                    ? m.client.bridge.server().registryAccess() : null;
+        }
+
+        @Override
+        public ResourceKey<Level> dimension() {
+            return Level.OVERWORLD;
+        }
+    }
+
+    /** The local player, as the client side sees it. */
+    static class StandInPlayer extends LocalPlayer {
+        BridgeClient client;
+
+        @SuppressWarnings("unused")
+        private StandInPlayer() {
+            super(null, null, null, null, null, null, false, null, null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public Component getName() {
+            return Component.literal(getGameProfile().name());
+        }
+
+        @Override
+        public boolean isShiftKeyDown() {
+            return client.serverPlayer.isShiftKeyDown();
+        }
+
+        @Override
+        public boolean isCreative() {
+            return client.serverPlayer.isCreative();
+        }
+
+        @Override
+        public boolean isSpectator() {
+            return false;
+        }
+
+        @Override
+        public boolean isAlive() {
+            return true;
+        }
+
+        @Override
+        public float getHealth() {
+            return client.serverPlayer.getHealth();
+        }
+
+        @Override
+        public void closeContainer() {
+            client.toServer.add(new ServerboundContainerClosePacket(containerMenu == null ? 0 : containerMenu.containerId));
+            client.gui.setScreen(null);
+        }
+    }
+}

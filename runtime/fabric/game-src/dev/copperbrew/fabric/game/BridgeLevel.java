@@ -192,4 +192,44 @@ public class BridgeLevel extends ServerLevel {
     public void addParticle(net.minecraft.core.particles.ParticleOptions particle, double x, double y, double z,
             double dx, double dy, double dz) {
     }
+
+    /**
+     * The level's entities, as mods' searches see them: none yet. Entities live in Horizon; until
+     * the bridge carries them, a search (Waystones' for leashed animals to bring along) finds none.
+     */
+    @Override
+    protected net.minecraft.world.level.entity.LevelEntityGetter<net.minecraft.world.entity.Entity> getEntities() {
+        return new net.minecraft.world.level.entity.LevelEntityGetter<>() {
+            @Override
+            public net.minecraft.world.entity.Entity get(int id) {
+                return null;
+            }
+
+            @Override
+            public net.minecraft.world.entity.Entity get(java.util.UUID uuid) {
+                return null;
+            }
+
+            @Override
+            public Iterable<net.minecraft.world.entity.Entity> getAll() {
+                return java.util.List.of();
+            }
+
+            @Override
+            public <U extends net.minecraft.world.entity.Entity> void get(
+                    net.minecraft.world.level.entity.EntityTypeTest<net.minecraft.world.entity.Entity, U> test,
+                    net.minecraft.util.AbortableIterationConsumer<U> consumer) {
+            }
+
+            @Override
+            public void get(net.minecraft.world.phys.AABB box, java.util.function.Consumer<net.minecraft.world.entity.Entity> consumer) {
+            }
+
+            @Override
+            public <U extends net.minecraft.world.entity.Entity> void get(
+                    net.minecraft.world.level.entity.EntityTypeTest<net.minecraft.world.entity.Entity, U> test,
+                    net.minecraft.world.phys.AABB box, net.minecraft.util.AbortableIterationConsumer<U> consumer) {
+            }
+        };
+    }
 }

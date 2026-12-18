@@ -43,4 +43,23 @@ public class BridgeChunks extends ServerChunkCache {
     public void blockChanged(BlockPos pos) {
         level.blockEntitySynced(pos);
     }
+
+    /** Chunk tickets: Horizon loads chunks itself, so a mod's request is ready at once. */
+    @Override
+    public java.util.concurrent.CompletableFuture<?> addTicketAndLoadWithRadius(net.minecraft.server.level.TicketType type,
+            net.minecraft.world.level.ChunkPos pos, int radius) {
+        return java.util.concurrent.CompletableFuture.completedFuture(null);
+    }
+
+    @Override
+    public void addTicketWithRadius(net.minecraft.server.level.TicketType type, net.minecraft.world.level.ChunkPos pos, int radius) {
+    }
+
+    @Override
+    public void removeTicketWithRadius(net.minecraft.server.level.TicketType type, net.minecraft.world.level.ChunkPos pos, int radius) {
+    }
+
+    @Override
+    public void addTicket(net.minecraft.server.level.Ticket ticket, net.minecraft.world.level.ChunkPos pos) {
+    }
 }

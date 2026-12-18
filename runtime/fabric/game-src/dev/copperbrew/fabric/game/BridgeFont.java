@@ -1,0 +1,130 @@
+package dev.copperbrew.fabric.game;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import net.minecraft.client.StringSplitter;
+import net.minecraft.client.gui.Font;
+import net.minecraft.network.chat.Style;
+
+/**
+ * The font the mods' screens measure text with. Horizon draws the text, with Minecraft's default
+ * font; this measures it the same way, from the same glyph sheets in Minecraft's jar: each
+ * glyph's advance is its rightmost lit column plus one, as Minecraft's bitmap font provider
+ * works it out, and the space font's fixed advances come first.
+ */
+final class BridgeFont {
+    private static final float MISSING = 6;
+
+    private final Map<Integer, Float> advances = new HashMap<>();
+
+    private BridgeFont() {
+    }
+
+    /** A {@link Font} that measures with Minecraft's default font; it cannot draw on its own. */
+    static Font create() throws ReflectiveOperationException, IOException {
+        BridgeFont widths = new BridgeFont();
+        widths.load("minecraft", "default");
+        Font font = Allocate.instance(Font.class);
+        set(font, "lineHeight", 9);
+        set(font, "random", net.minecraft.util.RandomSource.create());
+        set(font, "splitter", new StringSplitter(widths::width));
+        return font;
+    }
+
+    private static void set(Font font, String name, Object value) throws ReflectiveOperationException {
+        Field f = Font.class.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(font, value);
+    }
+
+    private float width(int codepoint, Style style) {
+        float advance = advances.getOrDefault(codepoint, MISSING);
+        return style.isBold() && advance > 0 ? advance + 1 : advance;
+    }
+
+    private void load(String namespace, String name) throws IOException {
+        JsonObject font = json("assets/" + namespace + "/font/" + name + ".json");
+        if (font == null) {
+            return;
+        }
+        for (JsonElement e : font.getAsJsonArray("providers")) {
+            JsonObject provider = e.getAsJsonObject();
+            switch (provider.get("type").getAsString()) {
+                case "reference" -> {
+                    String[] id = provider.get("id").getAsString().split(":", 2);
+                    load(id.length == 2 ? id[0] : "minecraft", id.length == 2 ? id[1] : id[0]);
+                }
+                case "space" -> {
+                    for (Map.Entry<String, JsonElement> advance : provider.getAsJsonObject("advances").entrySet()) {
+                        advances.putIfAbsent(advance.getKey().codePointAt(0), advance.getValue().getAsFloat());
+                    }
+                }
+                case "bitmap" -> bitmap(provider);
+                default -> {
+                }
+            }
+        }
+    }
+
+    private void bitmap(JsonObject provider) throws IOException {
+        String[] file = provider.get("file").getAsString().split(":", 2);
+        String path = "assets/" + (file.length == 2 ? file[0] : "minecraft") + "/textures/" + (file.length == 2 ? file[1] : file[0]);
+        BufferedImage image;
+        try (InputStream in = resource(path)) {
+            if (in == null) {
+                return;
+            }
+            image = javax.imageio.ImageIO.read(in);
+        }
+        JsonArray rows = provider.getAsJsonArray("chars");
+        int[][] codepoints = new int[rows.size()][];
+        for (int r = 0; r < rows.size(); r++) {
+            codepoints[r] = rows.get(r).getAsString().codePoints().toArray();
+        }
+        int cellW = image.getWidth() / codepoints[0].length;
+        int cellH = image.getHeight() / codepoints.length;
+        int height = provider.has("height") ? provider.get("height").getAsInt() : 8;
+        float scale = (float) height / cellH;
+        for (int r = 0; r < codepoints.length; r++) {
+            for (int c = 0; c < codepoints[r].length; c++) {
+                int codepoint = codepoints[r][c];
+                if (codepoint == 0 || advances.containsKey(codepoint)) {
+                    continue;
+                }
+                int lit = litWidth(image, c * cellW, r * cellH, cellW, cellH);
+                advances.put(codepoint, (float) ((int) (0.5 + lit * scale) + 1));
+            }
+        }
+    }
+
+    private static int litWidth(BufferedImage image, int x0, int y0, int w, int h) {
+        for (int x = w - 1; x >= 0; x--) {
+            for (int y = 0; y < h; y++) {
+                if ((image.getRGB(x0 + x, y0 + y) >>> 24) != 0) {
+                    return x + 1;
+                }
+            }
+        }
+        return 0;
+    }
+
+    private static JsonObject json(String path) throws IOException {
+        try (InputStream in = resource(path)) {
+            return in == null ? null : JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject();
+        }
+    }
+
+    private static InputStream resource(String path) {
+        return BridgeFont.class.getClassLoader().getResourceAsStream(path);
+    }
+}

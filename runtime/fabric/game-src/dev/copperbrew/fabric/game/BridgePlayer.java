@@ -105,13 +105,53 @@ public class BridgePlayer extends ServerPlayer {
         bridge.tell(this, overlay ? "overlay" : "chat", message);
     }
 
-    @Override
-    public OptionalInt openMenu(MenuProvider provider) {
-        return bridge.openMenu(this, provider);
+    /** Horizon's experience for the player, before a call. */
+    void experience(int level, float progress, int total) {
+        experienceLevel = level;
+        experienceProgress = progress;
+        totalExperience = total;
     }
 
     @Override
-    public void closeContainer() {
-        bridge.note("closed the menu of " + getGameProfile().name());
+    public void giveExperienceLevels(int levels) {
+        super.giveExperienceLevels(levels);
+        if (levels != 0) bridge.toPlayer(this, "xp", o -> o.addProperty("levels", levels));
+    }
+
+    @Override
+    public void giveExperiencePoints(int points) {
+        super.giveExperiencePoints(points);
+        if (points != 0) bridge.toPlayer(this, "xp", o -> o.addProperty("points", points));
+    }
+
+    @Override
+    public boolean teleportTo(ServerLevel level, double x, double y, double z,
+            java.util.Set<net.minecraft.world.entity.Relative> relatives, float yaw, float pitch, boolean setCamera) {
+        double tx = relatives.contains(net.minecraft.world.entity.Relative.X) ? getX() + x : x;
+        double ty = relatives.contains(net.minecraft.world.entity.Relative.Y) ? getY() + y : y;
+        double tz = relatives.contains(net.minecraft.world.entity.Relative.Z) ? getZ() + z : z;
+        float tyaw = relatives.contains(net.minecraft.world.entity.Relative.Y_ROT) ? getYRot() + yaw : yaw;
+        float tpitch = relatives.contains(net.minecraft.world.entity.Relative.X_ROT) ? getXRot() + pitch : pitch;
+        bridge.toPlayer(this, "teleport", o -> {
+            o.addProperty("dimension", level.dimension().identifier().toString());
+            com.google.gson.JsonArray at = new com.google.gson.JsonArray();
+            at.add(tx);
+            at.add(ty);
+            at.add(tz);
+            o.add("at", at);
+            com.google.gson.JsonArray rot = new com.google.gson.JsonArray();
+            rot.add(tyaw);
+            rot.add(tpitch);
+            o.add("rotation", rot);
+        });
+        setPosRaw(tx, ty, tz);
+        blockPos = BlockPos.containing(tx, ty, tz);
+        return true;
+    }
+
+    @Override
+    public OptionalInt openMenu(MenuProvider provider) {
+        bridge.note("menu " + provider.getDisplayName().getString() + " opened for " + getGameProfile().name());
+        return super.openMenu(provider);
     }
 }

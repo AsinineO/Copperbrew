@@ -116,4 +116,15 @@ public class BridgeServer extends DedicatedServer {
     public boolean isDedicatedServer() {
         return false;
     }
+
+    /** Work a mod hands the server thread: the bridge is on it already, so it runs now. */
+    @Override
+    public void execute(Runnable task) {
+        task.run();
+    }
+
+    @Override
+    public boolean isSameThread() {
+        return true;
+    }
 }

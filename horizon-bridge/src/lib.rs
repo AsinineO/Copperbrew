@@ -7,13 +7,20 @@
 //!
 //! The protocol is the one `runtime/fabric/game-src/.../Bridge.java` describes: one JSON object a
 //! line; Copperbrew's lines start with `\x01cb `, so the game's own printing never mixes in.
+use mod_api::client::hud_layout::{Blend, GuiDraw, PoseOp};
+use mod_api::text::TextStyle;
 use mod_api::{
-    self, BlockPart, Hooks, InteractionResult, ItemPart, OnBlockPlacedByEvent, PlayerRef, Registrar,
-    RegistrationContext, ServerHost, SoundSource, Text, UseWithoutItemEvent,
+    self, BlockPart, ClientHost, ClientTickPostEvent, DrawContext, Flow, Hooks, InteractionResult, ItemPart,
+    OnBlockPlacedByEvent, PlayerRef, Registrar, RegistrationContext, ScreenCharTypedPreEvent, ScreenClosingEvent,
+    ScreenKeyPressedPreEvent, ScreenKeyReleasedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent,
+    ScreenRenderPostEvent, ServerHost, ServerTickEvent, SoundSource, Text, UseWithoutItemEvent,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const MARK: &str = "\u{1}cb ";
@@ -31,6 +38,20 @@ struct Link {
 }
 
 static LINK: OnceLock<Mutex<Option<Link>>> = OnceLock::new();
+/// The id Horizon knows the mods' screen by while one is open.
+const SCREEN: &str = "copperbrew_bridge";
+/// What the client should do with the mods' screen at its next tick: nothing, open or close.
+static SCREEN_WANTED: AtomicU8 = AtomicU8::new(0);
+const SCREEN_OPEN: u8 = 1;
+const SCREEN_CLOSE: u8 = 2;
+/// Whether the Java side has messages from the mods' client code waiting for the server side.
+static PENDING: AtomicBool = AtomicBool::new(false);
+/// Whether the mods' screen is open on the Java side.
+static JAVA_SCREEN: AtomicBool = AtomicBool::new(false);
+/// What the client side did to players while no server was at hand, delivered at the next server tick.
+static UNDELIVERED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+/// The last frame's draw ops, drawn again when the link is busy.
+static LAST_FRAME: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 
 fn log(line: &str) {
     eprintln!("Copperbrew bridge: {line}");
@@ -99,8 +120,38 @@ fn call(host: &mut dyn ServerHost, request: Value) -> Option<Value> {
     let mut guard = LINK.get()?.lock().ok()?;
     let link = guard.as_mut()?;
     link.wait_ready()?;
-    link.send(&request)?;
-    let level = host.level("minecraft:overworld")?;
+    let answer = exchange(link, Some(&mut *host), &request)?;
+    drop(guard);
+    let mut items: Vec<Value> = std::mem::take(&mut *UNDELIVERED.lock().ok()?);
+    items.extend(answer["players"].as_array().cloned().unwrap_or_default());
+    deliver(host, &Value::Array(items));
+    Some(answer)
+}
+
+/// A call from the client side (a frame, input on the screen): never waits for the link, so a
+/// long server-side call cannot freeze the game window; None when the link is busy.
+fn call_client(request: Value) -> Option<Value> {
+    let mut guard = LINK.get()?.try_lock().ok()?;
+    let link = guard.as_mut()?;
+    if !link.ready {
+        return None;
+    }
+    let answer = exchange(link, None, &request)?;
+    if let Some(items) = answer["players"].as_array() {
+        if let Ok(mut undelivered) = UNDELIVERED.lock() {
+            undelivered.extend(items.iter().cloned());
+        }
+        if !items.is_empty() {
+            PENDING.store(true, Ordering::Relaxed);
+        }
+    }
+    Some(answer)
+}
+
+/// One request and its answer; Copperbrew's questions about the world are answered from the
+/// server's level when there is a server at hand, else as if nothing were there.
+fn exchange(link: &mut Link, mut host: Option<&mut dyn ServerHost>, request: &Value) -> Option<Value> {
+    link.send(request)?;
     loop {
         let message = link.receive()?;
         if message["done"].as_bool() == Some(true) {
@@ -115,38 +166,75 @@ fn call(host: &mut dyn ServerHost, request: Value) -> Option<Value> {
                     }
                 }
             }
-            deliver(host, &message["players"]);
+            for problem in message["problems"].as_array().into_iter().flatten() {
+                log("the mods' code threw, and the call went on:");
+                for frame in problem.as_str().unwrap_or_default().lines().take(12) {
+                    eprintln!("    {frame}");
+                }
+            }
+            screen_state(&message);
             return Some(message);
         }
-        let pos = position(&message["pos"])?;
-        let answer = match message["q"].as_str() {
-            Some("get") => {
-                let state = level.block_state(host, pos).and_then(|s| host.block_state_string(s));
-                json!({ "state": state })
-            }
-            Some("set") => {
-                let name = message["state"].as_str().unwrap_or_default();
-                let ok = match host.block_state_id(name) {
-                    Some(state) => match level.set_block(host, pos, state, flags(&message["flags"])) {
-                        Ok(changed) => changed,
-                        Err(e) => {
-                            log(&format!("Horizon refused to set {name}: {e:?}"));
-                            false
-                        }
-                    },
-                    None => {
-                        log(&format!("Horizon does not know the block state {name}"));
-                        false
-                    }
-                };
-                json!({ "ok": ok })
-            }
-            other => {
-                log(&format!("unknown question {other:?}"));
-                json!({})
-            }
+        let answer = match host.as_deref_mut() {
+            Some(host) => answer_question(host, &message),
+            None => match message["q"].as_str() {
+                Some("get") => json!({ "state": null }),
+                _ => json!({ "ok": false }),
+            },
         };
         link.send(&answer)?;
+    }
+}
+
+/// Keeps Horizon's screen in step with the Java side's, and notes waiting server-side work.
+fn screen_state(answer: &Value) {
+    if let Some(pending) = answer["pending"].as_bool() {
+        if pending {
+            PENDING.store(true, Ordering::Relaxed);
+        }
+    }
+    let screen = &answer["screen"];
+    if let Some(open) = screen["open"].as_bool() {
+        let was = JAVA_SCREEN.swap(open, Ordering::Relaxed);
+        if open != was || screen["changed"].as_bool() == Some(true) {
+            SCREEN_WANTED.store(if open { SCREEN_OPEN } else { SCREEN_CLOSE }, Ordering::Relaxed);
+        }
+    }
+}
+
+fn answer_question(host: &mut dyn ServerHost, message: &Value) -> Value {
+    let Some(level) = host.level("minecraft:overworld") else {
+        return json!({});
+    };
+    let Some(pos) = position(&message["pos"]) else {
+        return json!({});
+    };
+    match message["q"].as_str() {
+        Some("get") => {
+            let state = level.block_state(host, pos).and_then(|s| host.block_state_string(s));
+            json!({ "state": state })
+        }
+        Some("set") => {
+            let name = message["state"].as_str().unwrap_or_default();
+            let ok = match host.block_state_id(name) {
+                Some(state) => match level.set_block(host, pos, state, flags(&message["flags"])) {
+                    Ok(changed) => changed,
+                    Err(e) => {
+                        log(&format!("Horizon refused to set {name}: {e:?}"));
+                        false
+                    }
+                },
+                None => {
+                    log(&format!("Horizon does not know the block state {name}"));
+                    false
+                }
+            };
+            json!({ "ok": ok })
+        }
+        other => {
+            log(&format!("unknown question {other:?}"));
+            json!({})
+        }
     }
 }
 
@@ -184,6 +272,7 @@ fn player_json(host: &dyn ServerHost, player: PlayerRef) -> Value {
         "pos": player.entity().position(host),
         "sneaking": player.entity().is_shift_key_down(host).unwrap_or(false),
         "creative": player.is_creative(host).unwrap_or(false),
+        "xp": player.experience(host).map(|x| json!({ "level": x.level, "progress": x.progress, "total": x.total })),
     })
 }
 
@@ -194,10 +283,139 @@ fn text(value: &Value) -> Text {
         Some(key) => Text::translate(key, value["with"].as_array().into_iter().flatten().map(text).collect()),
         None => Text::literal(value["text"].as_str().unwrap_or_default()),
     };
+    let flag = |key: &str| value[key].as_bool().filter(|b| *b);
+    if value["color"].is_string() || ["bold", "italic", "underlined", "strikethrough", "obfuscated"].iter().any(|k| flag(k).is_some()) {
+        let mut style = TextStyle::default();
+        style.color = value["color"].as_str().map(str::to_owned);
+        style.bold = flag("bold");
+        style.italic = flag("italic");
+        style.underlined = flag("underlined");
+        style.strikethrough = flag("strikethrough");
+        style.obfuscated = flag("obfuscated");
+        out = out.with_style(style);
+    }
     for child in value["extra"].as_array().into_iter().flatten() {
         out = out.append(text(child));
     }
     out
+}
+
+/// A GUI sprite's key in Horizon's atlas: `minecraft:widget/button` is `gui/sprites/widget/button`,
+/// `mymod:x` is `mymod:gui/sprites/x`.
+fn sprite_key(id: &str) -> String {
+    match id.split_once(':') {
+        Some(("minecraft", path)) => format!("gui/sprites/{path}"),
+        Some((ns, path)) => format!("{ns}:gui/sprites/{path}"),
+        None => format!("gui/sprites/{id}"),
+    }
+}
+
+fn num(v: &Value) -> f32 {
+    v.as_f64().unwrap_or(0.0) as f32
+}
+
+fn int(v: &Value) -> i32 {
+    v.as_f64().unwrap_or(0.0).round() as i32
+}
+
+fn argb(v: &Value) -> u32 {
+    v.as_i64().unwrap_or(-1) as u32
+}
+
+/// Draws a frame of the mods' screen: the ops `BridgeGraphics.java` recorded, through Horizon's
+/// GUI drawing (vanilla's).
+fn replay(host: &dyn ClientHost, draw: &mut dyn DrawContext, ops: &[Value]) {
+    let mut batch: Vec<GuiDraw> = Vec::new();
+    let flush = |draw: &mut dyn DrawContext, batch: &mut Vec<GuiDraw>| {
+        if !batch.is_empty() {
+            if let Err(e) = draw.gui_paint(batch) {
+                log(&format!("Horizon refused a frame part: {e:?}"));
+            }
+            batch.clear();
+        }
+    };
+    for op in ops {
+        let r = &op["r"];
+        let posed = op["pose"].as_array().map(|p| {
+            vec![PoseOp::Translate(num(&p[2]), num(&p[3])), PoseOp::Scale(num(&p[0]), num(&p[1]))]
+        });
+        let item = match op["o"].as_str().unwrap_or_default() {
+            "fill" => Some(GuiDraw::Fill { x0: int(&r[0]), y0: int(&r[1]), x1: int(&r[2]), y1: int(&r[3]), color: argb(&op["c"]) }),
+            "grad" => Some(GuiDraw::FillGradient {
+                x0: int(&r[0]), y0: int(&r[1]), x1: int(&r[2]), y1: int(&r[3]), top: argb(&op["t"]), bottom: argb(&op["b"]),
+            }),
+            "text" => {
+                let t = &op["t"];
+                let empty = t["text"].as_str() == Some("") && t["extra"].as_array().is_none_or(|e| e.is_empty()) && t["translate"].is_null();
+                (!empty).then(|| GuiDraw::Text {
+                    text: text(t), x: int(&op["at"][0]), y: int(&op["at"][1]), color: argb(&op["c"]), shadow: op["sh"].as_bool().unwrap_or(true),
+                })
+            }
+            "region" => {
+                let g = &op["reg"];
+                Some(GuiDraw::Sprite {
+                    sprite: Cow::Owned(op["n"].as_str().unwrap_or_default().to_owned()),
+                    x: int(&r[0]), y: int(&r[1]), w: int(&r[2]), h: int(&r[3]),
+                    region: Some([int(&g[0]), int(&g[1]), int(&g[2]), int(&g[3])]),
+                    color: argb(&op["c"]), blend: Blend::Textured,
+                })
+            }
+            "blit" => Some(GuiDraw::Blit {
+                texture: Cow::Owned(op["tex"].as_str().unwrap_or_default().to_owned()),
+                blend: Blend::Textured,
+                x: int(&r[0]), y: int(&r[1]), w: int(&r[2]), h: int(&r[3]),
+                uv: [num(&op["uv"][0]), num(&op["uv"][1])],
+                src: [int(&op["src"][0]), int(&op["src"][1])],
+                tex: [int(&op["size"][0]), int(&op["size"][1])],
+                color: argb(&op["c"]),
+            }),
+            "sprite" => {
+                flush(draw, &mut batch);
+                draw.gui_nine_slice(&sprite_key(op["n"].as_str().unwrap_or_default()), [num(&r[0]), num(&r[1]), num(&r[2]), num(&r[3])], argb(&op["c"]));
+                None
+            }
+            "clip" => {
+                flush(draw, &mut batch);
+                let _ = draw.push_clip([num(&r[0]), num(&r[1]), num(&r[2]) - num(&r[0]), num(&r[3]) - num(&r[1])]);
+                None
+            }
+            "unclip" => {
+                flush(draw, &mut batch);
+                let _ = draw.pop_clip();
+                None
+            }
+            "item" => {
+                flush(draw, &mut batch);
+                if let Some(key) = op["id"].as_str().and_then(|id| mod_api::Identifier::parse(id).ok()).and_then(|id| host.item_key(&id)) {
+                    draw.item(key, [num(&op["at"][0]), num(&op["at"][1])], 16.0);
+                }
+                None
+            }
+            "tip" => {
+                flush(draw, &mut batch);
+                let lines: Vec<Text> = op["lines"].as_array().into_iter().flatten().map(text).collect();
+                let _ = draw.gui_tooltip(&lines, [num(&op["at"][0]), num(&op["at"][1])]);
+                None
+            }
+            "blur" => {
+                flush(draw, &mut batch);
+                draw.blur_behind();
+                None
+            }
+            _ => None,
+        };
+        if let Some(item) = item {
+            match posed {
+                Some(pose) => {
+                    batch.push(GuiDraw::Push(pose));
+                    batch.push(item);
+                    batch.push(GuiDraw::Pop);
+                }
+                None => batch.push(item),
+            }
+        }
+    }
+    flush(draw, &mut batch);
 }
 
 fn sound_source(name: &str) -> SoundSource {
@@ -233,10 +451,42 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
         let Some(player) = item["player"].as_str().and_then(parse_uuid).and_then(|u| host.player(u)) else {
             continue;
         };
+        match kind {
+            "ui_sound" => {
+                // A screen's click, heard by the player at their own position.
+                if let (Some(pos), Some(level)) = (player.entity().position(host), host.level("minecraft:overworld")) {
+                    level.play_sound(host, item["sound"].as_str().unwrap_or_default(), pos, sound_source("master"),
+                        num(&item["volume"]), num(&item["pitch"]));
+                }
+                continue;
+            }
+            "teleport" => {
+                let at = &item["at"];
+                let pos = [at[0].as_f64().unwrap_or(0.0), at[1].as_f64().unwrap_or(0.0), at[2].as_f64().unwrap_or(0.0)];
+                let rotation = item["rotation"].as_array().map(|r| [num(&r[0]), num(&r[1])]);
+                let moved = match item["dimension"].as_str() {
+                    Some(dimension) if dimension != "minecraft:overworld" => player.entity().teleport_to_level(host, dimension, pos, rotation),
+                    _ => player.entity().teleport_to(host, pos, rotation),
+                };
+                if !moved {
+                    log(&format!("Horizon refused to teleport the player to {pos:?}"));
+                }
+                continue;
+            }
+            "xp" => {
+                let command = match (item["levels"].as_i64(), item["points"].as_i64()) {
+                    (Some(levels), _) => format!("xp add @s {levels} levels"),
+                    (_, Some(points)) => format!("xp add @s {points} points"),
+                    _ => continue,
+                };
+                player.entity().run_command(host, &command, mod_api::PermissionLevel::Owners);
+                continue;
+            }
+            _ => {}
+        }
         let line = text(&item["text"]);
         let shown = match kind {
             "overlay" => player.action_bar(host, line),
-            "menu" => player.tell(host, Text::literal("[Copperbrew] the mod opens a screen Horizon cannot show yet: ").append(line)),
             _ => player.tell(host, line),
         };
         if let Err(e) = shown {
@@ -288,11 +538,117 @@ impl ItemPart for Placer {
     }
 }
 
+/// A mouse button as Minecraft 26.3 numbers them (left is 1); Horizon's events count from 0.
+fn button(horizon: i32) -> i32 {
+    horizon + 1
+}
+
+/// Input on the mods' screen, passed to it; `Flow::Cancel` when the screen is the mods'.
+fn input(host: &dyn ClientHost, mut request: Value) -> Flow {
+    if host.mod_screen() != Some(SCREEN) {
+        return Flow::Continue;
+    }
+    request["op"] = json!("input");
+    call_client(request);
+    Flow::Cancel
+}
+
 #[derive(Default)]
 struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
+    fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
+        if matches!(event.phase, mod_api::ServerTickPhase::ServerTickStart { .. }) {
+            return;
+        }
+        if PENDING.swap(false, Ordering::Relaxed) {
+            call(host, json!({ "op": "tick" }));
+        }
+    }
+
+    fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
+        match SCREEN_WANTED.swap(0, Ordering::Relaxed) {
+            SCREEN_OPEN => {
+                if host.mod_screen() != Some(SCREEN) {
+                    host.mod_screen_open(SCREEN);
+                }
+            }
+            SCREEN_CLOSE => {
+                if host.mod_screen() == Some(SCREEN) {
+                    host.mod_screen_close(SCREEN);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+        if host.mod_screen() != Some(SCREEN) {
+            return;
+        }
+        let [width, height] = event.draw.size();
+        let mouse = event.screen.mouse;
+        let request = json!({
+            "op": "render",
+            "size": [width as i32, height as i32],
+            "mouse": [mouse[0] as i32, mouse[1] as i32],
+            "delta": event.screen.partial_tick,
+            "tick": true,
+        });
+        let ops = match call_client(request) {
+            Some(answer) => {
+                let ops = answer["draw"].as_array().cloned().unwrap_or_default();
+                if let Ok(mut last) = LAST_FRAME.lock() {
+                    *last = ops.clone();
+                }
+                ops
+            }
+            None => LAST_FRAME.lock().map(|l| l.clone()).unwrap_or_default(),
+        };
+        replay(host, &mut *event.draw, &ops);
+    }
+
+    fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
+        if event.screen.id == SCREEN && JAVA_SCREEN.load(Ordering::Relaxed) {
+            let _ = host;
+            call_client(json!({ "op": "input", "input": "close" }));
+        }
+    }
+
+    fn screen_mouse_button_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
+        let [x, y] = event.screen.mouse;
+        input(host, json!({ "input": "press", "x": x, "y": y, "button": button(event.button), "mods": event.modifiers }))
+    }
+
+    fn screen_mouse_button_released_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseButtonReleasedPreEvent<'_>) -> Flow {
+        let [x, y] = event.screen.mouse;
+        input(host, json!({ "input": "release", "x": x, "y": y, "button": button(event.button), "mods": event.modifiers }))
+    }
+
+    fn screen_mouse_dragged_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
+        let [x, y] = event.screen.mouse;
+        input(host, json!({ "input": "drag", "x": x, "y": y, "button": button(event.button), "mods": event.modifiers,
+            "dx": event.delta[0], "dy": event.delta[1] }))
+    }
+
+    fn screen_mouse_scrolled_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
+        let [x, y] = event.screen.mouse;
+        input(host, json!({ "input": "scroll", "x": x, "y": y, "dx": event.scroll[0], "dy": event.scroll[1], "mods": event.modifiers }))
+    }
+
+    fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
+        input(host, json!({ "input": "key", "name": event.key, "mods": event.modifiers }))
+    }
+
+    fn screen_key_released_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyReleasedPreEvent<'_>) -> Flow {
+        input(host, json!({ "input": "key_release", "name": event.key, "mods": event.modifiers }))
+    }
+
+    fn screen_char_typed_pre(&self, host: &dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
+        input(host, json!({ "input": "char", "codepoint": event.c as u32, "mods": event.modifiers }))
+    }
+
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         let config: Value = match serde_json::from_str(CONFIG) {
             Ok(config) => config,

@@ -8,8 +8,9 @@ import net.minecraft.server.network.ServerGamePacketListenerImpl;
 /**
  * The game connection of a {@link BridgePlayer}. Packets the mods' server code sends a player are
  * meant for the mods' client code, which Copperbrew does not run yet; they are recorded, not sent.
- * Fabric's networking state for the connection (the field its mixin adds) says the player accepts
- * no mod channels, so Fabric and Balm skip mod packets instead of failing.
+ * Packets to the local player go to the mods' client-side code ({@link BridgeClient}), in memory
+ * as in singleplayer; Fabric's networking state for the connection (the field its mixin adds) says
+ * the player accepts every mod channel.
  *
  * <p>Allocated without a constructor, like {@link BridgeLevel}.
  */
@@ -45,7 +46,7 @@ public class BridgeConnection extends ServerGamePacketListenerImpl {
             for (Field f : c.getDeclaredFields()) {
                 if (f.getName().equals("sendableChannels")) {
                     f.setAccessible(true);
-                    f.set(addon, new HashSet<>());
+                    f.set(addon, everyChannel());
                 }
             }
         }
@@ -57,9 +58,22 @@ public class BridgeConnection extends ServerGamePacketListenerImpl {
         }
     }
 
+    /** The channels of a player whose client side runs in Copperbrew: all of them. */
+    static java.util.Set<net.minecraft.resources.Identifier> everyChannel() {
+        return new HashSet<>() {
+            @Override
+            public boolean contains(Object o) {
+                return true;
+            }
+        };
+    }
+
     @Override
     public void send(Packet<?> packet) {
-        bridge.note("packet to " + player.getGameProfile().name() + ": " + packet.type());
+        BridgeClient client = bridge.client();
+        if (client != null && client.serverPlayer() == player) {
+            client.fromServer(packet);
+        }
     }
 
     @Override
