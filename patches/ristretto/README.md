@@ -11,7 +11,8 @@ Each patch that changes behaviour also adds a case to Ristretto's own conformanc
 against OpenJDK in the interpreter and with the JIT: 0001 `JLS.15.18.STRING_CONCAT_EDGES`, 0002
 `JLS.8.10.RECORD_METHOD_EDGES`, 0007 `JLS.15.27.LAMBDA_LINKAGE_EDGES`, 0009
 `API.REFLECT.NATIVE_ACCESSOR_ARGUMENTS`, 0010 `API.LANG.HELPFUL_NPE_LOCAL_NAMES`, 0011
-`JLS.14.11.SWITCH_LABEL_KINDS` and 0012 `API.LANG.SYSTEM_RESOURCES_FROM_MODULES`. Most come from
+`JLS.14.11.SWITCH_LABEL_KINDS`, 0012 `API.LANG.SYSTEM_RESOURCES_FROM_MODULES` and 0014
+`VH.NULL.ARGUMENTS`. Most come from
 Copperbrew's correctness workloads (`stages/conformance/make_tests.py`). They are declared for Java 21
 and later, the versions they were checked on; widen them once checked on older ones. Run them with
 
@@ -233,6 +234,25 @@ interpreter; the patch catches a panic from `Context::compile` and returns it as
 with the panic message and the method's name. The default panic hook still prints the panic, so
 it stays visible for a report to Cranelift. Needs the binary built with `panic = "unwind"`
 (Ristretto's release profile aborts on panic; Copperbrew's runtime unwinds).
+
+## 0014-varhandle-null-arguments.patch
+
+javac types a `null` argument to a `VarHandle` method as `java.lang.Void`, so
+`NEXT.compareAndSet(node, null, newNode)` reaches the handle with call site type
+`(Node, Void, Node)` against the access mode type `(Node, Node, Node)`. Ristretto treated any
+difference as needing adaptation: every call ran `MethodType.isConvertibleTo` in Java, then the
+JDK's own access method (`VarHandleReferences$FieldInstanceReadWrite.compareAndSet` and its
+`Class.cast` checks) instead of its direct access in Rust. The same happened for any reference
+passed where the field is declared `Object`, as in every generic collection. The JDK's concurrent
+collections do both on nearly every update; Guava's caches, which Minecraft uses for block shapes,
+add to a `ConcurrentLinkedQueue` on every read. Neither difference can need a conversion or fail a
+check, so the patch handles such a call as if the types matched. Exact handles still reject it,
+and other differences (a narrower return type, a primitive, a value of a possibly wrong type) keep
+the JDK's path. A `compareAndSet` passing `null` takes 3.5 to 5.6 µs instead of 18 to 24 µs, and
+one storing a `String` in an `Object` field 5 to 6 µs instead of 15 to 36 µs (interpreter and JIT;
+the JVM: under 0.2 µs). The new case checks every update shape with `null` on instance, static and
+array handles, and that a null receiver or array, a bad index, a null into a primitive, a value of
+the wrong type and an exact handle still fail as on the JVM.
 
 ## Measured
 
