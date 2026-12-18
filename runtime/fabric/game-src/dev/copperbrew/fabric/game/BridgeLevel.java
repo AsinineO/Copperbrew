@@ -49,12 +49,28 @@ public class BridgeLevel extends ServerLevel {
         level.bridge = bridge;
         level.blockEntities = new HashMap<>();
         level.random = RandomSource.create();
+        // The overworld's dimension type (its floor, height and light), from the loaded data, and
+        // its key: features read the level's height limits.
+        var dimensionType = Level.class.getDeclaredField("dimensionTypeRegistration");
+        dimensionType.setAccessible(true);
+        dimensionType.set(level, HorizonExport.registries()
+                .lookupOrThrow(net.minecraft.core.registries.Registries.DIMENSION_TYPE)
+                .getOrThrow(net.minecraft.world.level.dimension.BuiltinDimensionTypes.OVERWORLD));
+        var dimension = Level.class.getDeclaredField("dimension");
+        dimension.setAccessible(true);
+        if (dimension.get(level) == null) {
+            dimension.set(level, Level.OVERWORLD);
+        }
         return level;
     }
 
     @Override
     public BlockState getBlockState(BlockPos pos) {
         return bridge.blockState(pos);
+    }
+
+    Bridge bridge() {
+        return bridge;
     }
 
     @Override
@@ -64,6 +80,7 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public boolean setBlock(BlockPos pos, BlockState state, int flags, int recursionLeft) {
+        chunks.forgetSections();
         BlockState old = getBlockState(pos);
         if (old == state) {
             return false;
@@ -133,7 +150,7 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public RegistryAccess registryAccess() {
-        return RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        return HorizonExport.registries();
     }
 
     @Override
@@ -231,5 +248,28 @@ public class BridgeLevel extends ServerLevel {
                     net.minecraft.world.phys.AABB box, net.minecraft.util.AbortableIterationConsumer<U> consumer) {
             }
         };
+    }
+
+    /** A block's later update (leaves settling, a sapling's check): Horizon keeps the schedule. */
+    @Override
+    public void scheduleTick(BlockPos pos, net.minecraft.world.level.block.Block block, int delay,
+            net.minecraft.world.ticks.TickPriority priority) {
+        bridge.scheduleTick(pos, "block", net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block).toString(), delay);
+    }
+
+    @Override
+    public void scheduleTick(BlockPos pos, net.minecraft.world.level.block.Block block, int delay) {
+        scheduleTick(pos, block, delay, net.minecraft.world.ticks.TickPriority.NORMAL);
+    }
+
+    @Override
+    public void scheduleTick(BlockPos pos, net.minecraft.world.level.material.Fluid fluid, int delay,
+            net.minecraft.world.ticks.TickPriority priority) {
+        bridge.scheduleTick(pos, "fluid", net.minecraft.core.registries.BuiltInRegistries.FLUID.getKey(fluid).toString(), delay);
+    }
+
+    @Override
+    public void scheduleTick(BlockPos pos, net.minecraft.world.level.material.Fluid fluid, int delay) {
+        scheduleTick(pos, fluid, delay, net.minecraft.world.ticks.TickPriority.NORMAL);
     }
 }

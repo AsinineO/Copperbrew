@@ -42,7 +42,7 @@ public class BridgeServer extends DedicatedServer {
         Path data = folder.resolve("data");
         Files.createDirectories(data);
         server.storage = new SavedDataStorage(data, DataFixers.getDataFixer(), lookup);
-        server.registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        server.registries = HorizonExport.registries();
         Map<ResourceKey<Level>, ServerLevel> levels = new LinkedHashMap<>();
         levels.put(Level.OVERWORLD, overworld);
         set(server, "levels", levels);

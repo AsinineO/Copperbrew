@@ -24,9 +24,20 @@ Bugs found while testing, with what is known about each. Newest first.
   breaks the half it was asked to and tells Copperbrew nothing. Fix after the functionality: bridge
   breaking (`playerWillDestroy`, `playerDestroy`) and neighbour shape updates (`updateShape`), and
   the drops, which should come from one half only.
-- **Waystones' screens do not open.** Right-clicking runs Waystones' own code (activation, its
-  message and sound work), but its menus and the packets it sends players are for its client-side
-  code, which Copperbrew does not run yet. The bridge says so in chat instead.
+- **Fixed: Waystones' screens do not open** (fixed 18 December 2026). The mods' client side now
+  runs in Copperbrew beside the server; Waystones' "Edit Waystone" and "Select your destination"
+  screens draw in Horizon, take clicks, keys and typing, and teleports are carried out on the
+  Horizon player (tested in the game, with Waystones alone and with Biomes O' Plenty loaded).
+- **Mods' leashed animals do not travel with a waystone teleport.** Entities live in Horizon and
+  the bridge does not carry them yet, so mods' searches for nearby entities find none.
+- **A mod's scheduled tick runs Horizon's template behaviour, not the mod's.** Scheduled ticks
+  reach Horizon (fir leaves after a tree grows), but when one fires, Horizon runs its template
+  block's code (oak leaves for fir leaves). Fix: bridge `tick_block` and `random_tick` too (also
+  needed for saplings growing on their own).
+- **Bone meal before the bridge is ready, and on the client's prediction, waits for Copperbrew.**
+  Each bone meal asks Copperbrew three questions; a slow answer stalls that tick.
+- **Biomes O' Plenty's blood and liquid null blocks have no item** in Horizon: Horizon makes a
+  block's item from its template's, and water has none, so the export leaves those two items out.
 - **Block entity data is not kept in Horizon.** Copperbrew holds the mods' block entities in memory,
   so a waystone's block-side data is gone after Horizon restarts (Waystones' own list of waystones is
   saved in `waystones.dat` and survives).

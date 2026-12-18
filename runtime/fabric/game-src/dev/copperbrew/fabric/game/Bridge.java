@@ -56,23 +56,11 @@ public final class Bridge {
     private Bridge(InputStream in, PrintStream out) throws Exception {
         this.in = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
         this.out = out;
-        loadTags();
         var lookup = HorizonExport.bindComponents(new ArrayList<>());
         this.level = BridgeLevel.create(this);
         String folder = System.getProperty("copperbrew.bridge.data",
                 System.getProperty("copperbrew.gameDir", ".") + "/copperbrew-bridge");
         this.server = BridgeServer.create(this, level, java.nio.file.Path.of(folder), lookup);
-    }
-
-    /**
-     * Binds the tags in Minecraft's and the mods' data ({@code data/<ns>/tags/<registry>/...}) to
-     * the game's registries, with Minecraft's own tag loader: mods test blocks and items against
-     * them ({@code state.is(tag)}).
-     */
-    private static void loadTags() {
-        var access = net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
-        var pending = net.minecraft.tags.TagLoader.loadTagsForExistingRegistries(new BridgeResources("data"), access);
-        pending.forEach(net.minecraft.core.Registry.PendingTags::apply);
     }
 
     /** Serves Horizon until stdin closes. */
@@ -99,6 +87,9 @@ public final class Bridge {
             switch (op) {
                 case "placed" -> placed(request, done);
                 case "use" -> use(request, done);
+                case "bonemeal_target" -> bonemealTarget(request, done);
+                case "bonemeal_success" -> bonemealSuccess(request, done);
+                case "bonemeal" -> bonemeal(request, done);
                 case "ping" -> done.addProperty("pong", true);
                 case "tick" -> {
                     if (client != null) {
@@ -180,6 +171,34 @@ public final class Bridge {
                 : result instanceof InteractionResult.Pass ? "pass" : "try_empty_hand");
     }
 
+    /** Bone meal on a bridged block: may it grow ({@code BonemealableBlock.isValidBonemealTarget})? */
+    private void bonemealTarget(JsonObject request, JsonObject done) {
+        BlockPos pos = pos(request.getAsJsonArray("pos"));
+        BlockState state = parse(request.get("state").getAsString());
+        done.addProperty("valid", state.getBlock() instanceof net.minecraft.world.level.block.BonemealableBlock b
+                && b.isValidBonemealTarget(level, pos, state, net.minecraft.world.level.block.BonemealSource.INTERACTION));
+    }
+
+    /** Bone meal on a bridged block that may grow: does it this time ({@code isBonemealSuccess})? */
+    private void bonemealSuccess(JsonObject request, JsonObject done) {
+        BlockPos pos = pos(request.getAsJsonArray("pos"));
+        BlockState state = parse(request.get("state").getAsString());
+        done.addProperty("success", state.getBlock() instanceof net.minecraft.world.level.block.BonemealableBlock b
+                && b.isBonemealSuccess(level, random, pos, state, net.minecraft.world.level.block.BonemealSource.INTERACTION));
+        note("bone meal on " + state + " at " + pos.toShortString() + ": " + done.get("success"));
+    }
+
+    /** Bone meal took on a bridged block: the block grows itself ({@code performBonemeal}). */
+    private void bonemeal(JsonObject request, JsonObject done) {
+        BlockPos pos = pos(request.getAsJsonArray("pos"));
+        BlockState state = parse(request.get("state").getAsString());
+        if (state.getBlock() instanceof net.minecraft.world.level.block.BonemealableBlock b) {
+            b.performBonemeal(level, random, pos, state, net.minecraft.world.level.block.BonemealSource.INTERACTION);
+        }
+    }
+
+    private final net.minecraft.util.RandomSource random = net.minecraft.util.RandomSource.create();
+
     /** The player a request names ({@code "player":{"uuid","name","pos","sneaking","creative"}}), or null. */
     private BridgePlayer player(JsonObject request) {
         JsonElement p = request.get("player");
@@ -256,6 +275,49 @@ public final class Bridge {
         JsonElement state = answer.get("state");
         return state == null || state.isJsonNull() ? net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()
                 : parse(state.getAsString());
+    }
+
+    /**
+     * A section of Horizon's world, copied ({@code q:"section"}: a palette of state names and 4096
+     * indices into it, x fastest, then z, then y).
+     */
+    net.minecraft.world.level.chunk.LevelChunkSection section(int sx, int sy, int sz) {
+        JsonObject q = object("q", "section");
+        JsonArray at = new JsonArray();
+        at.add(sx);
+        at.add(sy);
+        at.add(sz);
+        q.add("at", at);
+        JsonObject answer = ask(q);
+        var section = new net.minecraft.world.level.chunk.LevelChunkSection(
+                net.minecraft.world.level.chunk.PalettedContainerFactory.create(HorizonExport.registries()));
+        JsonArray palette = answer.getAsJsonArray("palette");
+        JsonArray data = answer.getAsJsonArray("data");
+        if (palette == null || data == null || data.size() != 4096) {
+            return section;
+        }
+        BlockState[] states = new BlockState[palette.size()];
+        for (int i = 0; i < states.length; i++) {
+            states[i] = palette.get(i).isJsonNull() ? net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()
+                    : parse(palette.get(i).getAsString());
+        }
+        for (int i = 0; i < 4096; i++) {
+            BlockState state = states[data.get(i).getAsInt()];
+            if (!state.isAir()) {
+                section.setBlockState(i & 15, i >> 8, (i >> 4) & 15, state, false);
+            }
+        }
+        return section;
+    }
+
+    /** Asks Horizon to update the block or fluid {@code id} at {@code pos} in {@code delay} ticks. */
+    void scheduleTick(BlockPos pos, String kind, String id, int delay) {
+        JsonObject q = object("q", "tick");
+        q.add("pos", pos(pos));
+        q.addProperty("kind", kind);
+        q.addProperty("id", id);
+        q.addProperty("delay", delay);
+        ask(q);
     }
 
     boolean setBlock(BlockPos pos, BlockState state, int flags) {

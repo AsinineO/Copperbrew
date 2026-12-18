@@ -62,4 +62,55 @@ public class BridgeChunks extends ServerChunkCache {
     @Override
     public void addTicket(net.minecraft.server.level.Ticket ticket, net.minecraft.world.level.ChunkPos pos) {
     }
+
+    /**
+     * The world generator, as features placed after the world was made (a tree from a sapling)
+     * are handed it: Horizon generates the world, so this one is never asked to make terrain. A
+     * flat generator with nothing set; trees and other features read the level, not it.
+     */
+    @Override
+    public net.minecraft.world.level.chunk.ChunkGenerator getGenerator() {
+        if (generator == null) {
+            try {
+                generator = Allocate.instance(net.minecraft.world.level.levelgen.FlatLevelSource.class);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("no stand-in world generator", e);
+            }
+        }
+        return generator;
+    }
+
+    private net.minecraft.world.level.chunk.ChunkGenerator generator;
+
+    /** A chunk for code that reads whole sections; see {@link BridgeChunk}. */
+    @Override
+    public net.minecraft.world.level.chunk.ChunkAccess getChunk(int x, int z, net.minecraft.world.level.chunk.status.ChunkStatus status, boolean load) {
+        return getChunkNow(x, z);
+    }
+
+    @Override
+    public net.minecraft.world.level.chunk.LevelChunk getChunkNow(int x, int z) {
+        return chunks().computeIfAbsent(net.minecraft.world.level.ChunkPos.pack(x, z), key -> {
+            try {
+                return BridgeChunk.create(level, x, z);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("no stand-in chunk", e);
+            }
+        });
+    }
+
+    /** Copied sections are stale once a block changes. */
+    void forgetSections() {
+        chunks().clear();
+    }
+
+    private java.util.Map<Long, BridgeChunk> chunks() {
+        // Allocated without its constructor: the map is made on first use.
+        if (copies == null) {
+            copies = new java.util.HashMap<>();
+        }
+        return copies;
+    }
+
+    private java.util.Map<Long, BridgeChunk> copies;
 }

@@ -120,11 +120,29 @@ fn call(host: &mut dyn ServerHost, request: Value) -> Option<Value> {
     let mut guard = LINK.get()?.lock().ok()?;
     let link = guard.as_mut()?;
     link.wait_ready()?;
-    let answer = exchange(link, Some(&mut *host), &request)?;
+    let answer = exchange(link, Some(&mut ServerBlocks(&mut *host)), &request)?;
     drop(guard);
     let mut items: Vec<Value> = std::mem::take(&mut *UNDELIVERED.lock().ok()?);
     items.extend(answer["players"].as_array().cloned().unwrap_or_default());
     deliver(host, &Value::Array(items));
+    Some(answer)
+}
+
+/// A call from a block hook, answering questions from the level it was handed; what the mods did
+/// to players waits for the next server tick.
+fn call_level(blocks: &mut dyn Blocks, request: Value) -> Option<Value> {
+    let mut guard = LINK.get()?.lock().ok()?;
+    let link = guard.as_mut()?;
+    link.wait_ready()?;
+    let answer = exchange(link, Some(blocks), &request)?;
+    if let Some(items) = answer["players"].as_array() {
+        if let Ok(mut undelivered) = UNDELIVERED.lock() {
+            undelivered.extend(items.iter().cloned());
+        }
+        if !items.is_empty() {
+            PENDING.store(true, Ordering::Relaxed);
+        }
+    }
     Some(answer)
 }
 
@@ -150,7 +168,7 @@ fn call_client(request: Value) -> Option<Value> {
 
 /// One request and its answer; Copperbrew's questions about the world are answered from the
 /// server's level when there is a server at hand, else as if nothing were there.
-fn exchange(link: &mut Link, mut host: Option<&mut dyn ServerHost>, request: &Value) -> Option<Value> {
+fn exchange(link: &mut Link, mut host: Option<&mut dyn Blocks>, request: &Value) -> Option<Value> {
     link.send(request)?;
     loop {
         let message = link.receive()?;
@@ -202,40 +220,143 @@ fn screen_state(answer: &Value) {
     }
 }
 
-fn answer_question(host: &mut dyn ServerHost, message: &Value) -> Value {
-    let Some(level) = host.level("minecraft:overworld") else {
-        return json!({});
-    };
+/// The world the Java side's questions read and change: the server's overworld, or the level a
+/// block hook was handed.
+trait Blocks {
+    fn get(&mut self, pos: [i32; 3]) -> Option<String>;
+    fn set(&mut self, pos: [i32; 3], name: &str, flags: mod_api::BlockUpdateFlags) -> bool;
+    /// A later update of the block (`fluid` false) or fluid `id` at `pos`; false where the level
+    /// handed to this call cannot schedule.
+    fn schedule(&mut self, _pos: [i32; 3], _fluid: bool, _id: &str, _delay: i32) -> bool {
+        false
+    }
+}
+
+struct ServerBlocks<'a>(&'a mut dyn ServerHost);
+
+impl Blocks for ServerBlocks<'_> {
+    fn get(&mut self, pos: [i32; 3]) -> Option<String> {
+        let host = &mut *self.0;
+        let level = host.level("minecraft:overworld")?;
+        level.block_state(host, pos).and_then(|s| host.block_state_string(s))
+    }
+
+    fn set(&mut self, pos: [i32; 3], name: &str, flags: mod_api::BlockUpdateFlags) -> bool {
+        let host = &mut *self.0;
+        let Some(level) = host.level("minecraft:overworld") else {
+            return false;
+        };
+        match host.block_state_id(name) {
+            Some(state) => match level.set_block(host, pos, state, flags) {
+                Ok(changed) => changed,
+                Err(e) => {
+                    log(&format!("Horizon refused to set {name}: {e:?}"));
+                    false
+                }
+            },
+            None => {
+                log(&format!("Horizon does not know the block state {name}"));
+                false
+            }
+        }
+    }
+}
+
+/// A level a block hook was handed, writable.
+struct LevelBlocks<'a>(&'a mut dyn mod_api::LevelWriteHost);
+
+impl Blocks for LevelBlocks<'_> {
+    fn get(&mut self, pos: [i32; 3]) -> Option<String> {
+        let state = self.0.block_state(pos)?;
+        self.0.state_string(state)
+    }
+
+    fn set(&mut self, pos: [i32; 3], name: &str, flags: mod_api::BlockUpdateFlags) -> bool {
+        match self.0.block_state_id(name) {
+            Some(state) => self.0.set_block(pos, state, flags),
+            None => {
+                log(&format!("Horizon does not know the block state {name}"));
+                false
+            }
+        }
+    }
+
+    fn schedule(&mut self, pos: [i32; 3], fluid: bool, id: &str, delay: i32) -> bool {
+        if fluid {
+            return self.0.schedule_fluid_tick(pos, id, delay);
+        }
+        // The block's key, through its default state (a block name parses as one).
+        match self.0.block_state_id(id) {
+            Some(state) => self.0.schedule_block_tick(pos, state.block(), delay),
+            None => false,
+        }
+    }
+}
+
+/// A level a block hook was handed, read only: changes are refused.
+struct ReadBlocks<'a>(&'a dyn mod_api::LevelHost);
+
+impl Blocks for ReadBlocks<'_> {
+    fn get(&mut self, pos: [i32; 3]) -> Option<String> {
+        let state = self.0.block_state(pos)?;
+        self.0.state_string(state)
+    }
+
+    fn set(&mut self, _pos: [i32; 3], _name: &str, _flags: mod_api::BlockUpdateFlags) -> bool {
+        false
+    }
+}
+
+fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
+    if message["q"].as_str() == Some("section") {
+        return section(blocks, &message["at"]);
+    }
     let Some(pos) = position(&message["pos"]) else {
         return json!({});
     };
     match message["q"].as_str() {
-        Some("get") => {
-            let state = level.block_state(host, pos).and_then(|s| host.block_state_string(s));
-            json!({ "state": state })
+        Some("get") => json!({ "state": blocks.get(pos) }),
+        Some("tick") => {
+            let id = message["id"].as_str().unwrap_or_default();
+            let delay = message["delay"].as_i64().unwrap_or(1) as i32;
+            let ok = blocks.schedule(pos, message["kind"].as_str() == Some("fluid"), id, delay);
+            json!({ "ok": ok })
         }
         Some("set") => {
             let name = message["state"].as_str().unwrap_or_default();
-            let ok = match host.block_state_id(name) {
-                Some(state) => match level.set_block(host, pos, state, flags(&message["flags"])) {
-                    Ok(changed) => changed,
-                    Err(e) => {
-                        log(&format!("Horizon refused to set {name}: {e:?}"));
-                        false
-                    }
-                },
-                None => {
-                    log(&format!("Horizon does not know the block state {name}"));
-                    false
-                }
-            };
-            json!({ "ok": ok })
+            json!({ "ok": blocks.set(pos, name, flags(&message["flags"])) })
         }
         other => {
             log(&format!("unknown question {other:?}"));
             json!({})
         }
     }
+}
+
+/// A 16x16x16 section of the world (section coordinates `at`): a palette of state names and 4096
+/// indices into it, x fastest, then z, then y. An unloaded block reads as air (null).
+fn section(blocks: &mut dyn Blocks, at: &Value) -> Value {
+    let Some([sx, sy, sz]) = position(at) else {
+        return json!({});
+    };
+    let mut palette: Vec<Option<String>> = Vec::new();
+    let mut data = Vec::with_capacity(4096);
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                let state = blocks.get([sx * 16 + x, sy * 16 + y, sz * 16 + z]);
+                let index = match palette.iter().position(|p| *p == state) {
+                    Some(i) => i,
+                    None => {
+                        palette.push(state);
+                        palette.len() - 1
+                    }
+                };
+                data.push(index);
+            }
+        }
+    }
+    json!({ "palette": palette, "data": data })
 }
 
 fn position(value: &Value) -> Option<[i32; 3]> {
@@ -495,11 +616,46 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
     }
 }
 
-/// A bridged block: right-clicking it with an empty hand runs its own `useWithoutItem`.
+/// A bridged block: right-clicking it with an empty hand runs its own `useWithoutItem`; bone meal
+/// runs its own `isValidBonemealTarget` and `performBonemeal`.
 struct Clicked;
 
 #[mod_api::horizon_part]
 impl BlockPart for Clicked {
+    fn is_valid_bonemeal_target(&self, level: mod_api::LevelSide, event: &mut mod_api::IsValidBonemealTargetEvent) -> Option<bool> {
+        // Asked on both sides: the client predicts the click with it, as vanilla does.
+        let level: &dyn mod_api::LevelHost = match level {
+            mod_api::LevelSide::Server(level) => level,
+            mod_api::LevelSide::Client(level) => level,
+        };
+        let Some(state) = level.state_string(event.state) else {
+            log("bone meal: Horizon gave no name for the block's state");
+            return None;
+        };
+        let request = json!({ "op": "bonemeal_target", "pos": [event.pos.x, event.pos.y, event.pos.z], "state": state });
+        let valid = call_level(&mut ReadBlocks(level), request).and_then(|a| a["valid"].as_bool());
+        log(&format!("bone meal on {state}: valid {valid:?}"));
+        valid
+    }
+
+    fn is_bonemeal_success(&self, level: &mut dyn mod_api::LevelRandomHost, event: &mut mod_api::IsBonemealSuccessEvent) {
+        let Some(state) = level.state_string(event.state) else {
+            return;
+        };
+        let request = json!({ "op": "bonemeal_success", "pos": [event.pos.x, event.pos.y, event.pos.z], "state": state });
+        if let Some(success) = call_level(&mut ReadBlocks(level), request).and_then(|a| a["success"].as_bool()) {
+            event.success = success;
+        }
+    }
+
+    fn perform_bonemeal(&self, level: &mut dyn mod_api::LevelWriteHost, event: &mut mod_api::PerformBonemealEvent) {
+        let Some(state) = level.state_string(event.state) else {
+            return;
+        };
+        let request = json!({ "op": "bonemeal", "pos": [event.pos.x, event.pos.y, event.pos.z], "state": state });
+        call_level(&mut LevelBlocks(level), request);
+    }
+
     fn use_without_item(&self, host: &mut dyn ServerHost, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
         let player = host.player(event.click.player)?;
         let request = json!({

@@ -92,6 +92,7 @@ final class BridgeResources implements ResourceManager {
                     case "hashCode" -> name.hashCode();
                     case "equals" -> proxy == args[0];
                     case "isBuiltin" -> true;
+                    case "knownPackInfo" -> Optional.empty();
                     case "close" -> null;
                     default -> throw new UnsupportedOperationException("pack " + name + ": " + method.getName());
                 }));

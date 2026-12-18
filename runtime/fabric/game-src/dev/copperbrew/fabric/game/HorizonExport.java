@@ -96,29 +96,39 @@ public final class HorizonExport {
     }
 
     /**
-     * Binds every item's data components, as a world's data load does
-     * ({@code ReloadableServerResources}: {@code DATA_COMPONENT_INITIALIZERS.build}, then
-     * {@code apply}). Item properties set by vanilla and the mods are initialisers that run then;
-     * before it, {@code Item.components()} throws. Vanilla's code-defined data registries
-     * (enchantments, instruments, jukebox songs) are added to the lookup for initialisers that
-     * name them.
+     * Binds every item's data components, as a world's data load does ({@code WorldLoader}, then
+     * {@code ReloadableServerResources}): the tags in Minecraft's and the mods' data are read for
+     * the built-in registries, the data-defined registries (trim materials, enchantments, biomes...)
+     * are loaded from that data with Minecraft's {@code RegistryDataLoader}, the tags are bound, and
+     * then {@code DATA_COMPONENT_INITIALIZERS} run against the whole lookup. Item properties set by
+     * vanilla and the mods are initialisers that run then; before it, {@code Item.components()}
+     * throws.
      */
     @SuppressWarnings("deprecation")
     static synchronized net.minecraft.core.HolderLookup.Provider bindComponents(List<String> warnings) {
         if (bound != null) {
             return bound;
         }
+        RegistryAccess.Frozen builtIn = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        BridgeResources data = new BridgeResources("data");
+        var tags = net.minecraft.tags.TagLoader.loadTagsForExistingRegistries(data, builtIn);
         net.minecraft.core.HolderLookup.Provider lookup;
         try {
-            net.minecraft.core.HolderLookup.Provider data = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
-            RegistryAccess.Frozen builtIn = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
-            lookup = net.minecraft.core.HolderLookup.Provider.create(java.util.stream.Stream.concat(
-                    builtIn.listRegistries(), data.listRegistryKeys().map(k -> data.lookupOrThrow(k))
-                            .filter(r -> builtIn.lookup(r.key()).isEmpty())));
+            var lookups = net.minecraft.tags.TagLoader.buildUpdatedLookups(builtIn, tags);
+            RegistryAccess.Frozen world = net.minecraft.resources.RegistryDataLoader
+                    .load(data, lookups, net.minecraft.resources.RegistryDataLoader.WORLD_REGISTRIES, Runnable::run).join();
+            lookup = net.minecraft.core.HolderLookup.Provider.create(
+                    java.util.stream.Stream.concat(builtIn.listRegistries(), world.listRegistries()));
+            registries = new RegistryAccess.ImmutableRegistryAccess(
+                    java.util.stream.Stream.concat(builtIn.registries(), world.registries())).freeze();
         } catch (RuntimeException | LinkageError e) {
-            warnings.add("vanilla data registries not built (" + e + "); components bound with built-in registries only");
-            lookup = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+            warnings.add("data registries not loaded from the packs (" + e + "); using vanilla's code-defined ones");
+            net.minecraft.core.HolderLookup.Provider vanilla = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            lookup = net.minecraft.core.HolderLookup.Provider.create(java.util.stream.Stream.concat(
+                    builtIn.listRegistries(), vanilla.listRegistryKeys().map(k -> vanilla.lookupOrThrow(k))
+                            .filter(r -> builtIn.lookup(r.key()).isEmpty())));
         }
+        tags.forEach(net.minecraft.core.Registry.PendingTags::apply);
         if (!Items.STICK.builtInRegistryHolder().areComponentsBound()) {
             for (var pending : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(lookup)) {
                 pending.apply();
@@ -129,6 +139,16 @@ public final class HorizonExport {
     }
 
     private static net.minecraft.core.HolderLookup.Provider bound;
+    private static RegistryAccess.Frozen registries;
+
+    /**
+     * The game's registries as a world sees them: the built-in ones and those loaded from the data
+     * (configured features, biomes, trim materials...); the built-in ones alone if those failed.
+     */
+    static synchronized RegistryAccess.Frozen registries() {
+        bindComponents(new ArrayList<>());
+        return registries != null ? registries : RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+    }
 
     /** Writes the export to {@code path}; returns a one-line summary for the start report. */
     public static String write(String path) throws IOException {
@@ -302,6 +322,13 @@ public final class HorizonExport {
         Item item = block.asItem();
         boolean ownItem = item instanceof BlockItem bi && bi.getBlock() == block
                 && BuiltInRegistries.ITEM.getKey(item).equals(id);
+        if (ownItem && !(template.asItem() instanceof BlockItem tbi && tbi.getBlock() == template)) {
+            // Horizon makes a block's item from its template's, and this template (water, fire...)
+            // has none: the block is declared without its item.
+            warnings.add("block " + id + ": its item is left out; the template "
+                    + BuiltInRegistries.BLOCK.getKey(template) + " has no item");
+            ownItem = false;
+        }
         decl.addProperty("item", ownItem);
         if (ownItem) {
             blockItems.add(item);
