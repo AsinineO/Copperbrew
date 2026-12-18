@@ -57,6 +57,42 @@ def declaration(entry, properties):
     return out
 
 
+def kinds(value, out):
+    """Every "type" string anywhere in a JSON value."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            if key == "type" and isinstance(inner, str):
+                out.add(inner)
+            kinds(inner, out)
+    elif isinstance(value, list):
+        for inner in value:
+            kinds(inner, out)
+    return out
+
+
+def java_features(jar, mod):
+    """Points each worldgen feature of the jar that uses a kind of its own anywhere (a tree or a
+    decoration Horizon has no code for) at the bridge's feature kind, which runs the feature from
+    the jar's own file through the mod's own code. Returns how many."""
+    count = 0
+    with zipfile.ZipFile(jar) as z:
+        for name in z.namelist():
+            parts = name.split("/")
+            if (len(parts) < 5 or parts[0] != "data" or parts[2:4] != ["worldgen", "feature"]
+                    or not name.endswith(".json")):
+                continue
+            try:
+                value = json.loads(z.read(name).decode("utf-8"))
+            except ValueError:
+                continue
+            if any(":" in t and not t.startswith("minecraft:") for t in kinds(value, set())):
+                path = "/".join(parts[4:])[:-len(".json")]
+                write_json(mod / "data" / parts[1] / "worldgen" / "feature" / f"{path}.json",
+                           {"type": "copperbrew_bridge:java", "feature": f"{parts[1]}:{path}"})
+                count += 1
+    return count
+
+
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -88,7 +124,18 @@ def install_bridge(home, export, command):
     block_items = sorted([b["id"] for b in export.get("blocks", []) if b.get("item")]
                          + [i["id"] for i in export.get("items", []) if "block" in i])
     blocks = sorted(b["id"] for b in export.get("blocks", []))
-    config = json.dumps({"command": command, "dir": str(work), "placed_by": block_items, "blocks": blocks}, indent=2)
+    # The mods' biome regions (TerraBlender's, collected by the export): large, so in a file the
+    # bridge reads at startup rather than in the compiled config.
+    regions = export.get("biome_regions", [])
+    (work / "biome_regions.json").write_text(json.dumps(regions), encoding="utf-8")
+    # Every block's property names, so the bridge can name the states world generation hands it.
+    (work / "block_properties.json").write_text(json.dumps(export.get("block_properties", {})), encoding="utf-8")
+    # The mods' blocks' tint sources (grass, foliage, a fixed colour...), as the mods registered them.
+    (work / "block_tints.json").write_text(json.dumps(export.get("block_tints", {})), encoding="utf-8")
+    config = json.dumps({"command": command, "dir": str(work), "placed_by": block_items, "blocks": blocks,
+                         "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
+                         "block_tints": "block_tints.json"},
+                        indent=2)
     (target / "src" / "bridge_config.rs").write_text(
         "// Written by scripts/horizon_pack.py for this instance.\npub const CONFIG: &str = r####\"" + config
         + "\"####;\n", encoding="utf-8", newline="\n")
@@ -137,6 +184,8 @@ def main():
         if not target.exists():
             shutil.copyfile(jar, target)
         jars.append((jar_id, version, digest))
+        if args.bridge:
+            counts["java_features"] = counts.get("java_features", 0) + java_features(jar, mod)
 
     namespaces = [ns for ns in export.get("namespaces", []) if ns != args.id]
     lines = [
@@ -160,7 +209,8 @@ def main():
         install_bridge(home, export, json.loads(args.bridge))
 
     print(f"{mod}: {counts.get('blocks', 0)} blocks, {counts.get('items', 0)} items, "
-          f"{counts.get('creative_tabs', 0)} creative tabs, {len(jars)} jar layers")
+          f"{counts.get('creative_tabs', 0)} creative tabs, {len(jars)} jar layers, "
+          f"{counts.get('java_features', 0)} features placed by the mods' own code")
     left = export.get("mod_component_types_left_out", [])
     if left:
         print("component types the mods registered, left out until the behaviour bridge: " + ", ".join(left))

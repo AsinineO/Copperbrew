@@ -99,7 +99,18 @@ public class BridgeChunks extends ServerChunkCache {
         });
     }
 
-    /** Copied sections are stale once a block changes. */
+    /** A block written through the bridge: copied sections holding it follow. */
+    void written(net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state) {
+        if (copies == null) {
+            return;
+        }
+        BridgeChunk chunk = copies.get(net.minecraft.world.level.ChunkPos.pack(pos.getX() >> 4, pos.getZ() >> 4));
+        if (chunk != null) {
+            chunk.written(pos, state);
+        }
+    }
+
+    /** Copied sections are stale once Horizon has run (each request starts afresh). */
     void forgetSections() {
         chunks().clear();
     }

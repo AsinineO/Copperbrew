@@ -80,7 +80,6 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public boolean setBlock(BlockPos pos, BlockState state, int flags, int recursionLeft) {
-        chunks.forgetSections();
         BlockState old = getBlockState(pos);
         if (old == state) {
             return false;
@@ -88,7 +87,25 @@ public class BridgeLevel extends ServerLevel {
         if (old.getBlock() != state.getBlock() || !state.hasBlockEntity()) {
             blockEntities.remove(pos.immutable());
         }
-        return bridge.setBlock(pos, state, flags);
+        boolean changed = bridge.setBlock(pos, state, flags);
+        // Horizon may have refused the write or changed it: then the copy is forgotten.
+        chunks.written(pos, changed ? state : null);
+        return changed;
+    }
+
+    @Override
+    public int getHeight(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z) {
+        return bridge.height(type, x, z, getMinY());
+    }
+
+    /** Forgets every copied section: called as each request starts. */
+    void forgetSections() {
+        chunks.forgetSections();
+    }
+
+    /** The chunk generator code placing features is handed. */
+    net.minecraft.world.level.chunk.ChunkGenerator generator() {
+        return chunks.getGenerator();
     }
 
     @Override

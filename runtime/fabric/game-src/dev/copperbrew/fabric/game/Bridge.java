@@ -82,6 +82,9 @@ public final class Bridge {
             toPlayers.remove(0);
         }
         JsonObject done = object("done", true);
+        if (level != null) {
+            level.forgetSections();
+        }
         try {
             String op = request.get("op").getAsString();
             switch (op) {
@@ -90,6 +93,7 @@ public final class Bridge {
                 case "bonemeal_target" -> bonemealTarget(request, done);
                 case "bonemeal_success" -> bonemealSuccess(request, done);
                 case "bonemeal" -> bonemeal(request, done);
+                case "feature" -> feature(request, done);
                 case "ping" -> done.addProperty("pong", true);
                 case "tick" -> {
                     if (client != null) {
@@ -198,6 +202,32 @@ public final class Bridge {
     }
 
     private final net.minecraft.util.RandomSource random = net.minecraft.util.RandomSource.create();
+
+    /**
+     * World generation: places the mod's feature {@code feature} (an entry of the data-defined
+     * feature registry, read from the mods' own files) at {@code at}, by the feature's own code.
+     * The level reads and writes through the world Horizon is generating; {@code seed} is drawn
+     * from the random Horizon gave the placement.
+     */
+    private void feature(JsonObject request, JsonObject done) {
+        var id = net.minecraft.resources.Identifier.parse(request.get("feature").getAsString());
+        var feature = HorizonExport.registries().lookupOrThrow(net.minecraft.core.registries.Registries.FEATURE)
+                .getValue(id);
+        if (feature == null) {
+            problems.add("no feature " + id);
+            done.addProperty("placed", false);
+            return;
+        }
+        var featureRandom = net.minecraft.util.RandomSource.create(request.get("seed").getAsLong());
+        quiet = true;
+        try {
+            BlockPos at = pos(request.getAsJsonArray("at"));
+            BridgeRegion region = BridgeRegion.create(level, at, featureRandom);
+            done.addProperty("placed", feature.place(region, level.generator(), featureRandom, at));
+        } finally {
+            quiet = false;
+        }
+    }
 
     /** The player a request names ({@code "player":{"uuid","name","pos","sneaking","creative"}}), or null. */
     private BridgePlayer player(JsonObject request) {
@@ -325,13 +355,31 @@ public final class Bridge {
         q.add("pos", pos(pos));
         q.addProperty("state", BlockStateParser.serialize(state));
         q.addProperty("flags", flags);
-        notes.add("set " + pos.toShortString() + " " + BlockStateParser.serialize(state));
+        if (!quiet) {
+            notes.add("set " + pos.toShortString() + " " + BlockStateParser.serialize(state));
+        }
         JsonElement ok = ask(q).get("ok");
         return ok != null && ok.getAsBoolean();
     }
 
     MinecraftServer server() {
         return server;
+    }
+
+    /** True while world generation places a feature: its many writes are not noted. */
+    private boolean quiet;
+
+    /**
+     * The height of heightmap {@code type} at (x, z) in the world Horizon answers for, or
+     * {@code fallback} where it can't say.
+     */
+    int height(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z, int fallback) {
+        JsonObject q = object("q", "height");
+        q.addProperty("kind", type.name());
+        q.addProperty("x", x);
+        q.addProperty("z", z);
+        JsonElement y = ask(q).get("y");
+        return y != null && !y.isJsonNull() ? y.getAsInt() : fallback;
     }
 
     void note(String what) {

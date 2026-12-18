@@ -45,6 +45,25 @@ final class BridgeChunk extends LevelChunk {
     }
 
     @Override
+    public int getHeight(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z) {
+        return bridgeLevel.getHeight(type, (getPos().x() << 4) + (x & 15), (getPos().z() << 4) + (z & 15)) - 1;
+    }
+
+    /** Keeps a copied section current after a write: {@code state} null forgets it. */
+    void written(BlockPos pos, BlockState state) {
+        LevelChunkSection[] sections = super.getSections();
+        int index = getSectionIndex(pos.getY());
+        if (index < 0 || index >= sections.length || sections[index] == null) {
+            return;
+        }
+        if (state == null) {
+            sections[index] = null;
+        } else {
+            sections[index].setBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15, state, false);
+        }
+    }
+
+    @Override
     public LevelChunkSection[] getSections() {
         LevelChunkSection[] sections = super.getSections();
         for (int i = 0; i < sections.length; i++) {

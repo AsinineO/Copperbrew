@@ -138,6 +138,244 @@ public final class HorizonExport {
         return lookup;
     }
 
+    /**
+     * The biome regions mods registered with TerraBlender, when it is installed: each region's
+     * climate points, collected by running the region's own {@code addBiomes}, for Horizon's
+     * {@code declare_biome_region}. TerraBlender's default regions (vanilla's layout) are left out:
+     * Horizon keeps vanilla's layout as a region of its own. A point naming TerraBlender's deferred
+     * placeholder ("vanilla's biome here") is left out with a warning.
+     */
+    private JsonArray biomeRegions() {
+        JsonArray out = new JsonArray();
+        ClassLoader loader = HorizonExport.class.getClassLoader();
+        Class<?> regions;
+        Class<?> regionType;
+        Class<?> region;
+        try {
+            regions = Class.forName("terrablender.api.Regions", true, loader);
+            regionType = Class.forName("terrablender.api.RegionType", true, loader);
+            region = Class.forName("terrablender.api.Region", true, loader);
+        } catch (ClassNotFoundException e) {
+            return out;
+        }
+        try {
+            var biomes = registries().lookupOrThrow(net.minecraft.core.registries.Registries.BIOME);
+            Object placeholder = region.getField("DEFERRED_PLACEHOLDER").get(null);
+            for (Object type : regionType.getEnumConstants()) {
+                String dimension = switch (((Enum<?>) type).name()) {
+                    case "OVERWORLD" -> "minecraft:overworld";
+                    case "NETHER" -> "minecraft:nether";
+                    default -> null;
+                };
+                if (dimension == null) {
+                    continue;
+                }
+                for (Object r : (java.util.List<?>) regions.getMethod("get", regionType).invoke(null, type)) {
+                    Identifier name = (Identifier) region.getMethod("getName").invoke(r);
+                    if (name.getNamespace().equals("minecraft") || name.getNamespace().equals("terrablender")) {
+                        continue;
+                    }
+                    JsonArray points = new JsonArray();
+                    int[] deferred = {0};
+                    java.util.function.Consumer<com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint,
+                            net.minecraft.resources.ResourceKey<net.minecraft.world.level.biome.Biome>>> collect = pair -> {
+                        if (pair.getSecond() == placeholder) {
+                            deferred[0]++;
+                            return;
+                        }
+                        var point = pair.getFirst();
+                        JsonObject p = new JsonObject();
+                        p.addProperty("biome", pair.getSecond().identifier().toString());
+                        p.add("temperature", interval(point.temperature()));
+                        p.add("humidity", interval(point.humidity()));
+                        p.add("continentalness", interval(point.continentalness()));
+                        p.add("erosion", interval(point.erosion()));
+                        p.add("depth", interval(point.depth()));
+                        p.add("weirdness", interval(point.weirdness()));
+                        p.addProperty("offset", net.minecraft.world.level.biome.Climate.unquantizeCoord(point.offset()));
+                        points.add(p);
+                    };
+                    region.getMethod("addBiomes", net.minecraft.core.Registry.class, java.util.function.Consumer.class)
+                            .invoke(r, biomes, collect);
+                    if (deferred[0] > 0) {
+                        warnings.add("biome region " + name + ": " + deferred[0]
+                                + " climate points defer to vanilla's biome and are left out");
+                    }
+                    JsonObject o = new JsonObject();
+                    o.addProperty("id", name.toString());
+                    o.addProperty("dimension", dimension);
+                    o.addProperty("weight", (int) region.getMethod("getWeight").invoke(r));
+                    o.add("points", points);
+                    out.add(o);
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            warnings.add("TerraBlender's biome regions not read: " + (e.getCause() != null ? e.getCause() : e));
+        }
+        return out;
+    }
+
+    /**
+     * The mods' blocks' tint sources, as Minecraft's block colour table holds them once the mods
+     * have registered theirs (built as the client builds it, which fires the loaders' and mods'
+     * colour registration). Vanilla's kinds are named for Horizon to evaluate itself; a mod's own
+     * source is given as the colour it answers without a world, with a warning.
+     */
+    private JsonObject blockTints() {
+        JsonObject out = new JsonObject();
+        net.minecraft.client.color.block.BlockColors colors;
+        try {
+            colors = net.minecraft.client.color.block.BlockColors.createDefault();
+        } catch (Throwable e) {
+            warnings.add("block colours not read: " + e);
+            return out;
+        }
+        java.util.Map<Class<?>, String> kinds = new java.util.HashMap<>();
+        kinds.put(net.minecraft.client.color.block.BlockTintSources.doubleTallGrass().getClass(), "DoubleTallGrass");
+        kinds.put(net.minecraft.client.color.block.BlockTintSources.grass().getClass(), "Grass");
+        kinds.put(net.minecraft.client.color.block.BlockTintSources.grassBlock().getClass(), "GrassBlock");
+        kinds.put(net.minecraft.client.color.block.BlockTintSources.sugarCane().getClass(), "SugarCane");
+        kinds.put(net.minecraft.client.color.block.BlockTintSources.foliage().getClass(), "Foliage");
+        kinds.put(net.minecraft.client.color.block.BlockTintSources.dryFoliage().getClass(), "DryFoliage");
+        kinds.put(net.minecraft.client.color.block.BlockTintSources.water().getClass(), "Water");
+        kinds.put(net.minecraft.client.color.block.BlockTintSources.waterParticles().getClass(), "WaterParticles");
+        kinds.put(net.minecraft.client.color.block.BlockTintSources.redstone().getClass(), "Redstone");
+        kinds.put(net.minecraft.client.color.block.BlockTintSources.stem().getClass(), "Stem");
+        Class<?> constant = net.minecraft.client.color.block.BlockTintSources.constant(0).getClass();
+        Class<?> split = net.minecraft.client.color.block.BlockTintSources.constant(0, 0).getClass();
+        for (Block block : BuiltInRegistries.BLOCK) {
+            Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+            if (id.getNamespace().equals("minecraft")) {
+                continue;
+            }
+            BlockState state = block.defaultBlockState();
+            java.util.List<net.minecraft.client.color.block.BlockTintSource> sources = colors.getTintSources(state);
+            if (sources == null || sources.isEmpty()) {
+                continue;
+            }
+            JsonArray layers = new JsonArray();
+            for (var source : sources) {
+                JsonObject layer = new JsonObject();
+                String kind = source == null ? null : kinds.get(source.getClass());
+                if (kind != null) {
+                    layer.addProperty("vanilla", kind);
+                } else if (source != null && source.getClass() == split) {
+                    JsonArray both = new JsonArray();
+                    for (java.lang.reflect.Field f : split.getDeclaredFields()) {
+                        if (f.getType() == int.class) {
+                            try {
+                                f.setAccessible(true);
+                                both.add(f.getInt(source));
+                            } catch (ReflectiveOperationException | RuntimeException e) {
+                                // left as the colour without a world below
+                            }
+                        }
+                    }
+                    if (both.size() == 2) {
+                        layer.add("split", both);
+                    } else {
+                        layer.addProperty("constant", source.color(state));
+                    }
+                } else if (source != null && source.getClass() == constant) {
+                    layer.addProperty("constant", source.color(state));
+                } else if (source != null) {
+                    probeTint(id, state, source, layer);
+                } else {
+                    layer.addProperty("constant", -1);
+                }
+                layers.add(layer);
+            }
+            out.add(id.toString(), layers);
+        }
+        return out;
+    }
+
+    /**
+     * A tint source of the mod's own, read by what it does: it colours a block in a probe world
+     * where each of vanilla's biome colours (grass, foliage, dry foliage, water) reads as its own
+     * marker, twice with different markers. A source that answers a marker is that biome colour
+     * (as a source asking for the average grass colour is vanilla's grass tint); one that answers
+     * the same colour both times is a fixed colour (split from its colour without a world when
+     * the two differ). Anything else is given as its colour without a world, with a warning.
+     */
+    private void probeTint(Identifier id, BlockState state, net.minecraft.client.color.block.BlockTintSource source, JsonObject layer) {
+        String[] kinds = {"Grass", "Foliage", "DryFoliage", "Water"};
+        net.minecraft.world.level.ColorResolver[] resolvers = {
+            net.minecraft.client.renderer.BiomeColors.GRASS_COLOR_RESOLVER,
+            net.minecraft.client.renderer.BiomeColors.FOLIAGE_COLOR_RESOLVER,
+            net.minecraft.client.renderer.BiomeColors.DRY_FOLIAGE_COLOR_RESOLVER,
+            net.minecraft.client.renderer.BiomeColors.WATER_COLOR_RESOLVER,
+        };
+        int[][] markers = {{0xFF102030, 0xFF405060, 0xFF708090, 0xFFA0B0C0}, {0xFF112233, 0xFF445566, 0xFF778899, 0xFFAABBCC}};
+        int[] answers = new int[2];
+        int hand;
+        try {
+            hand = source.color(state);
+            for (int round = 0; round < 2; round++) {
+                int[] marker = markers[round];
+                var probe = (net.minecraft.client.renderer.block.BlockAndTintGetter) java.lang.reflect.Proxy.newProxyInstance(
+                        HorizonExport.class.getClassLoader(),
+                        new Class<?>[] {net.minecraft.client.renderer.block.BlockAndTintGetter.class},
+                        (proxy, method, args) -> {
+                            if (method.getName().equals("getBlockTint")) {
+                                for (int i = 0; i < resolvers.length; i++) {
+                                    if (args[1] == resolvers[i]) {
+                                        return marker[i];
+                                    }
+                                }
+                                return marker[0];
+                            }
+                            if (method.getName().equals("getBlockState")) {
+                                return state;
+                            }
+                            if (method.isDefault()) {
+                                return java.lang.reflect.InvocationHandler.invokeDefault(proxy, method, args);
+                            }
+                            Class<?> type = method.getReturnType();
+                            if (type == int.class) return 0;
+                            if (type == boolean.class) return false;
+                            if (type == float.class) return 0f;
+                            if (type == long.class) return 0L;
+                            if (type == double.class) return 0d;
+                            return null;
+                        });
+                answers[round] = source.colorInWorld(state, probe, net.minecraft.core.BlockPos.ZERO);
+            }
+        } catch (Throwable e) {
+            warnings.add("block " + id + ": tint source " + source.getClass().getName() + " could not be read (" + e
+                    + "); left untinted");
+            layer.addProperty("constant", -1);
+            return;
+        }
+        for (int i = 0; i < kinds.length; i++) {
+            if (answers[0] == markers[0][i] && answers[1] == markers[1][i]) {
+                layer.addProperty("vanilla", kinds[i]);
+                return;
+            }
+        }
+        if (answers[0] == answers[1]) {
+            if (answers[0] == hand) {
+                layer.addProperty("constant", hand);
+            } else {
+                JsonArray both = new JsonArray();
+                both.add(hand);
+                both.add(answers[0]);
+                layer.add("split", both);
+            }
+            return;
+        }
+        warnings.add("block " + id + ": tint source " + source.getClass().getName()
+                + " mixes biome colours in its own way; its colour without a world is used");
+        layer.addProperty("constant", hand);
+    }
+
+    private static JsonArray interval(net.minecraft.world.level.biome.Climate.Parameter parameter) {
+        JsonArray a = new JsonArray();
+        a.add(net.minecraft.world.level.biome.Climate.unquantizeCoord(parameter.min()));
+        a.add(net.minecraft.world.level.biome.Climate.unquantizeCoord(parameter.max()));
+        return a;
+    }
+
     private static net.minecraft.core.HolderLookup.Provider bound;
     private static RegistryAccess.Frozen registries;
 
@@ -212,6 +450,19 @@ public final class HorizonExport {
         root.add("blocks", blocks);
         root.add("items", items);
         root.add("creative_tabs", tabs);
+        root.add("biome_regions", biomeRegions());
+        // Every block's property names (vanilla's and the mods'), so the bridge can name the
+        // states Horizon's world generation hands it.
+        JsonObject properties = new JsonObject();
+        for (Block block : BuiltInRegistries.BLOCK) {
+            JsonArray names = new JsonArray();
+            for (var property : block.getStateDefinition().getProperties()) {
+                names.add(property.getName());
+            }
+            properties.add(BuiltInRegistries.BLOCK.getKey(block).toString(), names);
+        }
+        root.add("block_properties", properties);
+        root.add("block_tints", blockTints());
         JsonArray mc = new JsonArray();
         modComponents.forEach(mc::add);
         root.add("mod_component_types_left_out", mc);

@@ -41,6 +41,19 @@ Bugs found while testing, with what is known about each. Newest first.
 - **Block entity data is not kept in Horizon.** Copperbrew holds the mods' block entities in memory,
   so a waystone's block-side data is gone after Horizon restarts (Waystones' own list of waystones is
   saved in `waystones.dat` and survives).
+- **Mods' world generation is slow** (seen by the owner, 18 December 2026, Biomes O' Plenty). A mod's
+  own features (trees, decorations) run in Copperbrew, one at a time across Horizon's worldgen
+  threads, and every block a feature reads or writes is a round trip over the pipe; the game ran at
+  about 30 frames a second while generating and 160 after. Fix with speed work: send the region's
+  blocks with the request and the writes back in one answer, and run several features at once.
+- **Later updates a mod's feature asks for during world generation are dropped**: Horizon's
+  worldgen context has no way to schedule them, so leaves placed by a mod's tree don't settle until
+  something else updates them.
+- **Entities a mod's feature adds during world generation are left out** (logged), as are those it
+  adds anywhere else: entities are not bridged yet.
+- **A mod's own tint source that mixes biome colours in its own way** (not just grass, foliage, dry
+  foliage, water or a fixed colour) is drawn with its colour without a world, with a warning in the
+  export. None of the tested mods has one.
 - **Mod-defined item components are left out** (`waystones:blank_scroll`, `waystones:description`,
   `waystones:return_scroll`): Horizon refuses component types it does not know.
 

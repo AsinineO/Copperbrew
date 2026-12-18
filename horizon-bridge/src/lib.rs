@@ -38,6 +38,9 @@ struct Link {
 }
 
 static LINK: OnceLock<Mutex<Option<Link>>> = OnceLock::new();
+/// Every block's key and property names, by name (from the export), for naming the states world
+/// generation hands the bridge.
+static BLOCK_NAMES: OnceLock<std::collections::HashMap<String, (mod_api::BlockKey, Vec<String>)>> = OnceLock::new();
 /// The id Horizon knows the mods' screen by while one is open.
 const SCREEN: &str = "copperbrew_bridge";
 /// What the client should do with the mods' screen at its next tick: nothing, open or close.
@@ -230,6 +233,11 @@ trait Blocks {
     fn schedule(&mut self, _pos: [i32; 3], _fluid: bool, _id: &str, _delay: i32) -> bool {
         false
     }
+    /// The first free Y above heightmap `kind` (vanilla's name, `WORLD_SURFACE_WG`) at (x, z),
+    /// where the level handed to this call can say.
+    fn height(&mut self, _kind: &str, _x: i32, _z: i32) -> Option<i32> {
+        None
+    }
 }
 
 struct ServerBlocks<'a>(&'a mut dyn ServerHost);
@@ -310,6 +318,10 @@ impl Blocks for ReadBlocks<'_> {
 fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
     if message["q"].as_str() == Some("section") {
         return section(blocks, &message["at"]);
+    }
+    if message["q"].as_str() == Some("height") {
+        let (x, z) = (message["x"].as_i64().unwrap_or(0) as i32, message["z"].as_i64().unwrap_or(0) as i32);
+        return json!({ "y": blocks.height(message["kind"].as_str().unwrap_or_default(), x, z) });
     }
     let Some(pos) = position(&message["pos"]) else {
         return json!({});
@@ -674,6 +686,154 @@ impl BlockPart for Clicked {
     }
 }
 
+/// The mods' biome regions (TerraBlender's, as the export collected them), declared to Horizon:
+/// each region's climate points put its biomes among vanilla's in the Overworld or the Nether.
+fn declare_biome_regions(r: &mut dyn Registrar, config: &Value) {
+    let (Some(dir), Some(file)) = (config["dir"].as_str(), config["biome_regions"].as_str()) else {
+        return;
+    };
+    let regions: Value = match std::fs::read_to_string(std::path::Path::new(dir).join(file))
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+    {
+        Ok(regions) => regions,
+        Err(e) => {
+            log(&format!("biome regions not read: {e}"));
+            return;
+        }
+    };
+    let pair = |v: &Value| (num(&v[0]), num(&v[1]));
+    for region in regions.as_array().into_iter().flatten() {
+        let id = region["id"].as_str().unwrap_or_default();
+        let points: Vec<mod_api::BiomePoint> = region["points"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| mod_api::BiomePoint {
+                biome: p["biome"].as_str().unwrap_or_default().into(),
+                temperature: pair(&p["temperature"]),
+                humidity: pair(&p["humidity"]),
+                continentalness: pair(&p["continentalness"]),
+                erosion: pair(&p["erosion"]),
+                depth: pair(&p["depth"]),
+                weirdness: pair(&p["weirdness"]),
+                offset: num(&p["offset"]),
+            })
+            .collect();
+        let count = points.len();
+        let declared = mod_api::BiomeRegion {
+            dimension: region["dimension"].as_str().unwrap_or("minecraft:overworld").into(),
+            weight: region["weight"].as_u64().unwrap_or(1).clamp(1, 1000) as u32,
+            points,
+        };
+        // The region's id in this mod's namespace: biomesoplenty:overworld_primary becomes
+        // copperbrew_bridge:biomesoplenty/overworld_primary.
+        let path = id.replace(':', "/");
+        match r.declare_biome_region(&path, declared) {
+            Ok(_) => log(&format!("biome region {id}: {count} climate points")),
+            Err(e) => log(&format!("biome region {id} refused: {e:?}")),
+        }
+    }
+}
+
+/// Reads every block's property names (the export's `block_properties`) and asks Horizon for each
+/// block's key.
+fn learn_block_names(r: &mut dyn Registrar, config: &Value) {
+    let (Some(dir), Some(file)) = (config["dir"].as_str(), config["block_properties"].as_str()) else {
+        return;
+    };
+    let properties: Value = match std::fs::read_to_string(std::path::Path::new(dir).join(file))
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+    {
+        Ok(properties) => properties,
+        Err(e) => {
+            log(&format!("block properties not read: {e}"));
+            return;
+        }
+    };
+    let mut names = std::collections::HashMap::new();
+    for (name, props) in properties.as_object().into_iter().flatten() {
+        let props = props.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        names.insert(name.clone(), (r.block_key(name), props));
+    }
+    let _ = BLOCK_NAMES.set(names);
+}
+
+/// A mod's own worldgen feature (a tree, a decoration): the packer points each feature whose
+/// settings use a kind of the mod's own at `copperbrew_bridge:java`, naming the feature, and
+/// Copperbrew places it from the mod's own file by the mod's own code.
+struct JavaFeature;
+
+impl mod_api::FeatureType for JavaFeature {
+    fn place(&self, context: &mut dyn mod_api::FeatureContext, origin: [i32; 3]) -> Result<bool, mod_api::FeatureError> {
+        let feature = match context.config().get("feature") {
+            Some(mod_api::DatapackValue::Text(feature)) => feature.clone(),
+            _ => return Ok(false),
+        };
+        // The mod's code draws from its own random, seeded from the one Horizon gave this
+        // placement, so a world seed still decides every feature.
+        let seed = context.random().next_long();
+        let mut blocks = FeatureBlocks(context);
+        let answer = call_level(&mut blocks, json!({ "op": "feature", "feature": feature, "at": origin, "seed": seed }));
+        Ok(answer.is_some_and(|a| a["placed"].as_bool() == Some(true)))
+    }
+}
+
+/// The world a feature is generating in, as the bridge's questions see it.
+struct FeatureBlocks<'a>(&'a mut dyn mod_api::FeatureContext);
+
+impl Blocks for FeatureBlocks<'_> {
+    fn get(&mut self, pos: [i32; 3]) -> Option<String> {
+        let state = self.0.block(pos)?;
+        let metadata = self.0.metadata();
+        let name = metadata.name(state.block()).ok()?;
+        let props = &BLOCK_NAMES.get()?.get(name)?.1;
+        if props.is_empty() {
+            return Some(name.to_owned());
+        }
+        let values: Vec<String> = props
+            .iter()
+            .filter_map(|p| Some(format!("{p}={}", state.property(metadata, p).ok()??)))
+            .collect();
+        Some(format!("{name}[{}]", values.join(",")))
+    }
+
+    fn set(&mut self, pos: [i32; 3], name: &str, _flags: mod_api::BlockUpdateFlags) -> bool {
+        let (block, props) = match name.split_once('[') {
+            Some((block, rest)) => (block, rest.trim_end_matches(']')),
+            None => (name, ""),
+        };
+        let Some((key, _)) = BLOCK_NAMES.get().and_then(|names| names.get(block)) else {
+            return false;
+        };
+        let constraints: Vec<mod_api::StateConstraint> = props
+            .split(',')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| mod_api::StateConstraint::new(k, v))
+            .collect();
+        let Ok(state) = mod_api::BlockState::of(self.0.metadata(), *key, &constraints) else {
+            return false;
+        };
+        // Features write as vanilla's do; the only flags world generation backs.
+        self.0.set_block(pos, state, mod_api::BlockUpdateFlags::NEIGHBORS | mod_api::BlockUpdateFlags::CLIENTS)
+    }
+
+    fn height(&mut self, kind: &str, x: i32, z: i32) -> Option<i32> {
+        use mod_api::HeightmapType as H;
+        let kind = match kind {
+            "WORLD_SURFACE_WG" => H::WorldSurfaceWg,
+            "WORLD_SURFACE" => H::WorldSurface,
+            "OCEAN_FLOOR_WG" => H::OceanFloorWg,
+            "OCEAN_FLOOR" => H::OceanFloor,
+            "MOTION_BLOCKING" => H::MotionBlocking,
+            "MOTION_BLOCKING_NO_LEAVES" => H::MotionBlockingNoLeaves,
+            _ => return None,
+        };
+        self.0.height(kind, x, z)
+    }
+}
+
 /// A bridged block item: its block's `setPlacedBy` runs in Copperbrew.
 struct Placer;
 
@@ -805,6 +965,59 @@ impl Hooks for Mod {
         input(host, json!({ "input": "char", "codepoint": event.c as u32, "mods": event.modifiers }))
     }
 
+    /// The mods' blocks' tint sources, as the export read them from Minecraft's block colour table:
+    /// vanilla's kinds (grass, foliage...) and fixed colours.
+    fn register_block_tint_sources(&self, _: &RegistrationContext, event: &mut mod_api::RegisterBlockTintSourcesEvent<'_>) {
+        let Ok(config) = serde_json::from_str::<Value>(CONFIG) else {
+            return;
+        };
+        let (Some(dir), Some(file)) = (config["dir"].as_str(), config["block_tints"].as_str()) else {
+            return;
+        };
+        let tints: Value = match std::fs::read_to_string(std::path::Path::new(dir).join(file))
+            .map_err(|e| e.to_string())
+            .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+        {
+            Ok(tints) => tints,
+            Err(e) => {
+                log(&format!("block tints not read: {e}"));
+                return;
+            }
+        };
+        let colour = |v: &Value| v.as_i64().unwrap_or(-1) as u32;
+        let mut count = 0;
+        for (block, layers) in tints.as_object().into_iter().flatten() {
+            let layers: Vec<mod_api::TintLayer> = layers
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|layer| {
+                    use mod_api::VanillaTint as V;
+                    let tint = match layer["vanilla"].as_str() {
+                        Some("Grass") => V::Grass,
+                        Some("GrassBlock") => V::GrassBlock,
+                        Some("DoubleTallGrass") => V::DoubleTallGrass,
+                        Some("SugarCane") => V::SugarCane,
+                        Some("Foliage") => V::Foliage,
+                        Some("DryFoliage") => V::DryFoliage,
+                        Some("Water") => V::Water,
+                        Some("WaterParticles") => V::WaterParticles,
+                        Some("Redstone") => V::Redstone,
+                        Some("Stem") => V::Stem,
+                        _ => match layer["split"].as_array() {
+                            Some(both) if both.len() == 2 => V::ConstantSplit { hand: colour(&both[0]), world: colour(&both[1]) },
+                            _ => V::Constant(colour(&layer["constant"])),
+                        },
+                    };
+                    tint.into()
+                })
+                .collect();
+            event.sources.register(layers, vec![block.clone()]);
+            count += 1;
+        }
+        log(&format!("{count} blocks' tints declared"));
+    }
+
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         let config: Value = match serde_json::from_str(CONFIG) {
             Ok(config) => config,
@@ -826,6 +1039,13 @@ impl Hooks for Mod {
             used += 1;
         }
         log(&format!("{placed} block items and {used} blocks bridged"));
+        declare_biome_regions(r, &config);
+        learn_block_names(r, &config);
+        r.register_feature_type(
+            "java",
+            vec![mod_api::DatapackField::required("feature", mod_api::DatapackFieldKind::Identifier)],
+            JavaFeature,
+        );
         let _ = LINK.set(Mutex::new(start(&config)));
     }
 }
