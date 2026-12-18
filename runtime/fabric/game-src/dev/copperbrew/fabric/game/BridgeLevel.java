@@ -48,6 +48,7 @@ public class BridgeLevel extends ServerLevel {
         field.set(level, level.chunks);
         level.bridge = bridge;
         level.blockEntities = new HashMap<>();
+        level.savedBlockEntities = new HashMap<>();
         level.random = RandomSource.create();
         // The overworld's dimension type (its floor, height and light), from the loaded data, and
         // its key: features read the level's height limits.
@@ -97,6 +98,23 @@ public class BridgeLevel extends ServerLevel {
         // Horizon may have refused the write or changed it: then the copy is forgotten.
         chunks.written(pos, changed ? state : null);
         return changed;
+    }
+
+    /** Entities the mods' code adds: items go to Horizon; others are not bridged yet. */
+    @Override
+    public boolean addFreshEntity(net.minecraft.world.entity.Entity entity) {
+        if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
+            bridge.spawnItem(item);
+            return true;
+        }
+        bridge.note("the mods added " + entity.getType() + ", left out: entities other than items are not bridged yet");
+        return false;
+    }
+
+    /** Minecraft's default feature flags (Horizon's world runs the release features). */
+    @Override
+    public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() {
+        return net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS;
     }
 
     /** The game rules mods' code reads: vanilla's defaults (Horizon's own are not bridged yet). */
@@ -152,20 +170,71 @@ public class BridgeLevel extends ServerLevel {
     @Override
     public BlockEntity getBlockEntity(BlockPos pos) {
         BlockPos key = pos.immutable();
+        BlockState state = getBlockState(key);
         BlockEntity entity = blockEntities.get(key);
         if (entity != null) {
-            return entity;
+            if (entity.getType().isValid(state)) {
+                return entity;
+            }
+            // Horizon replaced the block without Copperbrew seeing it: the old data is gone.
+            blockEntities.remove(key);
+            entity = null;
         }
-        BlockState state = getBlockState(key);
         Block block = state.getBlock();
         if (block instanceof EntityBlock entityBlock) {
-            entity = entityBlock.newBlockEntity(key, state);
+            net.minecraft.nbt.CompoundTag saved = savedBlockEntities.remove(key);
+            if (saved != null) {
+                entity = BlockEntity.loadStatic(key, state, saved, registryAccess());
+                if (entity != null && !entity.getType().isValid(state)) {
+                    entity = null;
+                }
+            }
+            if (entity == null) {
+                entity = entityBlock.newBlockEntity(key, state);
+            }
             if (entity != null) {
                 entity.setLevel(this);
                 blockEntities.put(key, entity);
             }
         }
         return entity;
+    }
+
+    /** Block entities saved with the open world, not yet asked for again. */
+    private Map<BlockPos, net.minecraft.nbt.CompoundTag> savedBlockEntities;
+
+    /** Where the open world's block entities are kept ({@code <world>/copperbrew/block_entities.dat}). */
+    private java.nio.file.Path blockEntityFile;
+
+    /** A world opened: its saved block entities replace whatever was held. */
+    void openWorld(java.nio.file.Path folder) throws java.io.IOException {
+        blockEntities.clear();
+        savedBlockEntities.clear();
+        blockEntityFile = folder.resolve("block_entities.dat");
+        if (java.nio.file.Files.exists(blockEntityFile)) {
+            var root = net.minecraft.nbt.NbtIo.readCompressed(blockEntityFile, net.minecraft.nbt.NbtAccounter.unlimitedHeap());
+            for (net.minecraft.nbt.Tag t : root.getListOrEmpty("block_entities")) {
+                if (t instanceof net.minecraft.nbt.CompoundTag tag) {
+                    savedBlockEntities.put(new BlockPos(tag.getIntOr("x", 0), tag.getIntOr("y", 0), tag.getIntOr("z", 0)), tag);
+                }
+            }
+        }
+    }
+
+    /** Writes the block entities Copperbrew holds, and those not asked for since the world opened. */
+    void saveBlockEntities() throws java.io.IOException {
+        if (blockEntityFile == null) {
+            return;
+        }
+        net.minecraft.nbt.ListTag list = new net.minecraft.nbt.ListTag();
+        savedBlockEntities.values().forEach(list::add);
+        for (BlockEntity entity : blockEntities.values()) {
+            list.add(entity.saveWithFullMetadata(registryAccess()));
+        }
+        net.minecraft.nbt.CompoundTag root = new net.minecraft.nbt.CompoundTag();
+        root.put("block_entities", list);
+        java.nio.file.Files.createDirectories(blockEntityFile.getParent());
+        net.minecraft.nbt.NbtIo.writeCompressed(root, blockEntityFile);
     }
 
     private int nextEntityId = 1_000_000_000;

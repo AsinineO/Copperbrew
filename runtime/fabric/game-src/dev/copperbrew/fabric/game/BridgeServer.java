@@ -66,6 +66,38 @@ public class BridgeServer extends DedicatedServer {
         storage.scheduleSave().join();
     }
 
+    /**
+     * A world opened in Horizon: the mods' saved data now lives in its folder
+     * ({@code <world>/copperbrew/data}), so it travels with the world and its backups.
+     */
+    void openWorld(Path folder) throws Exception {
+        storage.scheduleSave().join();
+        Path data = folder.resolve("data");
+        Files.createDirectories(data);
+        storage = new SavedDataStorage(data, DataFixers.getDataFixer(), registries);
+        set(this, "savedDataStorage", storage);
+        sequences = null;
+    }
+
+    /**
+     * The random sequences loot tables draw from, as a server keeps them (seeded from 0: Horizon's
+     * world seed is not passed to the bridge yet).
+     */
+    @Override
+    public net.minecraft.util.RandomSource getRandomSequence(net.minecraft.resources.Identifier id) {
+        if (sequences == null) {
+            sequences = new net.minecraft.world.RandomSequences();
+        }
+        return sequences.get(id, 0L);
+    }
+
+    private net.minecraft.world.RandomSequences sequences;
+
+    @Override
+    public net.minecraft.server.ReloadableServerRegistries.Holder reloadableRegistries() {
+        return HorizonExport.lootRegistries();
+    }
+
     @Override
     public net.minecraft.server.ServerScoreboard getScoreboard() {
         return scoreboard;

@@ -117,6 +117,7 @@ public final class HorizonExport {
             var lookups = net.minecraft.tags.TagLoader.buildUpdatedLookups(builtIn, tags);
             RegistryAccess.Frozen world = net.minecraft.resources.RegistryDataLoader
                     .load(data, lookups, net.minecraft.resources.RegistryDataLoader.WORLD_REGISTRIES, Runnable::run).join();
+            worldRegistries = world;
             lookup = net.minecraft.core.HolderLookup.Provider.create(
                     java.util.stream.Stream.concat(builtIn.listRegistries(), world.listRegistries()));
             registries = new RegistryAccess.ImmutableRegistryAccess(
@@ -377,6 +378,28 @@ public final class HorizonExport {
     }
 
     private static net.minecraft.core.HolderLookup.Provider bound;
+
+    /** The data-defined registries read from the mods' packs (biomes, features...), once bound. */
+    private static RegistryAccess.Frozen worldRegistries;
+
+    private static net.minecraft.server.ReloadableServerRegistries.Holder loot;
+
+    /**
+     * The reloadable registries (loot tables, predicates, item modifiers) from the mods' and
+     * vanilla's data, loaded as a server loads them, on first use.
+     */
+    static synchronized net.minecraft.server.ReloadableServerRegistries.Holder lootRegistries() {
+        if (loot == null) {
+            var layers = net.minecraft.server.RegistryLayer.createRegistryAccess();
+            if (worldRegistries != null) {
+                layers = layers.replaceFrom(net.minecraft.server.RegistryLayer.WORLD, worldRegistries);
+            }
+            var result = net.minecraft.server.ReloadableServerRegistries
+                    .reload(layers, List.of(), new BridgeResources("data"), Runnable::run).join();
+            loot = new net.minecraft.server.ReloadableServerRegistries.Holder(result.lookupWithUpdatedTags());
+        }
+        return loot;
+    }
     private static RegistryAccess.Frozen registries;
 
     /**

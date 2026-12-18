@@ -94,6 +94,13 @@ public final class Bridge {
                 case "bonemeal_success" -> bonemealSuccess(request, done);
                 case "bonemeal" -> bonemeal(request, done);
                 case "feature" -> feature(request, done);
+                case "world" -> {
+                    // A world opened: the mods' data and block entities follow its folder.
+                    java.nio.file.Path folder = java.nio.file.Path.of(request.get("dir").getAsString());
+                    server.openWorld(folder);
+                    level.openWorld(folder);
+                    notes.add("mods' data kept in " + folder);
+                }
                 case "will_destroy" -> {
                     // A player starts breaking the block (ServerPlayerGameMode.destroyBlock):
                     // the block's own playerWillDestroy, as a double block removes its other half.
@@ -120,7 +127,25 @@ public final class Bridge {
                             pos(request.getAsJsonArray("neighbour_pos")), parse(request.get("neighbour").getAsString()), random);
                     done.addProperty("state", BlockStateParser.serialize(updated));
                 }
+                case "neighbor" -> {
+                    BlockPos pos = pos(request.getAsJsonArray("pos"));
+                    BlockState state = parse(request.get("state").getAsString());
+                    net.minecraft.world.level.block.Block changed = BuiltInRegistries.BLOCK.getValue(
+                            net.minecraft.resources.Identifier.parse(request.get("changed").getAsString()));
+                    state.handleNeighborChanged(level, pos, changed, null, request.get("moved").getAsBoolean());
+                }
+                case "rules" -> {
+                    // The world's game rules, as Horizon has them (vanilla's and mods' own).
+                    var rules = level.getGameRules();
+                    for (var e : request.getAsJsonObject("rules").entrySet()) {
+                        var rule = BuiltInRegistries.GAME_RULE.getValue(net.minecraft.resources.Identifier.parse(e.getKey()));
+                        if (rule != null) {
+                            setRule(rules, rule, e.getValue().getAsString());
+                        }
+                    }
+                }
                 case "ping" -> done.addProperty("pong", true);
+                case "save" -> { }
                 case "tick" -> {
                     if (client != null) {
                         client.deliverToServer();
@@ -155,7 +180,11 @@ public final class Bridge {
         }
         try {
             server.save();
-        } catch (RuntimeException e) {
+            if (System.nanoTime() - lastBlockEntitySave > 5_000_000_000L || "save".equals(request.get("op").getAsString())) {
+                level.saveBlockEntities();
+                lastBlockEntitySave = System.nanoTime();
+            }
+        } catch (RuntimeException | java.io.IOException e) {
             done.addProperty("save_error", e.toString());
         }
 
@@ -300,6 +329,41 @@ public final class Bridge {
         toPlayers.add(m);
     }
 
+    /**
+     * An item entity the mods' code adds to the world (a block's drops, an item it throws):
+     * Horizon spawns it with the stack's full data, its motion and pickup delay.
+     */
+    void spawnItem(net.minecraft.world.entity.item.ItemEntity entity) {
+        var stack = entity.getItem();
+        if (stack.isEmpty()) {
+            return;
+        }
+        var encoded = ItemStack.CODEC.encodeStart(
+                HorizonExport.registries().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE), stack);
+        if (encoded.isError()) {
+            note("dropped " + stack + " left out: " + encoded.error().get().message());
+            return;
+        }
+        int delay = 10;
+        try {
+            java.lang.reflect.Field f = net.minecraft.world.entity.item.ItemEntity.class.getDeclaredField("pickupDelay");
+            f.setAccessible(true);
+            delay = f.getInt(entity);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // vanilla's default for a block's drop
+        }
+        var motion = entity.getDeltaMovement();
+        JsonObject m = object("kind", "item");
+        JsonArray at = new JsonArray();
+        at.add(entity.getX());
+        at.add(entity.getY());
+        at.add(entity.getZ());
+        m.add("at", at);
+        m.addProperty("nbt", "{Item:" + encoded.getOrThrow() + ",PickupDelay:" + delay + "s,Motion:["
+                + motion.x + "d," + motion.y + "d," + motion.z + "d]}");
+        toPlayers.add(m);
+    }
+
     /** A message a mod sends a player: Horizon shows it. */
     void tell(BridgePlayer player, String kind, net.minecraft.network.chat.Component message) {
         JsonObject m = object("player", player.getUUID());
@@ -402,6 +466,13 @@ public final class Bridge {
             return null;
         }
         return new int[] {a.get("block").getAsInt(), a.get("sky").getAsInt()};
+    }
+
+    private long lastBlockEntitySave;
+
+    private static <T> void setRule(net.minecraft.world.level.gamerules.GameRules rules,
+            net.minecraft.world.level.gamerules.GameRule<T> rule, String value) {
+        rule.deserialize(value).ifSuccess(v -> rules.set(rule, v, null));
     }
 
     /** True while world generation places a feature: its many writes are not noted. */

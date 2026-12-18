@@ -180,8 +180,8 @@ final class BridgeRegion extends WorldGenRegion {
 
     @Override
     public boolean addFreshEntity(Entity entity) {
-        world.bridge().note("world generation added " + entity.getType() + ", left out: entities are not bridged yet");
-        return false;
+        // World generation runs off the server's tick: an item waits for its next tick like the rest.
+        return world.addFreshEntity(entity);
     }
 
     @Override

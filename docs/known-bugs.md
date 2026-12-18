@@ -31,20 +31,27 @@ Bugs found while testing, with what is known about each. Newest first.
   2026). Blocks whose behaviour differs from their template run their own `tick` and `randomTick`
   in Copperbrew, with light from Horizon: a Biomes O' Plenty fir sapling grew into a fir by itself.
   Blocks that behave exactly as their template (fir leaves as spruce leaves) stay on Horizon's code.
-- **Decaying mod leaves fail to drop**: Minecraft's drop code needs the loot tables, which the
-  bridge doesn't load, and the items would need item entities in Horizon, which aren't bridged.
-  Fix: let Horizon do the drops (remove the block with drops through Horizon) or bridge loot
-  tables and item entities.
-- **Mods read vanilla's default game rules**, not Horizon's (a vine spreading checks one).
-- **Neighbour changes (`neighborChanged`) of mod blocks are not bridged yet**: redstone-like mod
-  blocks would use their template's.
+- **Fixed: decaying mod leaves fail to drop** (fixed 18 December 2026). The bridge loads the loot
+  tables from the mods' and vanilla's data as a server does, and item entities the mods' code adds
+  are summoned in Horizon with their full item data, motion and pickup delay. Loot rolls use random
+  sequences seeded from 0, not the world's seed (Horizon's seed is not passed yet).
+- **Fixed: mods read vanilla's default game rules** (fixed 18 December 2026): Horizon's rules are
+  sent when a world opens and whenever one changes. Tested: with `block_drops` off, decaying mod
+  leaves drop nothing.
+- **Neighbour changes (`neighborChanged`) run the mod block's own code** (18 December 2026), but
+  Horizon hands that hook a read-only level, so blocks the code writes there are made at the end of
+  the server tick, not at once. None of Waystones, Balm or Biomes O' Plenty uses `neighborChanged`,
+  so its effect is untested.
 - **Bone meal before the bridge is ready, and on the client's prediction, waits for Copperbrew.**
   Each bone meal asks Copperbrew three questions; a slow answer stalls that tick.
 - **Biomes O' Plenty's blood and liquid null blocks have no item** in Horizon: Horizon makes a
   block's item from its template's, and water has none, so the export leaves those two items out.
-- **Block entity data is not kept in Horizon.** Copperbrew holds the mods' block entities in memory,
-  so a waystone's block-side data is gone after Horizon restarts (Waystones' own list of waystones is
-  saved in `waystones.dat` and survives).
+- **Fixed: block entity data is not kept** (fixed 18 December 2026). The mods' block entities and
+  saved data are kept in the world's own folder (`<world>/copperbrew/`), so they travel with the
+  world and its backups; written every 5 seconds of activity and when the world closes. Tested: a
+  waystone keeps its id across a restart of the game. Horizon itself does not hold this data.
+- **Block entities of vanilla blocks a mod's feature places stay in Copperbrew**: a Biomes O'
+  Plenty tree's beehive keeps its bees only on the Java side, so Horizon's beehive is empty.
 - **Mods' world generation is slow** (seen by the owner, 18 December 2026, Biomes O' Plenty). A mod's
   own features (trees, decorations) run in Copperbrew, one at a time across Horizon's worldgen
   threads, and every block a feature reads or writes is a round trip over the pipe; the game ran at
@@ -53,8 +60,8 @@ Bugs found while testing, with what is known about each. Newest first.
 - **Later updates a mod's feature asks for during world generation are dropped**: Horizon's
   worldgen context has no way to schedule them, so leaves placed by a mod's tree don't settle until
   something else updates them.
-- **Entities a mod's feature adds during world generation are left out** (logged), as are those it
-  adds anywhere else: entities are not bridged yet.
+- **Entities other than items that the mods add are left out** (logged), during world generation
+  and anywhere else: mobs and other entities are not bridged yet.
 - **A mod's own tint source that mixes biome colours in its own way** (not just grass, foliage, dry
   foliage, water or a fixed colour) is drawn with its colour without a world, with a warning in the
   export. None of the tested mods has one.

@@ -628,6 +628,17 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
             }
             continue;
         }
+        if kind == "item" {
+            // An item entity the mods' code added (a block's drops): summoned with the stack's
+            // full data, its motion and pickup delay, as the mod's code made it.
+            let at = &item["at"];
+            let (x, y, z) = (at[0].as_f64().unwrap_or(0.0), at[1].as_f64().unwrap_or(0.0), at[2].as_f64().unwrap_or(0.0));
+            let line = format!("summon minecraft:item {x} {y} {z} {}", item["nbt"].as_str().unwrap_or("{}"));
+            if !host.commands().run_command(&line) {
+                log(&format!("Horizon could not spawn a dropped item: {line}"));
+            }
+            continue;
+        }
         let Some(player) = item["player"].as_str().and_then(parse_uuid).and_then(|u| host.player(u)) else {
             continue;
         };
@@ -683,6 +694,10 @@ struct Clicked;
 /// and settings): its scheduled ticks, random ticks and shape updates run its own code.
 struct Behaving;
 
+/// Block writes the mods' code made inside a hook whose level is read only, made at the end of
+/// the server tick.
+static DEFERRED: std::sync::Mutex<Vec<([i32; 3], String, mod_api::BlockUpdateFlags)>> = std::sync::Mutex::new(Vec::new());
+
 /// The level of a shape update: read only, with ticks.
 struct TicksBlocks<'a>(&'a mut dyn mod_api::LevelTicksHost);
 
@@ -696,8 +711,14 @@ impl Blocks for TicksBlocks<'_> {
         self.0.state_string(state)
     }
 
-    fn set(&mut self, _pos: [i32; 3], _name: &str, _flags: mod_api::BlockUpdateFlags) -> bool {
-        false
+    /// Horizon hands this hook a level it may only read, but a mod's own `neighborChanged` writes
+    /// blocks in Java (a block breaking when its support goes, a lamp turning on): the write is
+    /// kept and made at the end of this server tick, through Horizon's own block writes.
+    fn set(&mut self, pos: [i32; 3], name: &str, flags: mod_api::BlockUpdateFlags) -> bool {
+        if let Ok(mut writes) = DEFERRED.lock() {
+            writes.push((pos, name.to_owned(), flags));
+        }
+        true
     }
 
     fn schedule(&mut self, pos: [i32; 3], fluid: bool, id: &str, delay: i32) -> bool {
@@ -733,6 +754,27 @@ impl BlockPart for Behaving {
             Some(_) => Flow::Cancel,
             None => Flow::Continue,
         }
+    }
+
+    /// A neighbour changed: the block's own `neighborChanged` runs (a waystone's half, a mod's
+    /// redstone part); its writes are made at the end of the tick.
+    fn neighbor_changed(&self, level: &mut dyn mod_api::LevelTicksHost, event: &mut mod_api::NeighborChangedEvent) {
+        let Some(state) = level.state_string(event.state) else {
+            return;
+        };
+        let changed = BLOCK_NAMES
+            .get()
+            .and_then(|names| names.iter().find(|(_, (key, _))| *key == event.changed))
+            .map(|(name, _)| name.clone())
+            .unwrap_or_else(|| "minecraft:air".to_owned());
+        let request = json!({
+            "op": "neighbor",
+            "pos": [event.pos.x, event.pos.y, event.pos.z],
+            "state": state,
+            "changed": changed,
+            "moved": event.moved,
+        });
+        call_level(&mut TicksBlocks(level), request);
     }
 
     fn update_shape(&self, level: &mut dyn mod_api::LevelTicksHost, event: &mut mod_api::UpdateShapeEvent) -> Option<mod_api::BlockState> {
@@ -1001,9 +1043,23 @@ impl Hooks for Mod {
         if matches!(event.phase, mod_api::ServerTickPhase::ServerTickStart { .. }) {
             return;
         }
+        let writes = DEFERRED.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default();
+        for (pos, name, flags) in writes {
+            ServerBlocks(host).set(pos, &name, flags);
+        }
         if PENDING.swap(false, Ordering::Relaxed) {
             call(host, json!({ "op": "tick" }));
         }
+    }
+
+    /// A game rule changed (`/gamerule`): the mods' code reads Horizon's value.
+    fn game_rule_changed(&self, host: &mut dyn ServerHost, event: &mut mod_api::GameRuleChangedEvent<'_>) {
+        let value = match event.value {
+            mod_api::GameRuleValue::Bool(b) => json!(b),
+            mod_api::GameRuleValue::Int(i) => json!(i),
+            _ => return,
+        };
+        call(host, json!({ "op": "rules", "rules": { event.rule: value } }));
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
@@ -1139,6 +1195,33 @@ impl Hooks for Mod {
             count += 1;
         }
         log(&format!("{count} blocks' tints declared"));
+    }
+
+    /// A world opened: the mods' saved data and block entities are kept in its folder
+    /// (`<world>/copperbrew/`), so they travel with the world and its backups.
+    fn server_started(&self, host: &mut dyn ServerHost, _: &mut mod_api::ServerStartedEvent) {
+        let Some(dir) = host.world_dir() else {
+            log("no world folder: the mods' data stays in the instance's copperbrew folder");
+            return;
+        };
+        let dir = dir.join("copperbrew");
+        call(host, json!({ "op": "world", "dir": dir.to_string_lossy() }));
+        // The mods' code reads the world's game rules, as Horizon has them.
+        let rules: serde_json::Map<String, Value> = host
+            .game_rules()
+            .into_iter()
+            .filter_map(|(id, value)| match value {
+                mod_api::GameRuleValue::Bool(b) => Some((id, json!(b))),
+                mod_api::GameRuleValue::Int(i) => Some((id, json!(i))),
+                _ => None,
+            })
+            .collect();
+        call(host, json!({ "op": "rules", "rules": rules }));
+    }
+
+    /// The world closes: the mods' data and block entities are written now.
+    fn server_stopping(&self, host: &mut dyn ServerHost, _: &mut mod_api::ServerStoppingEvent) {
+        call(host, json!({ "op": "save" }));
     }
 
     /// A player starts breaking a mod's block: the block's own `playerWillDestroy` (a double block
