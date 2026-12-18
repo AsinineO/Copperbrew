@@ -20,9 +20,29 @@ public final class Launch {
     public static void main(String[] args) {
         // Minecraft's bootstrap sends System.out to its log; the report goes to the real stdout.
         java.io.PrintStream out = System.out;
-        out.print(run());
-        out.flush();
+        String report = run();
+        if (!Boolean.getBoolean("copperbrew.bridge")) {
+            out.print(report);
+            out.flush();
+            return;
+        }
+        // Bridge mode: stdout carries the bridge's messages, so the report goes to stderr.
+        System.err.print(report);
+        System.err.flush();
+        try {
+            ClassLoader loader = gameLoader != null ? gameLoader : Launch.class.getClassLoader();
+            Class.forName("dev.copperbrew.fabric.game.Bridge", true, loader)
+                    .getMethod("serve", java.io.InputStream.class, java.io.PrintStream.class)
+                    .invoke(null, System.in, out);
+        } catch (Throwable e) {
+            StringBuilder why = new StringBuilder("FAILED  Horizon bridge\n");
+            describe(e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e, why);
+            System.err.print(why);
+            System.exit(1);
+        }
     }
+
+    private static ClassLoader gameLoader;
 
     /** Runs the entrypoints and returns a report, one line per entrypoint. */
     public static String run() {
@@ -31,6 +51,7 @@ public final class Launch {
         Sampler sampler = Sampler.startIfAsked();
         StringBuilder report = new StringBuilder();
         GameClassLoader game = GameClassLoader.fromProperty();
+        gameLoader = game;
         if (game != null) {
             Thread.currentThread().setContextClassLoader(game);
         }

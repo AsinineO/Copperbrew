@@ -1,0 +1,166 @@
+package dev.copperbrew.fabric.game;
+
+import java.util.HashMap;
+import java.util.Map;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.redstone.Orientation;
+
+/**
+ * A server level whose blocks are Horizon's: the Minecraft object a mod's code receives where
+ * Minecraft would pass its {@code ServerLevel}. Block reads and writes go to Horizon over the
+ * bridge; the mods' block entities live here, one per position, created by their block as
+ * Minecraft does.
+ *
+ * <p>It is never constructed: {@link #create} allocates it without running {@code ServerLevel}'s
+ * constructor, so every field Minecraft's own level code reads is empty. Each method a mod calls
+ * must therefore be answered here; one that is not fails with the exception that names it, which
+ * the bridge reports.
+ */
+public class BridgeLevel extends ServerLevel {
+    private Bridge bridge;
+    private Map<BlockPos, BlockEntity> blockEntities;
+    private RandomSource random;
+    private BridgeChunks chunks;
+
+    @SuppressWarnings("unused")
+    private BridgeLevel() {
+        super(null, null, null, null, null, null, false, 0L, null, false);
+        throw new AssertionError("allocated by BridgeLevel.create, never constructed");
+    }
+
+    static BridgeLevel create(Bridge bridge) throws ReflectiveOperationException {
+        BridgeLevel level = Allocate.instance(BridgeLevel.class);
+        level.chunks = BridgeChunks.create(level);
+        level.bridge = bridge;
+        level.blockEntities = new HashMap<>();
+        level.random = RandomSource.create();
+        return level;
+    }
+
+    @Override
+    public BlockState getBlockState(BlockPos pos) {
+        return bridge.blockState(pos);
+    }
+
+    @Override
+    public FluidState getFluidState(BlockPos pos) {
+        return getBlockState(pos).getFluidState();
+    }
+
+    @Override
+    public boolean setBlock(BlockPos pos, BlockState state, int flags, int recursionLeft) {
+        BlockState old = getBlockState(pos);
+        if (old == state) {
+            return false;
+        }
+        if (old.getBlock() != state.getBlock() || !state.hasBlockEntity()) {
+            blockEntities.remove(pos.immutable());
+        }
+        return bridge.setBlock(pos, state, flags);
+    }
+
+    @Override
+    public boolean removeBlock(BlockPos pos, boolean moved) {
+        return setBlock(pos, getFluidState(pos).createLegacyBlock(), 3, 512);
+    }
+
+    @Override
+    public BlockEntity getBlockEntity(BlockPos pos) {
+        BlockPos key = pos.immutable();
+        BlockEntity entity = blockEntities.get(key);
+        if (entity != null) {
+            return entity;
+        }
+        BlockState state = getBlockState(key);
+        Block block = state.getBlock();
+        if (block instanceof EntityBlock entityBlock) {
+            entity = entityBlock.newBlockEntity(key, state);
+            if (entity != null) {
+                entity.setLevel(this);
+                blockEntities.put(key, entity);
+            }
+        }
+        return entity;
+    }
+
+    @Override
+    public boolean isClientSide() {
+        return false;
+    }
+
+    @Override
+    public MinecraftServer getServer() {
+        return bridge.server();
+    }
+
+    @Override
+    public net.minecraft.world.level.storage.SavedDataStorage getDataStorage() {
+        return bridge.server().getDataStorage();
+    }
+
+    @Override
+    public ResourceKey<Level> dimension() {
+        return Level.OVERWORLD;
+    }
+
+    @Override
+    public RandomSource getRandom() {
+        return random;
+    }
+
+    @Override
+    public RegistryAccess registryAccess() {
+        return RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+    }
+
+    @Override
+    public net.minecraft.server.level.ServerChunkCache getChunkSource() {
+        return chunks;
+    }
+
+    /** A mod changed a block entity and wants players to see it. */
+    void blockEntitySynced(BlockPos pos) {
+        bridge.note("block entity changed at " + pos.toShortString());
+    }
+
+    /** Horizon asks only about loaded positions. */
+    @Override
+    public boolean hasChunk(int chunkX, int chunkZ) {
+        return true;
+    }
+
+    // Updates Horizon makes itself when a block changes there.
+    @Override
+    public void updateNeighbourForOutputSignal(BlockPos pos, Block block) {
+    }
+
+    @Override
+    public void sendBlockUpdated(BlockPos pos, BlockState oldState, BlockState newState, int flags) {
+    }
+
+    @Override
+    public void blockEntityChanged(BlockPos pos) {
+    }
+
+    @Override
+    public void updateNeighborsAt(BlockPos pos, Block block, Orientation orientation) {
+    }
+
+    @Override
+    public void playSound(net.minecraft.world.entity.Entity except, BlockPos pos, net.minecraft.sounds.SoundEvent sound,
+            net.minecraft.sounds.SoundSource source, float volume, float pitch) {
+        bridge.note("sound " + BuiltInRegistries.SOUND_EVENT.getKey(sound) + " at " + pos.toShortString());
+    }
+}

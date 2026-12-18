@@ -78,7 +78,7 @@ public final class HorizonExport {
     private final Set<String> modComponents = new TreeSet<>();
 
     private HorizonExport() {
-        bindComponents();
+        bindComponents(warnings);
         for (Block block : BuiltInRegistries.BLOCK) {
             Identifier id = BuiltInRegistries.BLOCK.getKey(block);
             if (!id.getNamespace().equals("minecraft")) {
@@ -104,9 +104,9 @@ public final class HorizonExport {
      * name them.
      */
     @SuppressWarnings("deprecation")
-    private void bindComponents() {
-        if (Items.STICK.builtInRegistryHolder().areComponentsBound()) {
-            return;
+    static synchronized net.minecraft.core.HolderLookup.Provider bindComponents(List<String> warnings) {
+        if (bound != null) {
+            return bound;
         }
         net.minecraft.core.HolderLookup.Provider lookup;
         try {
@@ -119,10 +119,16 @@ public final class HorizonExport {
             warnings.add("vanilla data registries not built (" + e + "); components bound with built-in registries only");
             lookup = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
         }
-        for (var pending : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(lookup)) {
-            pending.apply();
+        if (!Items.STICK.builtInRegistryHolder().areComponentsBound()) {
+            for (var pending : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(lookup)) {
+                pending.apply();
+            }
         }
+        bound = lookup;
+        return lookup;
     }
+
+    private static net.minecraft.core.HolderLookup.Provider bound;
 
     /** Writes the export to {@code path}; returns a one-line summary for the start report. */
     public static String write(String path) throws IOException {

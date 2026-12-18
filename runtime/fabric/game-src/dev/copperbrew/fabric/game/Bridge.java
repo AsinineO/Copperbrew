@@ -1,0 +1,207 @@
+package dev.copperbrew.fabric.game;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.PrintStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.commands.arguments.blocks.BlockStateParser;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+
+/**
+ * The Java end of the Horizon bridge: Horizon's Copperbrew mod sends the moments a mod's block or
+ * item takes part in (placed, used), and this runs the mod's own method for it against a
+ * {@link BridgeLevel}, whose block reads and writes come back to Horizon as questions before the
+ * answer.
+ *
+ * <p>One JSON object a line. Horizon writes requests to stdin: {@code {"op":"placed","pos":[x,y,z],
+ * "state":"waystones:waystone[...]","item":"waystones:waystone","count":1}}. This writes to stdout,
+ * each line starting with {@link #MARK} so the game's own printing never mixes in: questions
+ * ({@code {"q":"get","pos":[...]}}, answered {@code {"state":"..."}}; {@code {"q":"set","pos":[...],
+ * "state":"...","flags":3}}, answered {@code {"ok":true}}), then {@code {"done":true,...}} with the
+ * result, what the mod's code did, and the exception it threw, if any.
+ */
+public final class Bridge {
+    public static final String MARK = "\u0001cb ";
+    private static final Gson GSON = new Gson();
+
+    private final BufferedReader in;
+    private final PrintStream out;
+    private final BridgeLevel level;
+    private final BridgeServer server;
+    private final List<String> notes = new ArrayList<>();
+
+    private Bridge(InputStream in, PrintStream out) throws Exception {
+        this.in = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        this.out = out;
+        var lookup = HorizonExport.bindComponents(new ArrayList<>());
+        this.level = BridgeLevel.create(this);
+        String folder = System.getProperty("copperbrew.bridge.data",
+                System.getProperty("copperbrew.gameDir", ".") + "/copperbrew-bridge");
+        this.server = BridgeServer.create(level, java.nio.file.Path.of(folder), lookup);
+    }
+
+    /** Serves Horizon until stdin closes. */
+    public static void serve(InputStream in, PrintStream out) throws Exception {
+        Bridge bridge = new Bridge(in, out);
+        bridge.send(object("ready", true));
+        String line;
+        while ((line = bridge.in.readLine()) != null) {
+            if (!line.isBlank()) {
+                bridge.handle(JsonParser.parseString(line).getAsJsonObject());
+            }
+        }
+    }
+
+    private void handle(JsonObject request) {
+        notes.clear();
+        JsonObject done = object("done", true);
+        try {
+            String op = request.get("op").getAsString();
+            switch (op) {
+                case "placed" -> placed(request, done);
+                case "use" -> use(request, done);
+                case "ping" -> done.addProperty("pong", true);
+                default -> throw new IllegalArgumentException("unknown op " + op);
+            }
+        } catch (Throwable e) {
+            StringWriter trace = new StringWriter();
+            e.printStackTrace(new PrintWriter(trace));
+            done.addProperty("error", e.toString());
+            done.addProperty("trace", trace.toString());
+        }
+        try {
+            server.save();
+        } catch (RuntimeException e) {
+            done.addProperty("save_error", e.toString());
+        }
+        JsonArray notesOut = new JsonArray();
+        notes.forEach(notesOut::add);
+        done.add("notes", notesOut);
+        send(done);
+    }
+
+    /** A block item placed its block: the block's {@code setPlacedBy}, as {@code BlockItem.place} calls it. */
+    private void placed(JsonObject request, JsonObject done) {
+        BlockPos pos = pos(request.getAsJsonArray("pos"));
+        BlockState state = parse(request.get("state").getAsString());
+        ItemStack stack = stack(request);
+        state.getBlock().setPlacedBy(level, pos, state, null, stack);
+        done.addProperty("state", BlockStateParser.serialize(level.getBlockState(pos)));
+    }
+
+    /** A player used the block with an empty hand: the block's {@code useWithoutItem}. */
+    private void use(JsonObject request, JsonObject done) {
+        BlockPos pos = pos(request.getAsJsonArray("pos"));
+        BlockState state = parse(request.get("state").getAsString());
+        BlockHitResult hit = new BlockHitResult(net.minecraft.world.phys.Vec3.atCenterOf(pos), net.minecraft.core.Direction.UP, pos, false);
+        InteractionResult result = state.useWithoutItem(level, null, hit);
+        done.addProperty("result", String.valueOf(result));
+    }
+
+    BlockState blockState(BlockPos pos) {
+        JsonObject q = object("q", "get");
+        q.add("pos", pos(pos));
+        JsonObject answer = ask(q);
+        JsonElement state = answer.get("state");
+        return state == null || state.isJsonNull() ? net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()
+                : parse(state.getAsString());
+    }
+
+    boolean setBlock(BlockPos pos, BlockState state, int flags) {
+        JsonObject q = object("q", "set");
+        q.add("pos", pos(pos));
+        q.addProperty("state", BlockStateParser.serialize(state));
+        q.addProperty("flags", flags);
+        notes.add("set " + pos.toShortString() + " " + BlockStateParser.serialize(state));
+        JsonElement ok = ask(q).get("ok");
+        return ok != null && ok.getAsBoolean();
+    }
+
+    MinecraftServer server() {
+        return server;
+    }
+
+    void note(String what) {
+        notes.add(what);
+    }
+
+    private JsonObject ask(JsonObject question) {
+        send(question);
+        try {
+            String line = in.readLine();
+            if (line == null) {
+                throw new IllegalStateException("Horizon closed the bridge");
+            }
+            return JsonParser.parseString(line).getAsJsonObject();
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    private void send(JsonObject message) {
+        out.print(MARK + GSON.toJson(message) + "\n");
+        out.flush();
+    }
+
+    private static BlockState parse(String state) {
+        try {
+            return BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, state, false).blockState();
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
+            throw new IllegalArgumentException("not a block state Minecraft knows: " + state, e);
+        }
+    }
+
+    private static ItemStack stack(JsonObject request) {
+        JsonElement item = request.get("item");
+        if (item == null) {
+            return ItemStack.EMPTY;
+        }
+        int count = request.has("count") ? request.get("count").getAsInt() : 1;
+        return new ItemStack(BuiltInRegistries.ITEM.getValue(Identifier.parse(item.getAsString())), count);
+    }
+
+    private static BlockPos pos(JsonArray a) {
+        return new BlockPos(a.get(0).getAsInt(), a.get(1).getAsInt(), a.get(2).getAsInt());
+    }
+
+    private static JsonArray pos(BlockPos p) {
+        JsonArray a = new JsonArray();
+        a.add(p.getX());
+        a.add(p.getY());
+        a.add(p.getZ());
+        return a;
+    }
+
+    private static JsonObject object(String key, Object value) {
+        JsonObject o = new JsonObject();
+        if (value instanceof Boolean b) {
+            o.addProperty(key, b);
+        } else {
+            o.addProperty(key, String.valueOf(value));
+        }
+        return o;
+    }
+
+    static Block block(String id) {
+        return BuiltInRegistries.BLOCK.getValue(Identifier.parse(id));
+    }
+}

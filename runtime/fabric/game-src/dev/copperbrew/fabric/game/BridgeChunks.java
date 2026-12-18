@@ -1,0 +1,41 @@
+package dev.copperbrew.fabric.game;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.world.level.Level;
+
+/**
+ * The chunk source of a {@link BridgeLevel}. Horizon holds the chunks; mods reach this to tell
+ * players about a change ({@code blockChanged}, which Balm's block-entity sync calls), which the
+ * bridge passes on.
+ */
+public class BridgeChunks extends ServerChunkCache {
+    private BridgeLevel level;
+
+    @SuppressWarnings("unused")
+    private BridgeChunks() {
+        super(null, null, null, null, null, null, 0, 0, false, null);
+        throw new AssertionError("allocated, never constructed");
+    }
+
+    static BridgeChunks create(BridgeLevel level) throws ReflectiveOperationException {
+        BridgeChunks chunks = Allocate.instance(BridgeChunks.class);
+        chunks.level = level;
+        return chunks;
+    }
+
+    @Override
+    public boolean hasChunk(int x, int z) {
+        return true;
+    }
+
+    @Override
+    public Level getLevel() {
+        return level;
+    }
+
+    @Override
+    public void blockChanged(BlockPos pos) {
+        level.blockEntitySynced(pos);
+    }
+}
