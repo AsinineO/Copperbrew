@@ -94,6 +94,32 @@ public final class Bridge {
                 case "bonemeal_success" -> bonemealSuccess(request, done);
                 case "bonemeal" -> bonemeal(request, done);
                 case "feature" -> feature(request, done);
+                case "will_destroy" -> {
+                    // A player starts breaking the block (ServerPlayerGameMode.destroyBlock):
+                    // the block's own playerWillDestroy, as a double block removes its other half.
+                    BlockPos pos = pos(request.getAsJsonArray("pos"));
+                    BlockState state = parse(request.get("state").getAsString());
+                    BridgePlayer breaker = player(request);
+                    if (breaker != null) {
+                        state.getBlock().playerWillDestroy(level, pos, state, breaker);
+                    }
+                }
+                case "block_tick" -> {
+                    BlockPos pos = pos(request.getAsJsonArray("pos"));
+                    parse(request.get("state").getAsString()).tick(level, pos, random);
+                }
+                case "random_tick" -> {
+                    BlockPos pos = pos(request.getAsJsonArray("pos"));
+                    parse(request.get("state").getAsString()).randomTick(level, pos, random);
+                }
+                case "shape" -> {
+                    BlockPos pos = pos(request.getAsJsonArray("pos"));
+                    BlockState state = parse(request.get("state").getAsString());
+                    var direction = net.minecraft.core.Direction.byName(request.get("direction").getAsString());
+                    BlockState updated = state.updateShape(level, level, pos, direction,
+                            pos(request.getAsJsonArray("neighbour_pos")), parse(request.get("neighbour").getAsString()), random);
+                    done.addProperty("state", BlockStateParser.serialize(updated));
+                }
                 case "ping" -> done.addProperty("pong", true);
                 case "tick" -> {
                     if (client != null) {
@@ -132,6 +158,7 @@ public final class Bridge {
         } catch (RuntimeException e) {
             done.addProperty("save_error", e.toString());
         }
+
         JsonArray notesOut = new JsonArray();
         notes.forEach(notesOut::add);
         done.add("notes", notesOut);
@@ -366,6 +393,17 @@ public final class Bridge {
         return server;
     }
 
+    /** The block and sky light at {@code pos} in the world Horizon answers for, or null where it can't say. */
+    int[] light(BlockPos pos) {
+        JsonObject q = object("q", "light");
+        q.add("pos", pos(pos));
+        JsonObject a = ask(q);
+        if (!a.has("block") || a.get("block").isJsonNull()) {
+            return null;
+        }
+        return new int[] {a.get("block").getAsInt(), a.get("sky").getAsInt()};
+    }
+
     /** True while world generation places a feature: its many writes are not noted. */
     private boolean quiet;
 
@@ -404,11 +442,33 @@ public final class Bridge {
     private JsonObject ask(JsonObject question) {
         send(question);
         try {
-            String line = in.readLine();
-            if (line == null) {
-                throw new IllegalStateException("Horizon closed the bridge");
+            while (true) {
+                String line = in.readLine();
+                if (line == null) {
+                    throw new IllegalStateException("Horizon closed the bridge");
+                }
+                JsonObject message = JsonParser.parseString(line).getAsJsonObject();
+                if (!message.has("op")) {
+                    return message;
+                }
+                // Horizon's answer set off a hook of a bridged block (a neighbour's shape update
+                // after a write): a request inside this one. It is served at once; what this
+                // request has gathered so far is kept apart from it.
+                List<String> outerNotes = new ArrayList<>(notes);
+                List<String> outerProblems = new ArrayList<>(problems);
+                JsonArray outerPlayers = toPlayers.deepCopy();
+                boolean outerQuiet = quiet;
+                handle(message);
+                notes.clear();
+                notes.addAll(outerNotes);
+                problems.clear();
+                problems.addAll(outerProblems);
+                while (!toPlayers.isEmpty()) {
+                    toPlayers.remove(0);
+                }
+                toPlayers.addAll(outerPlayers);
+                quiet = outerQuiet;
             }
-            return JsonParser.parseString(line).getAsJsonObject();
         } catch (IOException e) {
             throw new java.io.UncheckedIOException(e);
         }

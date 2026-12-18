@@ -40,6 +40,8 @@ struct Link {
 static LINK: OnceLock<Mutex<Option<Link>>> = OnceLock::new();
 /// Every block's key and property names, by name (from the export), for naming the states world
 /// generation hands the bridge.
+/// The mods' blocks the bridge runs code for, by name.
+static BRIDGED: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
 static BLOCK_NAMES: OnceLock<std::collections::HashMap<String, (mod_api::BlockKey, Vec<String>)>> = OnceLock::new();
 /// The id Horizon knows the mods' screen by while one is open.
 const SCREEN: &str = "copperbrew_bridge";
@@ -120,11 +122,15 @@ impl Link {
 
 /// Sends `request` and answers Copperbrew's questions about the world until it is done.
 fn call(host: &mut dyn ServerHost, request: Value) -> Option<Value> {
-    let mut guard = LINK.get()?.lock().ok()?;
-    let link = guard.as_mut()?;
-    link.wait_ready()?;
-    let answer = exchange(link, Some(&mut ServerBlocks(&mut *host)), &request)?;
-    drop(guard);
+    let answer = match nested_link() {
+        Some(link) => exchange(link, Some(&mut ServerBlocks(&mut *host)), &request)?,
+        None => {
+            let mut guard = LINK.get()?.lock().ok()?;
+            let link = guard.as_mut()?;
+            link.wait_ready()?;
+            exchange(link, Some(&mut ServerBlocks(&mut *host)), &request)?
+        }
+    };
     let mut items: Vec<Value> = std::mem::take(&mut *UNDELIVERED.lock().ok()?);
     items.extend(answer["players"].as_array().cloned().unwrap_or_default());
     deliver(host, &Value::Array(items));
@@ -134,10 +140,15 @@ fn call(host: &mut dyn ServerHost, request: Value) -> Option<Value> {
 /// A call from a block hook, answering questions from the level it was handed; what the mods did
 /// to players waits for the next server tick.
 fn call_level(blocks: &mut dyn Blocks, request: Value) -> Option<Value> {
-    let mut guard = LINK.get()?.lock().ok()?;
-    let link = guard.as_mut()?;
-    link.wait_ready()?;
-    let answer = exchange(link, Some(blocks), &request)?;
+    let answer = match nested_link() {
+        Some(link) => exchange(link, Some(blocks), &request)?,
+        None => {
+            let mut guard = LINK.get()?.lock().ok()?;
+            let link = guard.as_mut()?;
+            link.wait_ready()?;
+            exchange(link, Some(blocks), &request)?
+        }
+    };
     if let Some(items) = answer["players"].as_array() {
         if let Ok(mut undelivered) = UNDELIVERED.lock() {
             undelivered.extend(items.iter().cloned());
@@ -169,6 +180,21 @@ fn call_client(request: Value) -> Option<Value> {
     Some(answer)
 }
 
+thread_local! {
+    /// The link while this thread answers one of Copperbrew's questions inside `exchange`: a hook
+    /// Horizon runs while answering (a neighbour's shape update after a write) sends its request
+    /// on the same link, and Copperbrew serves it inside the one it is in.
+    static NESTED: std::cell::Cell<*mut Link> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// The link this thread is answering a question on, if any.
+fn nested_link() -> Option<&'static mut Link> {
+    let link = NESTED.with(|nested| nested.get());
+    // Safety: set only by `exchange` on this thread, around `answer_question`, while `exchange`
+    // itself does not touch the link; cleared before it does again.
+    unsafe { link.as_mut() }
+}
+
 /// One request and its answer; Copperbrew's questions about the world are answered from the
 /// server's level when there is a server at hand, else as if nothing were there.
 fn exchange(link: &mut Link, mut host: Option<&mut dyn Blocks>, request: &Value) -> Option<Value> {
@@ -197,7 +223,12 @@ fn exchange(link: &mut Link, mut host: Option<&mut dyn Blocks>, request: &Value)
             return Some(message);
         }
         let answer = match host.as_deref_mut() {
-            Some(host) => answer_question(host, &message),
+            Some(host) => {
+                let outer = NESTED.with(|nested| nested.replace(link as *mut Link));
+                let answer = answer_question(host, &message);
+                NESTED.with(|nested| nested.set(outer));
+                answer
+            }
             None => match message["q"].as_str() {
                 Some("get") => json!({ "state": null }),
                 _ => json!({ "ok": false }),
@@ -232,6 +263,10 @@ trait Blocks {
     /// handed to this call cannot schedule.
     fn schedule(&mut self, _pos: [i32; 3], _fluid: bool, _id: &str, _delay: i32) -> bool {
         false
+    }
+    /// The block and sky light at `pos`, where the level handed to this call can say.
+    fn light(&mut self, _pos: [i32; 3]) -> Option<(i32, i32)> {
+        None
     }
     /// The first free Y above heightmap `kind` (vanilla's name, `WORLD_SURFACE_WG`) at (x, z),
     /// where the level handed to this call can say.
@@ -274,6 +309,10 @@ impl Blocks for ServerBlocks<'_> {
 struct LevelBlocks<'a>(&'a mut dyn mod_api::LevelWriteHost);
 
 impl Blocks for LevelBlocks<'_> {
+    fn light(&mut self, pos: [i32; 3]) -> Option<(i32, i32)> {
+        Some((self.0.brightness(mod_api::LightLayer::Block, pos), self.0.brightness(mod_api::LightLayer::Sky, pos)))
+    }
+
     fn get(&mut self, pos: [i32; 3]) -> Option<String> {
         let state = self.0.block_state(pos)?;
         self.0.state_string(state)
@@ -305,6 +344,10 @@ impl Blocks for LevelBlocks<'_> {
 struct ReadBlocks<'a>(&'a dyn mod_api::LevelHost);
 
 impl Blocks for ReadBlocks<'_> {
+    fn light(&mut self, pos: [i32; 3]) -> Option<(i32, i32)> {
+        Some((self.0.brightness(mod_api::LightLayer::Block, pos), self.0.brightness(mod_api::LightLayer::Sky, pos)))
+    }
+
     fn get(&mut self, pos: [i32; 3]) -> Option<String> {
         let state = self.0.block_state(pos)?;
         self.0.state_string(state)
@@ -318,6 +361,10 @@ impl Blocks for ReadBlocks<'_> {
 fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
     if message["q"].as_str() == Some("section") {
         return section(blocks, &message["at"]);
+    }
+    if message["q"].as_str() == Some("light") {
+        let light = position(&message["pos"]).and_then(|pos| blocks.light(pos));
+        return json!({ "block": light.map(|l| l.0), "sky": light.map(|l| l.1) });
     }
     if message["q"].as_str() == Some("height") {
         let (x, z) = (message["x"].as_i64().unwrap_or(0) as i32, message["z"].as_i64().unwrap_or(0) as i32);
@@ -631,6 +678,82 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
 /// A bridged block: right-clicking it with an empty hand runs its own `useWithoutItem`; bone meal
 /// runs its own `isValidBonemealTarget` and `performBonemeal`.
 struct Clicked;
+
+/// A mod block that behaves differently from its template (the export compares their classes
+/// and settings): its scheduled ticks, random ticks and shape updates run its own code.
+struct Behaving;
+
+/// The level of a shape update: read only, with ticks.
+struct TicksBlocks<'a>(&'a mut dyn mod_api::LevelTicksHost);
+
+impl Blocks for TicksBlocks<'_> {
+    fn light(&mut self, pos: [i32; 3]) -> Option<(i32, i32)> {
+        Some((self.0.brightness(mod_api::LightLayer::Block, pos), self.0.brightness(mod_api::LightLayer::Sky, pos)))
+    }
+
+    fn get(&mut self, pos: [i32; 3]) -> Option<String> {
+        let state = self.0.block_state(pos)?;
+        self.0.state_string(state)
+    }
+
+    fn set(&mut self, _pos: [i32; 3], _name: &str, _flags: mod_api::BlockUpdateFlags) -> bool {
+        false
+    }
+
+    fn schedule(&mut self, pos: [i32; 3], fluid: bool, id: &str, delay: i32) -> bool {
+        if fluid {
+            return self.0.schedule_fluid_tick(pos, id, delay);
+        }
+        match self.0.block_state_id(id) {
+            Some(state) => self.0.schedule_block_tick(pos, state.block(), delay),
+            None => false,
+        }
+    }
+}
+
+#[mod_api::horizon_part]
+impl BlockPart for Behaving {
+    fn tick_block(&self, level: &mut dyn mod_api::LevelWriteHost, event: &mut mod_api::TickBlockEvent) -> Flow {
+        let Some(state) = level.state_string(event.state) else {
+            return Flow::Continue;
+        };
+        let request = json!({ "op": "block_tick", "pos": [event.pos.x, event.pos.y, event.pos.z], "state": state });
+        match call_level(&mut LevelBlocks(level), request) {
+            Some(_) => Flow::Cancel,
+            None => Flow::Continue,
+        }
+    }
+
+    fn random_tick(&self, level: &mut dyn mod_api::LevelWriteHost, event: &mut mod_api::RandomTickEvent) -> Flow {
+        let Some(state) = level.state_string(event.state) else {
+            return Flow::Continue;
+        };
+        let request = json!({ "op": "random_tick", "pos": [event.pos.x, event.pos.y, event.pos.z], "state": state });
+        match call_level(&mut LevelBlocks(level), request) {
+            Some(_) => Flow::Cancel,
+            None => Flow::Continue,
+        }
+    }
+
+    fn update_shape(&self, level: &mut dyn mod_api::LevelTicksHost, event: &mut mod_api::UpdateShapeEvent) -> Option<mod_api::BlockState> {
+        let state = level.state_string(event.state)?;
+        let neighbour = level.state_string(event.neighbour)?;
+        let request = json!({
+            "op": "shape",
+            "pos": [event.pos.x, event.pos.y, event.pos.z],
+            "state": state,
+            "direction": format!("{:?}", event.direction).to_lowercase(),
+            "neighbour_pos": [event.neighbour_pos.x, event.neighbour_pos.y, event.neighbour_pos.z],
+            "neighbour": neighbour,
+        });
+        let answer = call_level(&mut TicksBlocks(level), request)?;
+        let updated = answer["state"].as_str()?;
+        if updated == state {
+            return Some(event.state);
+        }
+        level.block_state_id(updated)
+    }
+}
 
 #[mod_api::horizon_part]
 impl BlockPart for Clicked {
@@ -1018,6 +1141,24 @@ impl Hooks for Mod {
         log(&format!("{count} blocks' tints declared"));
     }
 
+    /// A player starts breaking a mod's block: the block's own `playerWillDestroy` (a double block
+    /// removing its other half) runs before Horizon destroys it.
+    fn break_block(&self, host: &mut dyn ServerHost, event: &mut mod_api::BreakBlockEvent<'_>) -> Flow {
+        let Some(state) = host.block_state_string(event.state) else {
+            return Flow::Continue;
+        };
+        let block = state.split('[').next().unwrap_or_default();
+        if !BRIDGED.get().is_some_and(|bridged| bridged.contains(block)) {
+            return Flow::Continue;
+        }
+        let Some(player) = host.players().acting_player() else {
+            return Flow::Continue;
+        };
+        let request = json!({ "op": "will_destroy", "pos": event.pos, "state": state, "player": player_json(host, player) });
+        call(host, request);
+        Flow::Continue
+    }
+
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         let config: Value = match serde_json::from_str(CONFIG) {
             Ok(config) => config,
@@ -1032,13 +1173,22 @@ impl Hooks for Mod {
             r.item_part(key, Placer);
             placed += 1;
         }
+        let _ = BRIDGED.set(
+            config["blocks"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        );
         let mut used = 0;
         for block in config["blocks"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let key = r.block_key(block);
             r.block_part(key, Clicked);
             used += 1;
         }
-        log(&format!("{placed} block items and {used} blocks bridged"));
+        let mut behaving = 0;
+        for block in config["own_behaviour"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let key = r.block_key(block);
+            r.block_part(key, Behaving);
+            behaving += 1;
+        }
+        log(&format!("{placed} block items and {used} blocks bridged; {behaving} run their own ticks and shape updates"));
         declare_biome_regions(r, &config);
         learn_block_names(r, &config);
         r.register_feature_type(

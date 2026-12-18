@@ -486,6 +486,9 @@ public final class HorizonExport {
         decl.addProperty("id", id.toString());
         decl.addProperty("template", BuiltInRegistries.BLOCK.getKey(template).toString());
         decl.addProperty("java_class", block.getClass().getName());
+        // Whether Horizon's template block behaves exactly as this block does (same class, same
+        // settings): then its ticks and shape updates stay in Horizon; else they run in Copperbrew.
+        decl.addProperty("java_own_behaviour", !sameBehaviour(block, template));
         boolean declared = template == Blocks.STONE && !props.isEmpty();
         if (declared) {
             JsonObject sp = new JsonObject();
@@ -605,6 +608,33 @@ public final class HorizonExport {
      * The vanilla block with the nearest class in the mod block's hierarchy whose state
      * properties are the same names with the same values; {@code minecraft:stone} if none.
      */
+    /**
+     * Whether {@code block} behaves as {@code template}: the same class, and every field its
+     * classes below {@link Block} declare holds an equal value (a sapling's tree, a leaf block's
+     * particles). Block properties (hardness, sounds...) are Horizon's declaration, not behaviour.
+     */
+    private static boolean sameBehaviour(Block block, Block template) {
+        if (block.getClass() != template.getClass()) {
+            return false;
+        }
+        for (Class<?> c = block.getClass(); c != Block.class && c != null; c = c.getSuperclass()) {
+            for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                    continue;
+                }
+                try {
+                    f.setAccessible(true);
+                    if (!java.util.Objects.equals(f.get(block), f.get(template))) {
+                        return false;
+                    }
+                } catch (ReflectiveOperationException | RuntimeException e) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     private Block template(Block block, List<Property<?>> props) {
         Map<String, List<String>> want = signature(props);
         for (Class<?> c = block.getClass(); c != null && Block.class.isAssignableFrom(c); c = c.getSuperclass()) {

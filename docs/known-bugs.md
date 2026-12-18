@@ -17,23 +17,27 @@ Bugs found while testing, with what is known about each. Newest first.
   update and a `native-build --update`, though `instance list` names the native build; the world then
   asks for the missing bridge. Workaround: `play --version native-7ec3f5b-…` (the name
   `native-build` prints).
-- **The two halves of a waystone break separately** (seen by the owner, 18 December 2026):
-  breaking the top leaves the bottom, and breaking the bottom leaves the top, as if they were two
-  unrelated blocks. In Minecraft, Waystones' `playerWillDestroy` removes the other half, and its
-  `updateShape` turns a half whose partner is gone into air. Neither crosses the bridge yet: Horizon
-  breaks the half it was asked to and tells Copperbrew nothing. Fix after the functionality: bridge
-  breaking (`playerWillDestroy`, `playerDestroy`) and neighbour shape updates (`updateShape`), and
-  the drops, which should come from one half only.
+- **Fixed: the two halves of a waystone break separately** (seen by the owner, fixed 18 December
+  2026). A mod block whose behaviour differs from its template (the export compares their classes
+  and settings) now runs its own `updateShape`, and breaking any mod block runs its own
+  `playerWillDestroy` first: breaking either half of a waystone removes both (tested in the game).
 - **Fixed: Waystones' screens do not open** (fixed 18 December 2026). The mods' client side now
   runs in Copperbrew beside the server; Waystones' "Edit Waystone" and "Select your destination"
   screens draw in Horizon, take clicks, keys and typing, and teleports are carried out on the
   Horizon player (tested in the game, with Waystones alone and with Biomes O' Plenty loaded).
 - **Mods' leashed animals do not travel with a waystone teleport.** Entities live in Horizon and
   the bridge does not carry them yet, so mods' searches for nearby entities find none.
-- **A mod's scheduled tick runs Horizon's template behaviour, not the mod's.** Scheduled ticks
-  reach Horizon (fir leaves after a tree grows), but when one fires, Horizon runs its template
-  block's code (oak leaves for fir leaves). Fix: bridge `tick_block` and `random_tick` too (also
-  needed for saplings growing on their own).
+- **Fixed: a mod's scheduled and random ticks run Horizon's template behaviour** (fixed 18 December
+  2026). Blocks whose behaviour differs from their template run their own `tick` and `randomTick`
+  in Copperbrew, with light from Horizon: a Biomes O' Plenty fir sapling grew into a fir by itself.
+  Blocks that behave exactly as their template (fir leaves as spruce leaves) stay on Horizon's code.
+- **Decaying mod leaves fail to drop**: Minecraft's drop code needs the loot tables, which the
+  bridge doesn't load, and the items would need item entities in Horizon, which aren't bridged.
+  Fix: let Horizon do the drops (remove the block with drops through Horizon) or bridge loot
+  tables and item entities.
+- **Mods read vanilla's default game rules**, not Horizon's (a vine spreading checks one).
+- **Neighbour changes (`neighborChanged`) of mod blocks are not bridged yet**: redstone-like mod
+  blocks would use their template's.
 - **Bone meal before the bridge is ready, and on the client's prediction, waits for Copperbrew.**
   Each bone meal asks Copperbrew three questions; a slow answer stalls that tick.
 - **Biomes O' Plenty's blood and liquid null blocks have no item** in Horizon: Horizon makes a

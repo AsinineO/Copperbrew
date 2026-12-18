@@ -124,6 +124,7 @@ def install_bridge(home, export, command):
     block_items = sorted([b["id"] for b in export.get("blocks", []) if b.get("item")]
                          + [i["id"] for i in export.get("items", []) if "block" in i])
     blocks = sorted(b["id"] for b in export.get("blocks", []))
+    own_behaviour = sorted(b["id"] for b in export.get("blocks", []) if b.get("java_own_behaviour"))
     # The mods' biome regions (TerraBlender's, collected by the export): large, so in a file the
     # bridge reads at startup rather than in the compiled config.
     regions = export.get("biome_regions", [])
@@ -133,6 +134,7 @@ def install_bridge(home, export, command):
     # The mods' blocks' tint sources (grass, foliage, a fixed colour...), as the mods registered them.
     (work / "block_tints.json").write_text(json.dumps(export.get("block_tints", {})), encoding="utf-8")
     config = json.dumps({"command": command, "dir": str(work), "placed_by": block_items, "blocks": blocks,
+                         "own_behaviour": own_behaviour,
                          "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
                          "block_tints": "block_tints.json"},
                         indent=2)

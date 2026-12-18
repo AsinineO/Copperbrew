@@ -66,7 +66,13 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public BlockState getBlockState(BlockPos pos) {
-        return bridge.blockState(pos);
+        // Read from a copy of the block's section, fetched once per request in one question and
+        // kept current with the request's own writes.
+        if (isOutsideBuildHeight(pos.getY())) {
+            return net.minecraft.world.level.block.Blocks.VOID_AIR.defaultBlockState();
+        }
+        net.minecraft.world.level.chunk.LevelChunk chunk = chunks.getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        return chunk.getSection(getSectionIndex(pos.getY())).getBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15);
     }
 
     Bridge bridge() {
@@ -91,6 +97,36 @@ public class BridgeLevel extends ServerLevel {
         // Horizon may have refused the write or changed it: then the copy is forgotten.
         chunks.written(pos, changed ? state : null);
         return changed;
+    }
+
+    /** The game rules mods' code reads: vanilla's defaults (Horizon's own are not bridged yet). */
+    @Override
+    public net.minecraft.world.level.gamerules.GameRules getGameRules() {
+        if (gameRules == null) {
+            gameRules = new net.minecraft.world.level.gamerules.GameRules(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+        }
+        return gameRules;
+    }
+
+    private net.minecraft.world.level.gamerules.GameRules gameRules;
+
+    // Light comes from Horizon; where it can't say, full daylight and no block light.
+    @Override
+    public int getBrightness(net.minecraft.world.level.LightLayer layer, BlockPos pos) {
+        int[] light = bridge.light(pos);
+        if (light == null) {
+            return layer == net.minecraft.world.level.LightLayer.SKY ? 15 : 0;
+        }
+        return layer == net.minecraft.world.level.LightLayer.SKY ? light[1] : light[0];
+    }
+
+    @Override
+    public int getRawBrightness(BlockPos pos, int skyDarken) {
+        int[] light = bridge.light(pos);
+        if (light == null) {
+            return 15 - skyDarken;
+        }
+        return Math.max(light[0], light[1] - skyDarken);
     }
 
     @Override
