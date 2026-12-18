@@ -43,6 +43,9 @@ public class BridgeLevel extends ServerLevel {
     static BridgeLevel create(Bridge bridge) throws ReflectiveOperationException {
         BridgeLevel level = Allocate.instance(BridgeLevel.class);
         level.chunks = BridgeChunks.create(level);
+        var field = ServerLevel.class.getDeclaredField("chunkSource");
+        field.setAccessible(true);
+        field.set(level, level.chunks);
         level.bridge = bridge;
         level.blockEntities = new HashMap<>();
         level.random = RandomSource.create();
@@ -93,6 +96,14 @@ public class BridgeLevel extends ServerLevel {
             }
         }
         return entity;
+    }
+
+    private int nextEntityId = 1_000_000_000;
+
+    /** Ids of entities only Copperbrew knows, such as its stand-ins for Horizon's players. */
+    @Override
+    public int getNextEntityId() {
+        return nextEntityId++;
     }
 
     @Override
@@ -161,6 +172,24 @@ public class BridgeLevel extends ServerLevel {
     @Override
     public void playSound(net.minecraft.world.entity.Entity except, BlockPos pos, net.minecraft.sounds.SoundEvent sound,
             net.minecraft.sounds.SoundSource source, float volume, float pitch) {
-        bridge.note("sound " + BuiltInRegistries.SOUND_EVENT.getKey(sound) + " at " + pos.toShortString());
+        bridge.sound(sound, source, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, volume, pitch);
+    }
+
+    @Override
+    public void playSound(net.minecraft.world.entity.Entity except, double x, double y, double z,
+            net.minecraft.sounds.SoundEvent sound, net.minecraft.sounds.SoundSource source, float volume, float pitch) {
+        bridge.sound(sound, source, x, y, z, volume, pitch);
+    }
+
+    @Override
+    public void playSound(net.minecraft.world.entity.Entity except, double x, double y, double z,
+            net.minecraft.core.Holder<net.minecraft.sounds.SoundEvent> sound, net.minecraft.sounds.SoundSource source,
+            float volume, float pitch) {
+        bridge.sound(sound.value(), source, x, y, z, volume, pitch);
+    }
+
+    @Override
+    public void addParticle(net.minecraft.core.particles.ParticleOptions particle, double x, double y, double z,
+            double dx, double dy, double dz) {
     }
 }

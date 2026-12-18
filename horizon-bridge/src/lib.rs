@@ -7,7 +7,10 @@
 //!
 //! The protocol is the one `runtime/fabric/game-src/.../Bridge.java` describes: one JSON object a
 //! line; Copperbrew's lines start with `\x01cb `, so the game's own printing never mixes in.
-use mod_api::{self, Hooks, ItemPart, OnBlockPlacedByEvent, Registrar, RegistrationContext, ServerHost};
+use mod_api::{
+    self, BlockPart, Hooks, InteractionResult, ItemPart, OnBlockPlacedByEvent, PlayerRef, Registrar,
+    RegistrationContext, ServerHost, SoundSource, Text, UseWithoutItemEvent,
+};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -112,6 +115,7 @@ fn call(host: &mut dyn ServerHost, request: Value) -> Option<Value> {
                     }
                 }
             }
+            deliver(host, &message["players"]);
             return Some(message);
         }
         let pos = position(&message["pos"])?;
@@ -162,6 +166,108 @@ fn flags(value: &Value) -> mod_api::BlockUpdateFlags {
         .fold(F::NONE, |all, f| all | f)
 }
 
+/// A Minecraft UUID as Java writes it.
+fn uuid_string(uuid: u128) -> String {
+    let h = format!("{uuid:032x}");
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+fn parse_uuid(text: &str) -> Option<u128> {
+    u128::from_str_radix(&text.replace('-', ""), 16).ok()
+}
+
+/// What the mods' code needs to know of a player: Copperbrew keeps one stand-in per player.
+fn player_json(host: &dyn ServerHost, player: PlayerRef) -> Value {
+    json!({
+        "uuid": uuid_string(player.uuid()),
+        "name": player.name(host),
+        "pos": player.entity().position(host),
+        "sneaking": player.entity().is_shift_key_down(host).unwrap_or(false),
+        "creative": player.is_creative(host).unwrap_or(false),
+    })
+}
+
+/// A text from Copperbrew: `{"translate","with"}` or `{"text"}`, then `"extra"`. Horizon
+/// translates it with the mods' language files, which their jar layers bring.
+fn text(value: &Value) -> Text {
+    let mut out = match value["translate"].as_str() {
+        Some(key) => Text::translate(key, value["with"].as_array().into_iter().flatten().map(text).collect()),
+        None => Text::literal(value["text"].as_str().unwrap_or_default()),
+    };
+    for child in value["extra"].as_array().into_iter().flatten() {
+        out = out.append(text(child));
+    }
+    out
+}
+
+fn sound_source(name: &str) -> SoundSource {
+    match name {
+        "music" => SoundSource::Music,
+        "record" => SoundSource::Records,
+        "weather" => SoundSource::Weather,
+        "block" => SoundSource::Blocks,
+        "hostile" => SoundSource::Hostile,
+        "neutral" => SoundSource::Neutral,
+        "player" => SoundSource::Players,
+        "ambient" => SoundSource::Ambient,
+        "voice" => SoundSource::Voice,
+        "ui" => SoundSource::Ui,
+        _ => SoundSource::Master,
+    }
+}
+
+/// What the mods' code did to players during a call: messages, sounds, menus.
+fn deliver(host: &mut dyn ServerHost, items: &Value) {
+    for item in items.as_array().into_iter().flatten() {
+        let kind = item["kind"].as_str().unwrap_or_default();
+        if kind == "sound" {
+            let at = &item["at"];
+            let pos = [at[0].as_f64().unwrap_or(0.0), at[1].as_f64().unwrap_or(0.0), at[2].as_f64().unwrap_or(0.0)];
+            if let Some(level) = host.level("minecraft:overworld") {
+                level.play_sound(host, item["sound"].as_str().unwrap_or_default(), pos,
+                    sound_source(item["source"].as_str().unwrap_or_default()),
+                    item["volume"].as_f64().unwrap_or(1.0) as f32, item["pitch"].as_f64().unwrap_or(1.0) as f32);
+            }
+            continue;
+        }
+        let Some(player) = item["player"].as_str().and_then(parse_uuid).and_then(|u| host.player(u)) else {
+            continue;
+        };
+        let line = text(&item["text"]);
+        let shown = match kind {
+            "overlay" => player.action_bar(host, line),
+            "menu" => player.tell(host, Text::literal("[Copperbrew] the mod opens a screen Horizon cannot show yet: ").append(line)),
+            _ => player.tell(host, line),
+        };
+        if let Err(e) = shown {
+            log(&format!("could not show a message: {e:?}"));
+        }
+    }
+}
+
+/// A bridged block: right-clicking it with an empty hand runs its own `useWithoutItem`.
+struct Clicked;
+
+#[mod_api::horizon_part]
+impl BlockPart for Clicked {
+    fn use_without_item(&self, host: &mut dyn ServerHost, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
+        let player = host.player(event.click.player)?;
+        let request = json!({
+            "op": "use",
+            "pos": event.click.pos,
+            "state": host.block_state_string(event.state),
+            "player": player_json(host, player),
+        });
+        let answer = call(host, request)?;
+        match answer["result"].as_str() {
+            Some("success") => Some(InteractionResult::Success),
+            Some("fail") => Some(InteractionResult::Fail),
+            Some("pass") => Some(InteractionResult::Pass),
+            _ => None,
+        }
+    }
+}
+
 /// A bridged block item: its block's `setPlacedBy` runs in Copperbrew.
 struct Placer;
 
@@ -176,6 +282,7 @@ impl ItemPart for Placer {
             "state": state,
             "item": item,
             "count": event.stack.count(),
+            "player": event.placer.map(|p| player_json(host, p)),
         });
         call(host, request);
     }
@@ -200,7 +307,13 @@ impl Hooks for Mod {
             r.item_part(key, Placer);
             placed += 1;
         }
-        log(&format!("{placed} block items bridged"));
+        let mut used = 0;
+        for block in config["blocks"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let key = r.block_key(block);
+            r.block_part(key, Clicked);
+            used += 1;
+        }
+        log(&format!("{placed} block items and {used} blocks bridged"));
         let _ = LINK.set(Mutex::new(start(&config)));
     }
 }

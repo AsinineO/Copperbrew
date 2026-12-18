@@ -30,6 +30,11 @@ public class BridgeChunks extends ServerChunkCache {
     }
 
     @Override
+    public boolean hasEntityWithId(int id) {
+        return false;
+    }
+
+    @Override
     public Level getLevel() {
         return level;
     }

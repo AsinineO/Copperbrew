@@ -48,6 +48,8 @@ public final class Bridge {
     private final BridgeLevel level;
     private final BridgeServer server;
     private final List<String> notes = new ArrayList<>();
+    private final JsonArray toPlayers = new JsonArray();
+    private final java.util.Map<java.util.UUID, BridgePlayer> players = new java.util.HashMap<>();
 
     private Bridge(InputStream in, PrintStream out) throws Exception {
         this.in = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
@@ -56,7 +58,7 @@ public final class Bridge {
         this.level = BridgeLevel.create(this);
         String folder = System.getProperty("copperbrew.bridge.data",
                 System.getProperty("copperbrew.gameDir", ".") + "/copperbrew-bridge");
-        this.server = BridgeServer.create(level, java.nio.file.Path.of(folder), lookup);
+        this.server = BridgeServer.create(this, level, java.nio.file.Path.of(folder), lookup);
     }
 
     /** Serves Horizon until stdin closes. */
@@ -73,6 +75,9 @@ public final class Bridge {
 
     private void handle(JsonObject request) {
         notes.clear();
+        while (!toPlayers.isEmpty()) {
+            toPlayers.remove(0);
+        }
         JsonObject done = object("done", true);
         try {
             String op = request.get("op").getAsString();
@@ -96,6 +101,7 @@ public final class Bridge {
         JsonArray notesOut = new JsonArray();
         notes.forEach(notesOut::add);
         done.add("notes", notesOut);
+        done.add("players", toPlayers.deepCopy());
         send(done);
     }
 
@@ -104,7 +110,7 @@ public final class Bridge {
         BlockPos pos = pos(request.getAsJsonArray("pos"));
         BlockState state = parse(request.get("state").getAsString());
         ItemStack stack = stack(request);
-        state.getBlock().setPlacedBy(level, pos, state, null, stack);
+        state.getBlock().setPlacedBy(level, pos, state, player(request), stack);
         done.addProperty("state", BlockStateParser.serialize(level.getBlockState(pos)));
     }
 
@@ -113,8 +119,102 @@ public final class Bridge {
         BlockPos pos = pos(request.getAsJsonArray("pos"));
         BlockState state = parse(request.get("state").getAsString());
         BlockHitResult hit = new BlockHitResult(net.minecraft.world.phys.Vec3.atCenterOf(pos), net.minecraft.core.Direction.UP, pos, false);
-        InteractionResult result = state.useWithoutItem(level, null, hit);
-        done.addProperty("result", String.valueOf(result));
+        InteractionResult result = state.useWithoutItem(level, player(request), hit);
+        done.addProperty("result", result instanceof InteractionResult.Success ? "success"
+                : result instanceof InteractionResult.Fail ? "fail"
+                : result instanceof InteractionResult.Pass ? "pass" : "try_empty_hand");
+    }
+
+    /** The player a request names ({@code "player":{"uuid","name","pos","sneaking","creative"}}), or null. */
+    private BridgePlayer player(JsonObject request) {
+        JsonElement p = request.get("player");
+        if (p == null || !p.isJsonObject()) {
+            return null;
+        }
+        JsonObject o = p.getAsJsonObject();
+        java.util.UUID uuid = java.util.UUID.fromString(o.get("uuid").getAsString());
+        BridgePlayer player = players.computeIfAbsent(uuid, u -> {
+            BridgePlayer made = BridgePlayer.create(this, server, level, u,
+                    o.has("name") ? o.get("name").getAsString() : "Player");
+            server.getPlayerList().add(made);
+            return made;
+        });
+        JsonArray at = o.getAsJsonArray("pos");
+        net.minecraft.world.phys.Vec3 position = at == null ? net.minecraft.world.phys.Vec3.ZERO
+                : new net.minecraft.world.phys.Vec3(at.get(0).getAsDouble(), at.get(1).getAsDouble(), at.get(2).getAsDouble());
+        player.update(position, o.has("sneaking") && o.get("sneaking").getAsBoolean(),
+                o.has("creative") && o.get("creative").getAsBoolean());
+        return player;
+    }
+
+    /** A message a mod sends a player: Horizon shows it. */
+    void tell(BridgePlayer player, String kind, net.minecraft.network.chat.Component message) {
+        JsonObject m = object("player", player.getUUID());
+        m.addProperty("kind", kind);
+        m.add("text", text(message));
+        toPlayers.add(m);
+    }
+
+    /** A mod opens a menu for a player: recorded until the bridge can show mods' screens in Horizon. */
+    java.util.OptionalInt openMenu(BridgePlayer player, net.minecraft.world.MenuProvider provider) {
+        JsonObject m = object("player", player.getUUID());
+        m.addProperty("kind", "menu");
+        m.add("text", text(provider.getDisplayName()));
+        m.addProperty("provider", provider.getClass().getName());
+        toPlayers.add(m);
+        return java.util.OptionalInt.empty();
+    }
+
+    /**
+     * A text as Horizon builds one: {@code {"translate":key,"with":[...]}} or {@code {"text":...}},
+     * then {@code "extra"}. Horizon translates with the mods' own language files (its jar layers).
+     */
+    private static JsonObject text(net.minecraft.network.chat.Component c) {
+        JsonObject o = new JsonObject();
+        if (c.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents t) {
+            o.addProperty("translate", t.getKey());
+            JsonArray with = new JsonArray();
+            for (Object arg : t.getArgs()) {
+                with.add(arg instanceof net.minecraft.network.chat.Component a ? text(a) : plain(String.valueOf(arg)));
+            }
+            o.add("with", with);
+        } else {
+            StringBuilder own = new StringBuilder();
+            c.getContents().visit(part -> {
+                own.append(part);
+                return java.util.Optional.empty();
+            });
+            o.addProperty("text", own.toString());
+        }
+        if (!c.getSiblings().isEmpty()) {
+            JsonArray extra = new JsonArray();
+            c.getSiblings().forEach(s -> extra.add(text(s)));
+            o.add("extra", extra);
+        }
+        return o;
+    }
+
+    private static JsonObject plain(String s) {
+        JsonObject o = new JsonObject();
+        o.addProperty("text", s);
+        return o;
+    }
+
+    /** A sound a mod plays at a position: Horizon plays it to the players near it. */
+    void sound(net.minecraft.sounds.SoundEvent sound, net.minecraft.sounds.SoundSource source, double x, double y, double z,
+            float volume, float pitch) {
+        JsonObject m = new JsonObject();
+        m.addProperty("kind", "sound");
+        m.addProperty("sound", sound.location().toString());
+        m.addProperty("source", source.getName());
+        JsonArray at = new JsonArray();
+        at.add(x);
+        at.add(y);
+        at.add(z);
+        m.add("at", at);
+        m.addProperty("volume", volume);
+        m.addProperty("pitch", pitch);
+        toPlayers.add(m);
     }
 
     BlockState blockState(BlockPos pos) {

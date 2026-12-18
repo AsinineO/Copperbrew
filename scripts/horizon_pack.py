@@ -87,7 +87,8 @@ def install_bridge(home, export, command):
     work.mkdir(exist_ok=True)
     block_items = sorted([b["id"] for b in export.get("blocks", []) if b.get("item")]
                          + [i["id"] for i in export.get("items", []) if "block" in i])
-    config = json.dumps({"command": command, "dir": str(work), "placed_by": block_items}, indent=2)
+    blocks = sorted(b["id"] for b in export.get("blocks", []))
+    config = json.dumps({"command": command, "dir": str(work), "placed_by": block_items, "blocks": blocks}, indent=2)
     (target / "src" / "bridge_config.rs").write_text(
         "// Written by scripts/horizon_pack.py for this instance.\npub const CONFIG: &str = r####\"" + config
         + "\"####;\n", encoding="utf-8", newline="\n")

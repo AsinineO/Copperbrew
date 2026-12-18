@@ -24,8 +24,9 @@ Bugs found while testing, with what is known about each. Newest first.
   breaks the half it was asked to and tells Copperbrew nothing. Fix after the functionality: bridge
   breaking (`playerWillDestroy`, `playerDestroy`) and neighbour shape updates (`updateShape`), and
   the drops, which should come from one half only.
-- **Using a waystone does nothing.** `useWithoutItem` needs a player in Copperbrew, then Waystones'
-  screens in Horizon.
+- **Waystones' screens do not open.** Right-clicking runs Waystones' own code (activation, its
+  message and sound work), but its menus and the packets it sends players are for its client-side
+  code, which Copperbrew does not run yet. The bridge says so in chat instead.
 - **Block entity data is not kept in Horizon.** Copperbrew holds the mods' block entities in memory,
   so a waystone's block-side data is gone after Horizon restarts (Waystones' own list of waystones is
   saved in `waystones.dat` and survives).

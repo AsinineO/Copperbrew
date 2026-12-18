@@ -1,0 +1,117 @@
+package dev.copperbrew.fabric.game;
+
+import com.mojang.authlib.GameProfile;
+import java.util.OptionalInt;
+import java.util.UUID;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.MenuProvider;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * A player of Horizon's, as the mods' code sees one: the {@code ServerPlayer} Minecraft would pass.
+ * One per player, kept for the bridge's life so what mods attach to a player stays with it; what
+ * Horizon knows of the player (position, sneaking, game mode) is set before each call. What the
+ * mods do to the player (a message, a menu) is collected and sent back to Horizon with the answer.
+ *
+ * <p>Unlike the level and server, it is constructed, against them.
+ */
+public class BridgePlayer extends ServerPlayer {
+    private Bridge bridge;
+    private BridgeLevel bridgeLevel;
+    private boolean sneaking;
+    private boolean creative;
+    private BlockPos blockPos;
+
+    /**
+     * Minecraft's own constructor runs, so the fields mods add to every player (Balm's saved data)
+     * are set up as in Minecraft; it reads the stand-in server and level.
+     */
+    private BridgePlayer(Bridge bridge, BridgeServer server, BridgeLevel level, UUID uuid, String name) {
+        super(server, level, new GameProfile(uuid, name), net.minecraft.server.level.ClientInformation.createDefault());
+        this.bridge = bridge;
+        this.bridgeLevel = level;
+        this.blockPos = BlockPos.ZERO;
+        try {
+            this.connection = BridgeConnection.create(bridge, this);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static BridgePlayer create(Bridge bridge, BridgeServer server, BridgeLevel level, UUID uuid, String name) {
+        return new BridgePlayer(bridge, server, level, uuid, name);
+    }
+
+    /** What Horizon says of the player before a call. */
+    void update(Vec3 position, boolean sneaking, boolean creative) {
+        this.sneaking = sneaking;
+        this.creative = creative;
+        setPosRaw(position.x, position.y, position.z);
+        blockPos = BlockPos.containing(position);
+        getAbilities().instabuild = creative;
+        getAbilities().mayfly = creative;
+    }
+
+    @Override
+    public ServerLevel level() {
+        return bridgeLevel != null ? bridgeLevel : super.level();
+    }
+
+    @Override
+    public boolean isShiftKeyDown() {
+        return sneaking;
+    }
+
+    @Override
+    public boolean isCreative() {
+        return creative;
+    }
+
+    @Override
+    public boolean isSpectator() {
+        return false;
+    }
+
+    @Override
+    public BlockPos blockPosition() {
+        return blockPos != null ? blockPos : BlockPos.ZERO;
+    }
+
+    @Override
+    public Component getName() {
+        return Component.literal(getGameProfile().name());
+    }
+
+    @Override
+    public Component getDisplayName() {
+        return getName();
+    }
+
+    @Override
+    public void sendOverlayMessage(Component message) {
+        bridge.tell(this, "overlay", message);
+    }
+
+    @Override
+    public void sendSystemMessage(Component message) {
+        bridge.tell(this, "chat", message);
+    }
+
+    @Override
+    public void sendSystemMessage(Component message, boolean overlay) {
+        bridge.tell(this, overlay ? "overlay" : "chat", message);
+    }
+
+    @Override
+    public OptionalInt openMenu(MenuProvider provider) {
+        return bridge.openMenu(this, provider);
+    }
+
+    @Override
+    public void closeContainer() {
+        bridge.note("closed the menu of " + getGameProfile().name());
+    }
+}

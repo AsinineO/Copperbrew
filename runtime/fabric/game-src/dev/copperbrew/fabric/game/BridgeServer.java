@@ -28,7 +28,8 @@ import net.minecraft.world.level.storage.SavedDataStorage;
 public class BridgeServer extends DedicatedServer {
     private SavedDataStorage storage;
     private RegistryAccess.Frozen registries;
-    private net.minecraft.server.players.PlayerList players;
+    private BridgePlayerList players;
+    private net.minecraft.server.ServerScoreboard scoreboard;
 
     @SuppressWarnings("unused")
     private BridgeServer() {
@@ -36,7 +37,7 @@ public class BridgeServer extends DedicatedServer {
         throw new AssertionError("allocated by BridgeServer.create, never constructed");
     }
 
-    static BridgeServer create(BridgeLevel overworld, Path folder, HolderLookup.Provider lookup) throws Exception {
+    static BridgeServer create(Bridge bridge, BridgeLevel overworld, Path folder, HolderLookup.Provider lookup) throws Exception {
         BridgeServer server = Allocate.instance(BridgeServer.class);
         Path data = folder.resolve("data");
         Files.createDirectories(data);
@@ -46,11 +47,11 @@ public class BridgeServer extends DedicatedServer {
         levels.put(Level.OVERWORLD, overworld);
         set(server, "levels", levels);
         set(server, "savedDataStorage", server.storage);
-        // No players yet: the bridge does not stand in for Horizon's players.
-        server.players = Allocate.instance(net.minecraft.server.dedicated.DedicatedPlayerList.class);
-        Field list = net.minecraft.server.players.PlayerList.class.getDeclaredField("players");
-        list.setAccessible(true);
-        list.set(server.players, new java.util.concurrent.CopyOnWriteArrayList<>());
+        server.players = BridgePlayerList.create(bridge, server, folder);
+        server.scoreboard = new net.minecraft.server.ServerScoreboard(server);
+        Field levelServer = ServerLevel.class.getDeclaredField("server");
+        levelServer.setAccessible(true);
+        levelServer.set(overworld, server);
         return server;
     }
 
@@ -66,8 +67,13 @@ public class BridgeServer extends DedicatedServer {
     }
 
     @Override
-    public net.minecraft.server.dedicated.DedicatedPlayerList getPlayerList() {
-        return (net.minecraft.server.dedicated.DedicatedPlayerList) players;
+    public net.minecraft.server.ServerScoreboard getScoreboard() {
+        return scoreboard;
+    }
+
+    @Override
+    public BridgePlayerList getPlayerList() {
+        return players;
     }
 
     @Override
@@ -83,6 +89,27 @@ public class BridgeServer extends DedicatedServer {
     @Override
     public ServerLevel getLevel(ResourceKey<Level> dimension) {
         return dimension == Level.OVERWORLD ? overworld() : null;
+    }
+
+    // Horizon decides game modes; a stand-in player's comes with each call.
+    @Override
+    public net.minecraft.world.level.GameType getForcedGameType() {
+        return null;
+    }
+
+    @Override
+    public boolean forceGameMode() {
+        return false;
+    }
+
+    @Override
+    public net.minecraft.world.level.GameType getDefaultGameType() {
+        return net.minecraft.world.level.GameType.SURVIVAL;
+    }
+
+    @Override
+    public net.minecraft.server.permissions.LevelBasedPermissionSet getProfilePermissions(net.minecraft.server.players.NameAndId who) {
+        return net.minecraft.server.permissions.LevelBasedPermissionSet.ALL;
     }
 
     @Override
