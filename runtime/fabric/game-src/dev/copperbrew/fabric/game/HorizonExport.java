@@ -814,7 +814,19 @@ public final class HorizonExport {
         for (Class<?> c = item.getClass(); c != null && Item.class.isAssignableFrom(c); c = c.getSuperclass()) {
             List<Item> candidates = vanillaItems.get(c);
             if (candidates != null && !candidates.isEmpty() && c != Item.class && c != BlockItem.class) {
-                return candidates.get(0);
+                // Of the vanilla items of this class, the one whose name ends most like the mod
+                // item's (a fir chest boat copies the oak chest boat, not the oak boat).
+                String path = BuiltInRegistries.ITEM.getKey(item).getPath();
+                Item best = candidates.get(0);
+                int bestScore = -1;
+                for (Item candidate : candidates) {
+                    int score = BridgeEntities.commonSuffix(path, BuiltInRegistries.ITEM.getKey(candidate).getPath());
+                    if (score > bestScore) {
+                        best = candidate;
+                        bestScore = score;
+                    }
+                }
+                return best;
             }
         }
         return Items.STICK;

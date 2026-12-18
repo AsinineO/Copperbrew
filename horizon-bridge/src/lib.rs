@@ -258,6 +258,15 @@ fn screen_state(answer: &Value) {
 /// block hook was handed.
 trait Blocks {
     fn get(&mut self, pos: [i32; 3]) -> Option<String>;
+    /// The state at `pos` as Horizon's value, where the level can say: a section is read with
+    /// these, naming each distinct state once.
+    fn state(&mut self, _pos: [i32; 3]) -> Option<mod_api::BlockState> {
+        None
+    }
+    /// The name of a state `state` gave.
+    fn name(&mut self, _state: mod_api::BlockState) -> Option<String> {
+        None
+    }
     fn set(&mut self, pos: [i32; 3], name: &str, flags: mod_api::BlockUpdateFlags) -> bool;
     /// A later update of the block (`fluid` false) or fluid `id` at `pos`; false where the level
     /// handed to this call cannot schedule.
@@ -318,6 +327,14 @@ impl Blocks for LevelBlocks<'_> {
         self.0.state_string(state)
     }
 
+    fn state(&mut self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
+        self.0.block_state(pos)
+    }
+
+    fn name(&mut self, state: mod_api::BlockState) -> Option<String> {
+        self.0.state_string(state)
+    }
+
     fn set(&mut self, pos: [i32; 3], name: &str, flags: mod_api::BlockUpdateFlags) -> bool {
         match self.0.block_state_id(name) {
             Some(state) => self.0.set_block(pos, state, flags),
@@ -350,6 +367,14 @@ impl Blocks for ReadBlocks<'_> {
 
     fn get(&mut self, pos: [i32; 3]) -> Option<String> {
         let state = self.0.block_state(pos)?;
+        self.0.state_string(state)
+    }
+
+    fn state(&mut self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
+        self.0.block_state(pos)
+    }
+
+    fn name(&mut self, state: mod_api::BlockState) -> Option<String> {
         self.0.state_string(state)
     }
 
@@ -398,6 +423,29 @@ fn section(blocks: &mut dyn Blocks, at: &Value) -> Value {
     let Some([sx, sy, sz]) = position(at) else {
         return json!({});
     };
+    if blocks.state([sx * 16, sy * 16, sz * 16]).is_some() {
+        // Horizon's state values: each distinct state named once.
+        let mut seen: std::collections::HashMap<Option<mod_api::BlockState>, usize> = std::collections::HashMap::new();
+        let mut palette: Vec<Option<String>> = Vec::new();
+        let mut data = Vec::with_capacity(4096);
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let state = blocks.state([sx * 16 + x, sy * 16 + y, sz * 16 + z]);
+                    let index = match seen.get(&state) {
+                        Some(&i) => i,
+                        None => {
+                            palette.push(state.and_then(|s| blocks.name(s)));
+                            seen.insert(state, palette.len() - 1);
+                            palette.len() - 1
+                        }
+                    };
+                    data.push(index);
+                }
+            }
+        }
+        return json!({ "palette": palette, "data": data });
+    }
     let mut palette: Vec<Option<String>> = Vec::new();
     let mut data = Vec::with_capacity(4096);
     for y in 0..16 {
@@ -628,14 +676,45 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
             }
             continue;
         }
-        if kind == "item" {
-            // An item entity the mods' code added (a block's drops): summoned with the stack's
-            // full data, its motion and pickup delay, as the mod's code made it.
+        if matches!(kind, "item" | "entity" | "block_data") {
+            // What the mods' code added to the world: an item entity (a block's drops), another
+            // entity, or a vanilla block's data (a beehive's bees), with its full saved data.
             let at = &item["at"];
-            let (x, y, z) = (at[0].as_f64().unwrap_or(0.0), at[1].as_f64().unwrap_or(0.0), at[2].as_f64().unwrap_or(0.0));
-            let line = format!("summon minecraft:item {x} {y} {z} {}", item["nbt"].as_str().unwrap_or("{}"));
-            if !host.commands().run_command(&line) {
-                log(&format!("Horizon could not spawn a dropped item: {line}"));
+            let nbt = item["nbt"].as_str().unwrap_or("{}");
+            let line = match kind {
+                "item" | "entity" => {
+                    let (x, y, z) = (at[0].as_f64().unwrap_or(0.0), at[1].as_f64().unwrap_or(0.0), at[2].as_f64().unwrap_or(0.0));
+                    let kind = if kind == "item" { "minecraft:item" } else { item["type"].as_str().unwrap_or_default() };
+                    format!("summon {kind} {x} {y} {z} {nbt}")
+                }
+                _ => format!("data merge block {} {} {} {nbt}", at[0], at[1], at[2]),
+            };
+            let mut done = host.commands().run_command(&line);
+            if !done && kind == "block_data" {
+                // Horizon's world generation writes a block without its data (a bee nest with no
+                // bees' place at all): the same block is set again with the data, strictly (no
+                // neighbour updates), if the block there is still the one the mods placed.
+                let pos = [at[0].as_i64().unwrap_or(0) as i32, at[1].as_i64().unwrap_or(0) as i32, at[2].as_i64().unwrap_or(0) as i32];
+                let state = host.level("minecraft:overworld").and_then(|level| level.block_state(host, pos)).and_then(|s| host.block_state_string(s));
+                if let Some(state) = state.filter(|s| s.split('[').next() == item["block"].as_str()) {
+                    let [x, y, z] = pos;
+                    done = host.commands().run_command(&format!("setblock {x} {y} {z} minecraft:air strict"))
+                        && host.commands().run_command(&format!("setblock {x} {y} {z} {state}{nbt} strict"));
+                }
+            }
+            if !done {
+                // During world generation its chunk is not in the world yet: tried again on the
+                // following ticks, for about ten seconds.
+                let tries = item["tries"].as_u64().unwrap_or(0);
+                if tries < 200 {
+                    let mut again = item.clone();
+                    again["tries"] = json!(tries + 1);
+                    if let Ok(mut undelivered) = UNDELIVERED.lock() {
+                        undelivered.push(again);
+                    }
+                } else {
+                    log(&format!("Horizon could not add what the mods made: {}", line.chars().take(300).collect::<String>()));
+                }
             }
             continue;
         }
@@ -708,6 +787,14 @@ impl Blocks for TicksBlocks<'_> {
 
     fn get(&mut self, pos: [i32; 3]) -> Option<String> {
         let state = self.0.block_state(pos)?;
+        self.0.state_string(state)
+    }
+
+    fn state(&mut self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
+        self.0.block_state(pos)
+    }
+
+    fn name(&mut self, state: mod_api::BlockState) -> Option<String> {
         self.0.state_string(state)
     }
 
@@ -939,11 +1026,38 @@ impl mod_api::FeatureType for JavaFeature {
         // The mod's code draws from its own random, seeded from the one Horizon gave this
         // placement, so a world seed still decides every feature.
         let seed = context.random().next_long();
+        let started = std::time::Instant::now();
         let mut blocks = FeatureBlocks(context);
         let answer = call_level(&mut blocks, json!({ "op": "feature", "feature": feature, "at": origin, "seed": seed }));
+        // The feature's writes come back together with its answer: made here, in its order.
+        if let Some(writes) = answer.as_ref().and_then(|a| a["writes"].as_array()) {
+            for w in writes {
+                let pos = [w[0].as_i64().unwrap_or(0) as i32, w[1].as_i64().unwrap_or(0) as i32, w[2].as_i64().unwrap_or(0) as i32];
+                blocks.set(pos, w[3].as_str().unwrap_or_default(), mod_api::BlockUpdateFlags::NEIGHBORS | mod_api::BlockUpdateFlags::CLIENTS);
+            }
+        }
+        let n = FEATURES_PLACED.fetch_add(1, Ordering::Relaxed) + 1;
+        let total = FEATURE_MICROS.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed) + started.elapsed().as_micros() as u64;
+        if let Some(a) = answer.as_ref() {
+            FEATURE_JAVA_MICROS.fetch_add(a["java_us"].as_u64().unwrap_or(0), Ordering::Relaxed);
+            FEATURE_ASKS.fetch_add(a["asks"].as_u64().unwrap_or(0), Ordering::Relaxed);
+        }
+        if n % 1000 == 0 {
+            log(&format!(
+                "{n} mod features placed: {:.1} ms each on average, {:.1} ms of it in Java, {:.0} questions each",
+                total as f64 / n as f64 / 1000.0,
+                FEATURE_JAVA_MICROS.load(Ordering::Relaxed) as f64 / n as f64 / 1000.0,
+                FEATURE_ASKS.load(Ordering::Relaxed) as f64 / n as f64,
+            ));
+        }
         Ok(answer.is_some_and(|a| a["placed"].as_bool() == Some(true)))
     }
 }
+
+static FEATURES_PLACED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FEATURE_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FEATURE_JAVA_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FEATURE_ASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The world a feature is generating in, as the bridge's questions see it.
 struct FeatureBlocks<'a>(&'a mut dyn mod_api::FeatureContext);
@@ -951,6 +1065,14 @@ struct FeatureBlocks<'a>(&'a mut dyn mod_api::FeatureContext);
 impl Blocks for FeatureBlocks<'_> {
     fn get(&mut self, pos: [i32; 3]) -> Option<String> {
         let state = self.0.block(pos)?;
+        self.name(state)
+    }
+
+    fn state(&mut self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
+        self.0.block(pos)
+    }
+
+    fn name(&mut self, state: mod_api::BlockState) -> Option<String> {
         let metadata = self.0.metadata();
         let name = metadata.name(state.block()).ok()?;
         let props = &BLOCK_NAMES.get()?.get(name)?.1;
@@ -1049,6 +1171,12 @@ impl Hooks for Mod {
         }
         if PENDING.swap(false, Ordering::Relaxed) {
             call(host, json!({ "op": "tick" }));
+        } else {
+            // What waits for its chunk (world generation's entities and block data).
+            let waiting = UNDELIVERED.lock().map(|mut u| std::mem::take(&mut *u)).unwrap_or_default();
+            if !waiting.is_empty() {
+                deliver(host, &Value::Array(waiting));
+            }
         }
     }
 

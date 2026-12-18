@@ -100,15 +100,48 @@ public class BridgeLevel extends ServerLevel {
         return changed;
     }
 
-    /** Entities the mods' code adds: items go to Horizon; others are not bridged yet. */
+    /** Entities the mods' code adds go to Horizon, which runs the world's entities. */
     @Override
     public boolean addFreshEntity(net.minecraft.world.entity.Entity entity) {
-        if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
-            bridge.spawnItem(item);
-            return true;
+        bridge.spawnEntity(entity);
+        return true;
+    }
+
+    /** Vanilla block entities the mods' code made or changed in this request. */
+    private java.util.Set<BlockPos> touched;
+
+    @Override
+    public void blockEntityChanged(BlockPos pos) {
+        touchedSet().add(pos.immutable());
+    }
+
+    private java.util.Set<BlockPos> touchedSet() {
+        if (touched == null) {
+            touched = new java.util.HashSet<>();
         }
-        bridge.note("the mods added " + entity.getType() + ", left out: entities other than items are not bridged yet");
-        return false;
+        return touched;
+    }
+
+    /**
+     * Horizon runs vanilla blocks: the data the mods' code gave a vanilla block entity (a
+     * beehive's bees, a chest's loot) goes to Horizon's copy, and Copperbrew's is dropped.
+     */
+    void sendVanillaBlockEntities(Bridge bridge) {
+        if (touched == null || touched.isEmpty()) {
+            return;
+        }
+        for (BlockPos pos : touched) {
+            BlockEntity entity = blockEntities.get(pos);
+            if (entity == null) {
+                continue;
+            }
+            var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType());
+            if (type != null && "minecraft".equals(type.getNamespace())) {
+                bridge.sendBlockData(pos, entity.getBlockState().getBlock(), entity.saveWithoutMetadata(registryAccess()));
+                blockEntities.remove(pos);
+            }
+        }
+        touched.clear();
     }
 
     /** Minecraft's default feature flags (Horizon's world runs the release features). */
@@ -195,6 +228,7 @@ public class BridgeLevel extends ServerLevel {
             if (entity != null) {
                 entity.setLevel(this);
                 blockEntities.put(key, entity);
+                touchedSet().add(key);
             }
         }
         return entity;
@@ -298,10 +332,6 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public void sendBlockUpdated(BlockPos pos, BlockState oldState, BlockState newState, int flags) {
-    }
-
-    @Override
-    public void blockEntityChanged(BlockPos pos) {
     }
 
     @Override

@@ -173,6 +173,11 @@ public final class Bridge {
             done.add("screen", screen);
             done.addProperty("pending", client.pendingForServer());
         }
+        try {
+            level.sendVanillaBlockEntities(this);
+        } catch (RuntimeException e) {
+            problems.add("vanilla block data not sent: " + e);
+        }
         if (!problems.isEmpty()) {
             JsonArray p = new JsonArray();
             problems.forEach(p::add);
@@ -276,12 +281,19 @@ public final class Bridge {
         }
         var featureRandom = net.minecraft.util.RandomSource.create(request.get("seed").getAsLong());
         quiet = true;
+        long started = System.nanoTime();
+        int asked = asks;
+        featureWrites = new JsonArray();
         try {
             BlockPos at = pos(request.getAsJsonArray("at"));
             BridgeRegion region = BridgeRegion.create(level, at, featureRandom);
             done.addProperty("placed", feature.place(region, level.generator(), featureRandom, at));
+            done.add("writes", featureWrites);
+            done.addProperty("java_us", (System.nanoTime() - started) / 1000);
+            done.addProperty("asks", asks - asked);
         } finally {
             quiet = false;
+            featureWrites = null;
         }
     }
 
@@ -364,6 +376,57 @@ public final class Bridge {
         toPlayers.add(m);
     }
 
+    /**
+     * An entity the mods' code adds (a mob, a projectile, a boat): Horizon spawns it with its full
+     * saved data. A mod's own entity type Horizon cannot have is spawned as the vanilla type of the
+     * same class (a mod's boat as a boat), or left out (noted) when it has its own class.
+     */
+    void spawnEntity(net.minecraft.world.entity.Entity entity) {
+        if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
+            spawnItem(item);
+            return;
+        }
+        var key = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+        String kind = key.toString();
+        if (!"minecraft".equals(key.getNamespace())) {
+            var vanilla = BridgeEntities.vanillaOf(entity, level);
+            if (vanilla == null) {
+                note("the mods added " + key + ", left out: its own kind of entity is not bridged yet");
+                return;
+            }
+            kind = BuiltInRegistries.ENTITY_TYPE.getKey(vanilla).toString();
+            note("the mods added " + key + ", spawned as " + kind + " (Horizon has no such entity type)");
+        }
+        var out = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, HorizonExport.registries());
+        entity.saveWithoutId(out);
+        var tag = out.buildResult();
+        tag.remove("UUID");
+        tag.remove("Pos");
+        JsonObject m = object("kind", "entity");
+        m.addProperty("type", kind);
+        JsonArray at = new JsonArray();
+        at.add(entity.getX());
+        at.add(entity.getY());
+        at.add(entity.getZ());
+        m.add("at", at);
+        m.addProperty("nbt", tag.toString());
+        toPlayers.add(m);
+    }
+
+    /** A vanilla block's data the mods' code wrote (a beehive's bees): Horizon's copy takes it. */
+    void sendBlockData(BlockPos pos, net.minecraft.world.level.block.Block block, net.minecraft.nbt.CompoundTag data) {
+        JsonObject m = object("kind", "block_data");
+        m.addProperty("block", BuiltInRegistries.BLOCK.getKey(block).toString());
+        JsonArray at = new JsonArray();
+        at.add(pos.getX());
+        at.add(pos.getY());
+        at.add(pos.getZ());
+        m.add("at", at);
+        m.addProperty("nbt", data.toString());
+        toPlayers.add(m);
+    }
+
     /** A message a mod sends a player: Horizon shows it. */
     void tell(BridgePlayer player, String kind, net.minecraft.network.chat.Component message) {
         JsonObject m = object("player", player.getUUID());
@@ -442,6 +505,13 @@ public final class Bridge {
     }
 
     boolean setBlock(BlockPos pos, BlockState state, int flags) {
+        if (featureWrites != null) {
+            // A feature's writes go back with its answer, all at once, in its order.
+            JsonArray w = pos(pos);
+            w.add(BlockStateParser.serialize(state));
+            featureWrites.add(w);
+            return true;
+        }
         JsonObject q = object("q", "set");
         q.add("pos", pos(pos));
         q.addProperty("state", BlockStateParser.serialize(state));
@@ -469,6 +539,9 @@ public final class Bridge {
     }
 
     private long lastBlockEntitySave;
+
+    /** While a feature places: its block writes, sent with its answer ([x, y, z, state] each). */
+    private JsonArray featureWrites;
 
     private static <T> void setRule(net.minecraft.world.level.gamerules.GameRules rules,
             net.minecraft.world.level.gamerules.GameRule<T> rule, String value) {
@@ -510,7 +583,11 @@ public final class Bridge {
         return trace.toString();
     }
 
+    /** Questions asked so far (a feature's count goes in its answer). */
+    private int asks;
+
     private JsonObject ask(JsonObject question) {
+        asks++;
         send(question);
         try {
             while (true) {
