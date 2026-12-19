@@ -346,12 +346,47 @@ public final class BridgeDimensions {
         requested = dimension;
         current = null;
         currentBiomes = null;
+        if (seed != 0) {
+            BridgeLevel.seed = seed;
+        }
         if (dimension == null || dimension.startsWith("minecraft:")
                 || HorizonExport.levelStems().getValue(Identifier.parse(dimension)) == null) {
             return;
         }
         current = level(dimension, seed);
         currentBiomes = new BiomeManager(current.biomes::getNoiseBiome, BiomeManager.obfuscateSeed(seed));
+    }
+
+    /**
+     * A vanilla dimension's biomes as Java's own biome source places them with the world's seed
+     * (with the loaders' biome mods, such as TerraBlender's regions, as on Java): Horizon does not
+     * yet tell a feature the biome. Null where there is no such dimension or seed.
+     */
+    static synchronized BiomeManager vanillaBiomes(String dimension, long seed) {
+        if (dimension == null || !dimension.startsWith("minecraft:") || seed == 0) {
+            return null;
+        }
+        try {
+            Level level = level(dimension, seed);
+            return new BiomeManager(level.biomes::getNoiseBiome, BiomeManager.obfuscateSeed(seed));
+        } catch (RuntimeException | LinkageError e) {
+            return null;
+        }
+    }
+
+    private static Map<net.minecraft.resources.ResourceKey<LevelStem>, LevelStem> vanillaStems;
+
+    /** A dimension's definition: a mod's from its data, vanilla's from the normal world preset. */
+    private static LevelStem stem(String dimension) {
+        LevelStem stem = HorizonExport.levelStems().getValue(Identifier.parse(dimension));
+        if (stem != null || !dimension.startsWith("minecraft:")) {
+            return stem;
+        }
+        if (vanillaStems == null) {
+            vanillaStems = net.minecraft.world.level.levelgen.presets.WorldPresets
+                    .createNormalWorldDimensions(HorizonExport.dataRegistries()).dimensions();
+        }
+        return vanillaStems.get(net.minecraft.resources.ResourceKey.create(Registries.LEVEL_STEM, Identifier.parse(dimension)));
     }
 
     /** The dimension the request being served is about (any, vanilla's too), or null. */
@@ -442,7 +477,7 @@ public final class BridgeDimensions {
         String key = dimension + "@" + seed;
         Level level = LEVELS.get(key);
         if (level == null) {
-            LevelStem stem = HorizonExport.levelStems().getValue(Identifier.parse(dimension));
+            LevelStem stem = stem(dimension);
             if (stem == null) {
                 throw new IllegalArgumentException("no dimension " + dimension);
             }

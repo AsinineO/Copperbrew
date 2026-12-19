@@ -43,17 +43,50 @@ final class BridgeTicks {
         try {
             Class<?> events = Class.forName("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents");
             Method invoker = Class.forName("net.fabricmc.fabric.api.event.Event").getMethod("invoker");
-            fabricServerStart = invoker.invoke(events.getField("START_SERVER_TICK").get(null));
-            fabricServerEnd = invoker.invoke(events.getField("END_SERVER_TICK").get(null));
-            fabricWorldStart = invoker.invoke(events.getField("START_WORLD_TICK").get(null));
-            fabricWorldEnd = invoker.invoke(events.getField("END_WORLD_TICK").get(null));
-            fabricServerStartCall = only(fabricServerStart.getClass().getInterfaces()[0]);
-            fabricServerEndCall = only(fabricServerEnd.getClass().getInterfaces()[0]);
-            fabricWorldStartCall = only(fabricWorldStart.getClass().getInterfaces()[0]);
-            fabricWorldEndCall = only(fabricWorldEnd.getClass().getInterfaces()[0]);
+            // Each event on its own, by either of its names (the world events were renamed level).
+            Object[] found = new Object[2];
+            if (event(events, invoker, found, "START_SERVER_TICK")) {
+                fabricServerStart = found[0];
+                fabricServerStartCall = (Method) found[1];
+            }
+            if (event(events, invoker, found, "END_SERVER_TICK")) {
+                fabricServerEnd = found[0];
+                fabricServerEndCall = (Method) found[1];
+            }
+            if (event(events, invoker, found, "START_LEVEL_TICK", "START_WORLD_TICK")) {
+                fabricWorldStart = found[0];
+                fabricWorldStartCall = (Method) found[1];
+            }
+            if (event(events, invoker, found, "END_LEVEL_TICK", "END_WORLD_TICK")) {
+                fabricWorldEnd = found[0];
+                fabricWorldEndCall = (Method) found[1];
+            }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError notFabricApi) {
-            fabricServerStart = null;
+            // Not Fabric API.
         }
+    }
+
+    /**
+     * Finds one of Fabric API's events by the first of its names that exists: puts its invoker and
+     * the callback's method (from the field's declared callback type) in {@code found}.
+     */
+    private static boolean event(Class<?> events, Method invoker, Object[] found, String... names) {
+        for (String name : names) {
+            try {
+                var field = events.getField(name);
+                Class<?> callback = (Class<?>) ((java.lang.reflect.ParameterizedType) field.getGenericType())
+                        .getActualTypeArguments()[0];
+                found[0] = invoker.invoke(field.get(null));
+                found[1] = only(callback);
+                return true;
+            } catch (NoSuchFieldException next) {
+                // Try the other name.
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                report(name, e);
+                return false;
+            }
+        }
+        return false;
     }
 
     /** The one abstract method of a callback interface. */
@@ -80,7 +113,7 @@ final class BridgeTicks {
     }
 
     private static void fabric(Object invoker, Method call, Object arg) {
-        if (invoker == null) {
+        if (invoker == null || call == null) {
             return;
         }
         try {

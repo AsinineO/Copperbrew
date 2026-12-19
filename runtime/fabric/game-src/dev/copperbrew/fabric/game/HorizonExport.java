@@ -437,14 +437,14 @@ public final class HorizonExport {
     }
     private static RegistryAccess.Frozen registries;
 
-    private static net.minecraft.server.MinecraftServer.ReloadableResources serverResources;
+    private static Object serverResources;
 
     /**
      * The world's data as a server loads it ({@code ReloadableServerResources}: loot tables,
      * recipes, advancements, functions, and the loaders' own, such as NeoForge's loot modifiers);
      * null if it could not be loaded.
      */
-    static synchronized net.minecraft.server.MinecraftServer.ReloadableResources serverResources() {
+    static synchronized Object serverResources() {
         if (serverResources == null) {
             try {
                 bindComponents(new ArrayList<>());
@@ -458,8 +458,13 @@ public final class HorizonExport {
                         net.minecraft.commands.Commands.CommandSelection.DEDICATED,
                         net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER,
                         Runnable::run, Runnable::run).join();
-                serverResources = new net.minecraft.server.MinecraftServer.ReloadableResources(data, managers);
-            } catch (RuntimeException | LinkageError e) {
+                // MinecraftServer.ReloadableResources: private in vanilla, public in NeoForge.
+                var made = Class.forName("net.minecraft.server.MinecraftServer$ReloadableResources")
+                        .getDeclaredConstructor(net.minecraft.server.packs.resources.CloseableResourceManager.class,
+                                net.minecraft.server.ReloadableServerResources.class);
+                made.setAccessible(true);
+                serverResources = made.newInstance(data, managers);
+            } catch (RuntimeException | LinkageError | ReflectiveOperationException e) {
                 System.err.println("Copperbrew: the world's data did not load as a server's: " + e);
                 return null;
             }

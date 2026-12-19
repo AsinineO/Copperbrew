@@ -192,8 +192,6 @@ public final class BridgeCreatures {
             if (DEBUG && twin instanceof Mob mob && twin.tickCount % 100 == 0 && !players.isEmpty()) {
                 BridgePlayer p = players.get(0);
                 StringBuilder goals = new StringBuilder();
-                mob.goalSelector.getAvailableGoals().forEach(g -> { if (g.isRunning()) goals.append(g.getGoal().getClass().getSimpleName()).append(' '); });
-                mob.targetSelector.getAvailableGoals().forEach(g -> { if (g.isRunning()) goals.append('*').append(g.getGoal().getClass().getSimpleName()).append(' '); });
                 bridge.problem("debug creature " + twin.getType().builtInRegistryHolder().key().identifier() + " target=" + mob.getTarget()
                         + " dist=" + twin.distanceTo(p) + " creative=" + p.isCreative() + " goals=" + goals);
             }

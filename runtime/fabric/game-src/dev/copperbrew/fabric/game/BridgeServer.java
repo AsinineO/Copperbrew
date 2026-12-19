@@ -47,6 +47,12 @@ public class BridgeServer extends DedicatedServer {
         levels.put(Level.OVERWORLD, overworld);
         set(server, "levels", levels);
         set(server, "savedDataStorage", server.storage);
+        // The world's data as a server loads it (recipes, loot, advancements...): vanilla's server
+        // reads it from this private field, as NeoForge's getServerResources does.
+        Object resources = HorizonExport.serverResources();
+        if (resources != null) {
+            set(server, "resources", resources);
+        }
         server.players = BridgePlayerList.create(bridge, server, folder);
         server.scoreboard = new net.minecraft.server.ServerScoreboard(server);
         server.folder = folder;
@@ -207,11 +213,6 @@ public class BridgeServer extends DedicatedServer {
     }
 
     private net.minecraft.world.RandomSequences sequences;
-
-    @Override
-    public net.minecraft.server.MinecraftServer.ReloadableResources getServerResources() {
-        return HorizonExport.serverResources();
-    }
 
     @Override
     public net.minecraft.server.ReloadableServerRegistries.Holder reloadableRegistries() {

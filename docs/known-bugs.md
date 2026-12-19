@@ -57,6 +57,15 @@ Bugs found while testing, with what is known about each. Newest first.
   its data, strictly, once its chunk is in the world. A Horizon patch backing that call would be
   cleaner; offer it upstream. Copperbrew does not read the data back from Horizon: mods' code that
   reads a vanilla block's data later sees it empty.
+- **A mod feature that asks the biome in a vanilla dimension gets Java's answer** (19 December
+  2026): Horizon does not yet tell a feature the biome, so the bridge works it out with Java's own
+  biome source and the world's seed (with TerraBlender's regions, as on Java). It matches
+  Horizon's world only for the normal world type, not amplified, large biomes or single biome.
+- **Rechecked 19 December 2026 after the Twilight Forest work**: Waystones place, name, list and
+  travel 200 blocks; Biomes O' Plenty's biomes and trees generate with no errors. Fixed on the way:
+  the Fabric front end compiles again (shared code no longer uses members only NeoForge makes
+  public), Fabric API's level tick events (renamed from world) fire, and Biomes O' Plenty's
+  features that check the biome (gravel cliffs) no longer fail.
 - **Mods' world generation is still slower than Horizon's own** (seen by the owner, 18 December
   2026, Biomes O' Plenty). A mod's own features (trees, decorations) run in Copperbrew one at a
   time, so Horizon's world generation threads queue for the bridge. Since 18 December a feature's

@@ -462,16 +462,13 @@ public class BridgeLevel extends ServerLevel {
     private net.minecraft.world.level.biome.BiomeManager biomes() {
         var biomes = elsewhere != null ? BridgeDimensions.biomesOf(elsewhere) : BridgeDimensions.currentBiomes();
         if (biomes == null && super.getBiomeManager() == null) {
-            // A vanilla dimension: the biomes Horizon's chunks hold, as vanilla's level reads them.
-            if (ownBiomes == null) {
-                ownBiomes = new net.minecraft.world.level.biome.BiomeManager(this, net.minecraft.world.level.biome.BiomeManager.obfuscateSeed(seed));
-            }
-            return ownBiomes;
+            // A vanilla dimension: its biomes as Java's own source places them with the world's seed.
+            String d = elsewhere != null ? elsewhere : BridgeDimensions.requestedDimension();
+            biomes = BridgeDimensions.vanillaBiomes(d == null ? "minecraft:overworld" : d, seed);
         }
         return biomes;
     }
 
-    private net.minecraft.world.level.biome.BiomeManager ownBiomes;
 
     private static final java.util.Map<String, BridgeLevel> OTHERS = new HashMap<>();
 

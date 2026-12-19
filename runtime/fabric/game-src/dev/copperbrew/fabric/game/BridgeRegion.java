@@ -142,6 +142,9 @@ final class BridgeRegion extends WorldGenRegion {
     public net.minecraft.world.level.biome.BiomeManager getBiomeManager() {
         // In a mod's dimension, its biomes as its own biome source places them.
         var biomes = BridgeDimensions.currentBiomes();
+        if (biomes == null) {
+            biomes = BridgeDimensions.vanillaBiomes(BridgeDimensions.requestedDimension(), BridgeLevel.seed);
+        }
         return biomes != null ? biomes : world.getBiomeManager();
     }
 

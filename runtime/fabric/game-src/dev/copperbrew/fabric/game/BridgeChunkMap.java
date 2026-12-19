@@ -22,7 +22,7 @@ public class BridgeChunkMap extends ChunkMap {
         return Allocate.instance(BridgeChunkMap.class);
     }
 
-    @Override
+    // NeoForge's (not in vanilla's ChunkMap).
     public List<ServerPlayer> getPlayersWatching(Entity entity) {
         return List.of();
     }
