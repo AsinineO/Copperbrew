@@ -69,6 +69,13 @@ public final class NeoMain {
             lines.append("{\"op\":\"biomes\",\"dim\":\"").append(dimension).append("\",\"seed\":12345,\"qx\":").append(i * 4)
                     .append(",\"qz\":0,\"size\":16}\n");
         }
+        int reach = Integer.getInteger("copperbrew.probe.structures", 0);
+        for (int x = -reach; x <= reach && reach > 0; x++) {
+            for (int z = -reach; z <= reach; z++) {
+                lines.append("{\"op\":\"structure\",\"structure\":\"*\",\"dim\":\"").append(dimension)
+                        .append("\",\"seed\":12345,\"x\":").append(x).append(",\"z\":").append(z).append("}\n");
+            }
+        }
         java.io.ByteArrayOutputStream answers = new java.io.ByteArrayOutputStream();
         long t = System.nanoTime();
         serve(new java.io.ByteArrayInputStream(lines.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)),
@@ -80,6 +87,12 @@ public final class NeoMain {
                 continue;
             }
             var answer = com.google.gson.JsonParser.parseString(line).getAsJsonObject();
+            if (answer.has("names")) {
+                if (!answer.getAsJsonArray("names").isEmpty()) {
+                    System.out.println("probe structures: " + answer.getAsJsonArray("names"));
+                }
+                continue;
+            }
             if (answer.has("sections")) {
                 java.util.Set<String> blocks = new java.util.TreeSet<>();
                 answer.getAsJsonArray("sections").forEach(e -> e.getAsJsonObject().getAsJsonArray("palette")

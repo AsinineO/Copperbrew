@@ -104,6 +104,8 @@ public final class Bridge {
                 case "bonemeal" -> bonemeal(request, done);
                 case "feature" -> feature(request, done);
                 case "chunk" -> BridgeDimensions.chunk(request, done);
+                case "structure" -> BridgeDimensions.structure(request, done);
+                case "piece" -> piece(request, done);
                 case "biomes" -> BridgeDimensions.biomes(request, done);
                 case "world" -> {
                     // A world opened: the mods' data and block entities follow its folder.
@@ -308,6 +310,39 @@ public final class Bridge {
             // chunk's corner, as a biome's decoration does.
             done.addProperty("placed", placed != null ? new net.minecraft.world.level.levelgen.placement.FeaturePlacer(region, generator).placeWithBiomeCheck(placed, featureRandom, at)
                     : feature.place(region, generator, featureRandom, at));
+            done.add("writes", featureWrites);
+            done.addProperty("java_us", (System.nanoTime() - started) / 1000);
+            done.addProperty("asks", asks - asked);
+        } finally {
+            quiet = false;
+            featureWrites = null;
+        }
+    }
+
+    /**
+     * World generation: places the part of a mod's structure piece ({@code data}, saved by
+     * {@code "structure"}) inside one chunk's box, by the piece's own code, around the start's
+     * {@code pivot}; the writes come back with the answer, as a feature's do.
+     */
+    private void piece(JsonObject request, JsonObject done) {
+        BridgeDimensions.enter(request.get("dim").getAsString(), request.get("world_seed").getAsLong());
+        var generator = BridgeDimensions.currentGenerator();
+        var structures = BridgeDimensions.currentStructures();
+        var piece = BridgeDimensions.loadPiece(request.get("data").getAsString());
+        JsonArray b = request.getAsJsonArray("box");
+        var box = new net.minecraft.world.level.levelgen.structure.BoundingBox(b.get(0).getAsInt(), b.get(1).getAsInt(),
+                b.get(2).getAsInt(), b.get(3).getAsInt(), b.get(4).getAsInt(), b.get(5).getAsInt());
+        JsonArray c = request.getAsJsonArray("chunk");
+        var chunkPos = new net.minecraft.world.level.ChunkPos(c.get(0).getAsInt(), c.get(1).getAsInt());
+        BlockPos pivot = pos(request.getAsJsonArray("pivot"));
+        var pieceRandom = net.minecraft.util.RandomSource.create(request.get("seed").getAsLong());
+        quiet = true;
+        long started = System.nanoTime();
+        int asked = asks;
+        featureWrites = new JsonArray();
+        try {
+            BridgeRegion region = BridgeRegion.create(level, chunkPos.getWorldPosition(), pieceRandom);
+            piece.postProcess(region, structures, generator, pieceRandom, box, chunkPos, pivot);
             done.add("writes", featureWrites);
             done.addProperty("java_us", (System.nanoTime() - started) / 1000);
             done.addProperty("asks", asks - asked);

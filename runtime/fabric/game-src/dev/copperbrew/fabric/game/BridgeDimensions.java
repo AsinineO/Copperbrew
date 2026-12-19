@@ -44,14 +44,282 @@ public final class BridgeDimensions {
     private BridgeDimensions() {
     }
 
-    /** One level of one world seed: its generator's random state and biome resolver. */
-    private record Level(LevelStem stem, RandomState random, BiomeResolver biomes, List<Holder<Biome>> possible,
-            Map<Holder<Biome>, Integer> index, PalettedContainerFactory containers, int minY, int height) {
+    /**
+     * One level of one world seed: its generator's random state and biome resolver, and the
+     * structure starts worked out so far (chunk to starts), as its own chunks would hold them.
+     */
+    private static final class Level {
+        final String id;
+        final long seed;
+        final LevelStem stem;
+        final RandomState random;
+        final BiomeResolver biomes;
+        final List<Holder<Biome>> possible;
+        final Map<Holder<Biome>, Integer> index;
+        final PalettedContainerFactory containers;
+        final int minY;
+        final int height;
+        final net.minecraft.world.level.chunk.ChunkGeneratorStructureState structureState;
+        final Map<Long, List<StructureStart>> starts = new java.util.LinkedHashMap<>(4096, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Long, List<StructureStart>> eldest) {
+                return size() > 20_000;
+            }
+        };
+        final Starts manager = new Starts(this);
+
+        Level(String id, long seed, LevelStem stem, RandomState random, List<Holder<Biome>> possible,
+                Map<Holder<Biome>, Integer> index, PalettedContainerFactory containers, int minY, int height) {
+            this.id = id;
+            this.seed = seed;
+            this.stem = stem;
+            this.random = random;
+            this.biomes = stem.generator().getBiomeSource().createCachingResolver(random);
+            this.possible = possible;
+            this.index = index;
+            this.containers = containers;
+            this.minY = minY;
+            this.height = height;
+            this.structureState = stem.generator().createState(
+                    HorizonExport.dataRegistries().lookupOrThrow(Registries.STRUCTURE_SET), random, seed);
+        }
+    }
+
+    /** How far, in chunks, a structure may reach from its start: vanilla's reference range. */
+    private static final int REACH = 8;
+
+    /**
+     * The structure starts of the chunk at {@code [x, z]} of {@code level}, as the level's
+     * generator makes them ({@code ChunkGenerator.createStructures}: the mod's own placement,
+     * selection and structure code).
+     */
+    private static List<StructureStart> startsAt(Level level, int x, int z) {
+        long key = ChunkPos.pack(x, z);
+        synchronized (level.starts) {
+            List<StructureStart> known = level.starts.get(key);
+            if (known != null) {
+                return known;
+            }
+        }
+        LevelHeightAccessor height = LevelHeightAccessor.create(level.minY, level.height);
+        ProtoChunk chunk = new ProtoChunk(new ChunkPos(x, z), UpgradeData.EMPTY, height, level.containers, null);
+        List<StructureStart> found = new ArrayList<>();
+        try {
+            level.stem.generator().createStructures(HorizonExport.dataRegistries(), level.structureState, level.manager,
+                    chunk, BridgeServer.current().getStructureTemplateManager(),
+                    net.minecraft.resources.ResourceKey.create(Registries.DIMENSION, Identifier.parse(level.id)));
+            for (StructureStart start : chunk.getAllStarts().values()) {
+                if (start.isValid()) {
+                    found.add(start);
+                }
+            }
+        } catch (RuntimeException e) {
+            warn("structures of chunk " + x + ", " + z + " in " + level.id + " failed: " + e);
+        }
+        List<StructureStart> list = List.copyOf(found);
+        synchronized (level.starts) {
+            level.starts.put(key, list);
+        }
+        return list;
+    }
+
+    private static final java.util.Set<String> WARNED = new HashSet<>();
+
+    private static void warn(String message) {
+        synchronized (WARNED) {
+            if (WARNED.size() < 50 && WARNED.add(message)) {
+                System.err.println("Copperbrew: " + message);
+            }
+        }
+    }
+
+    /** The starts whose structures reach into the chunk at {@code [x, z]} (12 blocks around it). */
+    private static List<StructureStart> reaching(Level level, int x, int z) {
+        List<StructureStart> out = new ArrayList<>();
+        int minX = (x << 4) - 12, minZ = (z << 4) - 12, maxX = (x << 4) + 27, maxZ = (z << 4) + 27;
+        for (int dx = -REACH; dx <= REACH; dx++) {
+            for (int dz = -REACH; dz <= REACH; dz++) {
+                for (StructureStart start : startsAt(level, x + dx, z + dz)) {
+                    var box = start.getBoundingBox();
+                    if (box.maxX() >= minX && box.minX() <= maxX && box.maxZ() >= minZ && box.minZ() <= maxZ) {
+                        out.add(start);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The structures of a mod dimension, as its chunks' structure starts and references show them
+     * to the mod's terrain (vanilla's {@code Beardifier}, the mod's own terrain shaping) and to its
+     * features (landmark avoidance).
+     */
+    private static final class Starts extends StructureManager {
+        private final Level level;
+
+        Starts(Level level) {
+            super(null, null, null);
+            this.level = level;
+        }
+
+        @Override
+        public List<StructureStart> startsForStructure(int x, int z, java.util.function.Predicate<Structure> matching) {
+            List<StructureStart> out = new ArrayList<>();
+            for (StructureStart start : reaching(level, x, z)) {
+                if (matching.test(start.getStructure())) {
+                    out.add(start);
+                }
+            }
+            return out;
+        }
+
+        @Override
+        public boolean shouldGenerateStructures() {
+            return true;
+        }
+
+        @Override
+        public net.minecraft.core.RegistryAccess registryAccess() {
+            return HorizonExport.dataRegistries();
+        }
+    }
+
+    /** The current mod dimension's starts in the chunk at {@code [x, z]}, or null outside one. */
+    static synchronized Map<Structure, StructureStart> currentStarts(int x, int z) {
+        if (current == null) {
+            return null;
+        }
+        Map<Structure, StructureStart> out = new HashMap<>();
+        for (StructureStart start : startsAt(current, x, z)) {
+            out.put(start.getStructure(), start);
+        }
+        return out;
+    }
+
+    /** The current mod dimension's structure references of the chunk at {@code [x, z]}, or null. */
+    static synchronized Map<Structure, it.unimi.dsi.fastutil.longs.LongSet> currentReferences(int x, int z) {
+        if (current == null) {
+            return null;
+        }
+        Map<Structure, it.unimi.dsi.fastutil.longs.LongSet> out = new HashMap<>();
+        for (StructureStart start : reaching(current, x, z)) {
+            out.computeIfAbsent(start.getStructure(), s -> new it.unimi.dsi.fastutil.longs.LongOpenHashSet())
+                    .add(start.getChunkPos().pack());
+        }
+        return out;
+    }
+
+    /** The current mod dimension's structures, or null. */
+    static synchronized StructureManager currentStructures() {
+        return current == null ? null : current.manager;
+    }
+
+    private static net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext pieceContext() {
+        BridgeServer server = BridgeServer.current();
+        return new net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext(
+                new BridgeResources("data"), HorizonExport.dataRegistries(), server.getStructureTemplateManager());
+    }
+
+    private static String encode(net.minecraft.nbt.CompoundTag tag) {
+        try {
+            var bytes = new java.io.ByteArrayOutputStream();
+            net.minecraft.nbt.NbtIo.write(tag, new java.io.DataOutputStream(bytes));
+            return Base64.getEncoder().encodeToString(bytes.toByteArray());
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** The pieces loaded from their saved data, kept while they are placed chunk by chunk. */
+    private static final Map<String, net.minecraft.world.level.levelgen.structure.StructurePiece> PIECES =
+            new java.util.LinkedHashMap<>(1024, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, net.minecraft.world.level.levelgen.structure.StructurePiece> e) {
+                    return size() > 4096;
+                }
+            };
+
+    private static synchronized net.minecraft.world.level.levelgen.structure.StructurePiece piece(String data) throws java.io.IOException {
+        var piece = PIECES.get(data);
+        if (piece == null) {
+            var tag = net.minecraft.nbt.NbtIo.read(new java.io.DataInputStream(
+                    new java.io.ByteArrayInputStream(Base64.getDecoder().decode(data))));
+            var type = net.minecraft.core.registries.BuiltInRegistries.STRUCTURE_PIECE
+                    .getValue(Identifier.parse(tag.getStringOr("id", "")));
+            if (type == null) {
+                throw new IllegalArgumentException("unknown structure piece " + tag.getStringOr("id", ""));
+            }
+            piece = type.load(pieceContext(), tag);
+            PIECES.put(data, piece);
+        }
+        return piece;
+    }
+
+    /**
+     * Whether the mod's structure {@code structure} starts in the chunk {@code [x, z]} of the mod
+     * dimension {@code dim}: its pieces (box, saved data) and the pivot they are placed around.
+     */
+    public static void structure(JsonObject request, JsonObject done) {
+        Level level = level(request.get("dim").getAsString(), request.get("seed").getAsLong());
+        String wanted = request.get("structure").getAsString();
+        var structures = HorizonExport.dataRegistries().lookupOrThrow(Registries.STRUCTURE);
+        if (wanted.equals("*")) {
+            // Every start of the chunk, by name (a check from the command line).
+            JsonArray names = new JsonArray();
+            for (StructureStart start : startsAt(level, request.get("x").getAsInt(), request.get("z").getAsInt())) {
+                names.add(String.valueOf(structures.getKey(start.getStructure())) + " " + start.getPieces().size() + " pieces");
+            }
+            done.add("names", names);
+            return;
+        }
+        for (StructureStart start : startsAt(level, request.get("x").getAsInt(), request.get("z").getAsInt())) {
+            var key = structures.getKey(start.getStructure());
+            if (key == null || !key.toString().equals(wanted) || start.getPieces().isEmpty()) {
+                continue;
+            }
+            var context = pieceContext();
+            var first = start.getPieces().get(0).getBoundingBox();
+            var center = first.getCenter();
+            JsonArray pivot = new JsonArray();
+            pivot.add(center.getX());
+            pivot.add(first.minY());
+            pivot.add(center.getZ());
+            done.add("pivot", pivot);
+            JsonArray pieces = new JsonArray();
+            for (var piece : start.getPieces()) {
+                JsonObject p = new JsonObject();
+                p.add("box", box(piece.getBoundingBox()));
+                p.addProperty("data", encode(piece.createTag(context)));
+                pieces.add(p);
+            }
+            done.add("pieces", pieces);
+            done.addProperty("found", true);
+            return;
+        }
+        done.addProperty("found", false);
+    }
+
+    private static JsonArray box(net.minecraft.world.level.levelgen.structure.BoundingBox box) {
+        JsonArray b = new JsonArray();
+        for (int v : new int[] {box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ()}) {
+            b.add(v);
+        }
+        return b;
+    }
+
+    /** A piece's saved data from {@code piece(...)}, loaded (and kept a while). */
+    static net.minecraft.world.level.levelgen.structure.StructurePiece loadPiece(String data) {
+        try {
+            return piece(data);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     private static final Map<String, Level> LEVELS = new HashMap<>();
 
-    /** No structures: structure starts are not bridged yet, so terrain is not shaped around any. */
+    /** No structures, for the biomes of a chunk (which no structure changes). */
     private static final class NoStructures extends StructureManager {
         NoStructures() {
             super(null, null, null);
@@ -151,8 +419,8 @@ public final class BridgeDimensions {
                 index.put(possible.get(i), i);
             }
             DimensionType type = stem.type().value();
-            level = new Level(stem, random, stem.generator().getBiomeSource().createCachingResolver(random), possible,
-                    index, PalettedContainerFactory.create(registries), type.minY(), type.height());
+            level = new Level(dimension, seed, stem, random, possible, index, PalettedContainerFactory.create(registries),
+                    type.minY(), type.height());
             if (LEVELS.size() > 16) {
                 LEVELS.clear();
             }
@@ -197,7 +465,7 @@ public final class BridgeDimensions {
         generator.createBiomes(level.random, Blender.empty(), NO_STRUCTURES, chunk).join();
         BiomeManager biomes = new BiomeManager(level.biomes::getNoiseBiome,
                 BiomeManager.obfuscateSeed(request.get("seed").getAsLong()));
-        generator.buildTerrain(chunk, Blender.empty(), level.random, NO_STRUCTURES, biomes, null, new HashSet<>()).join();
+        generator.buildTerrain(chunk, Blender.empty(), level.random, level.manager, biomes, null, new HashSet<>()).join();
         JsonArray sections = new JsonArray();
         LevelChunkSection[] all = chunk.getSections();
         for (int i = 0; i < all.length; i++) {

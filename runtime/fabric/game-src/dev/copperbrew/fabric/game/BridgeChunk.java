@@ -42,6 +42,33 @@ final class BridgeChunk extends LevelChunk {
         return chunk;
     }
 
+    // In a mod dimension, the chunk's structures are the ones its generator places there.
+
+    @Override
+    public java.util.Map<net.minecraft.world.level.levelgen.structure.Structure, net.minecraft.world.level.levelgen.structure.StructureStart> getAllStarts() {
+        var starts = BridgeDimensions.currentStarts(getPos().x(), getPos().z());
+        return starts != null ? starts : super.getAllStarts();
+    }
+
+    @Override
+    public net.minecraft.world.level.levelgen.structure.StructureStart getStartForStructure(net.minecraft.world.level.levelgen.structure.Structure structure) {
+        var starts = BridgeDimensions.currentStarts(getPos().x(), getPos().z());
+        return starts != null ? starts.get(structure) : super.getStartForStructure(structure);
+    }
+
+    @Override
+    public java.util.Map<net.minecraft.world.level.levelgen.structure.Structure, it.unimi.dsi.fastutil.longs.LongSet> getAllReferences() {
+        var references = BridgeDimensions.currentReferences(getPos().x(), getPos().z());
+        return references != null ? references : super.getAllReferences();
+    }
+
+    @Override
+    public it.unimi.dsi.fastutil.longs.LongSet getReferencesForStructure(net.minecraft.world.level.levelgen.structure.Structure structure) {
+        var references = BridgeDimensions.currentReferences(getPos().x(), getPos().z());
+        return references != null ? references.getOrDefault(structure, it.unimi.dsi.fastutil.longs.LongSets.EMPTY_SET)
+                : super.getReferencesForStructure(structure);
+    }
+
     @Override
     public LevelChunkSection getSection(int index) {
         LevelChunkSection[] sections = super.getSections();

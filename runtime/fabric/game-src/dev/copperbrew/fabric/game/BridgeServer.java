@@ -50,10 +50,18 @@ public class BridgeServer extends DedicatedServer {
         server.players = BridgePlayerList.create(bridge, server, folder);
         server.scoreboard = new net.minecraft.server.ServerScoreboard(server);
         server.folder = folder;
+        current = server;
         Field levelServer = ServerLevel.class.getDeclaredField("server");
         levelServer.setAccessible(true);
         levelServer.set(overworld, server);
         return server;
+    }
+
+    private static volatile BridgeServer current;
+
+    /** The bridge's server, once made. */
+    static BridgeServer current() {
+        return current;
     }
 
     /** The bridge's data folder: Copperbrew's own, then the open world's copperbrew/. */

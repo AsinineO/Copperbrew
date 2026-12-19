@@ -1072,6 +1072,49 @@ static FEATURE_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 static FEATURE_JAVA_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FEATURE_ASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// A state's name as Java writes it (`minecraft:oak_log[axis=y]`).
+fn state_name(metadata: &dyn mod_api::BlockMetadata, state: mod_api::BlockState) -> Option<String> {
+    let name = metadata.name(state.block()).ok()?;
+    let props = &BLOCK_NAMES.get()?.get(name)?.1;
+    if props.is_empty() {
+        return Some(name.to_owned());
+    }
+    let values: Vec<String> = props
+        .iter()
+        .filter_map(|p| Some(format!("{p}={}", state.property(metadata, p).ok()??)))
+        .collect();
+    Some(format!("{name}[{}]", values.join(",")))
+}
+
+/// The state a name Java wrote stands for.
+fn state_of(metadata: &dyn mod_api::BlockMetadata, name: &str) -> Option<mod_api::BlockState> {
+    let (block, props) = match name.split_once('[') {
+        Some((block, rest)) => (block, rest.trim_end_matches(']')),
+        None => (name, ""),
+    };
+    let (key, _) = BLOCK_NAMES.get()?.get(block)?;
+    let constraints: Vec<mod_api::StateConstraint> = props
+        .split(',')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| mod_api::StateConstraint::new(k, v))
+        .collect();
+    mod_api::BlockState::of(metadata, *key, &constraints).ok()
+}
+
+/// Vanilla's name of a heightmap kind.
+fn heightmap(kind: &str) -> Option<mod_api::HeightmapType> {
+    use mod_api::HeightmapType as H;
+    Some(match kind {
+        "WORLD_SURFACE_WG" => H::WorldSurfaceWg,
+        "WORLD_SURFACE" => H::WorldSurface,
+        "OCEAN_FLOOR_WG" => H::OceanFloorWg,
+        "OCEAN_FLOOR" => H::OceanFloor,
+        "MOTION_BLOCKING" => H::MotionBlocking,
+        "MOTION_BLOCKING_NO_LEAVES" => H::MotionBlockingNoLeaves,
+        _ => return None,
+    })
+}
+
 /// The world a feature is generating in, as the bridge's questions see it.
 struct FeatureBlocks<'a>(&'a mut dyn mod_api::FeatureContext);
 
@@ -1086,33 +1129,11 @@ impl Blocks for FeatureBlocks<'_> {
     }
 
     fn name(&mut self, state: mod_api::BlockState) -> Option<String> {
-        let metadata = self.0.metadata();
-        let name = metadata.name(state.block()).ok()?;
-        let props = &BLOCK_NAMES.get()?.get(name)?.1;
-        if props.is_empty() {
-            return Some(name.to_owned());
-        }
-        let values: Vec<String> = props
-            .iter()
-            .filter_map(|p| Some(format!("{p}={}", state.property(metadata, p).ok()??)))
-            .collect();
-        Some(format!("{name}[{}]", values.join(",")))
+        state_name(self.0.metadata(), state)
     }
 
     fn set(&mut self, pos: [i32; 3], name: &str, _flags: mod_api::BlockUpdateFlags) -> bool {
-        let (block, props) = match name.split_once('[') {
-            Some((block, rest)) => (block, rest.trim_end_matches(']')),
-            None => (name, ""),
-        };
-        let Some((key, _)) = BLOCK_NAMES.get().and_then(|names| names.get(block)) else {
-            return false;
-        };
-        let constraints: Vec<mod_api::StateConstraint> = props
-            .split(',')
-            .filter_map(|kv| kv.split_once('='))
-            .map(|(k, v)| mod_api::StateConstraint::new(k, v))
-            .collect();
-        let Ok(state) = mod_api::BlockState::of(self.0.metadata(), *key, &constraints) else {
+        let Some(state) = state_of(self.0.metadata(), name) else {
             return false;
         };
         // Features write as vanilla's do; the only flags world generation backs.
@@ -1120,17 +1141,7 @@ impl Blocks for FeatureBlocks<'_> {
     }
 
     fn height(&mut self, kind: &str, x: i32, z: i32) -> Option<i32> {
-        use mod_api::HeightmapType as H;
-        let kind = match kind {
-            "WORLD_SURFACE_WG" => H::WorldSurfaceWg,
-            "WORLD_SURFACE" => H::WorldSurface,
-            "OCEAN_FLOOR_WG" => H::OceanFloorWg,
-            "OCEAN_FLOOR" => H::OceanFloor,
-            "MOTION_BLOCKING" => H::MotionBlocking,
-            "MOTION_BLOCKING_NO_LEAVES" => H::MotionBlockingNoLeaves,
-            _ => return None,
-        };
-        self.0.height(kind, x, z)
+        self.0.height(heightmap(kind)?, x, z)
     }
 }
 

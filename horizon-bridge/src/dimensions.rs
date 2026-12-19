@@ -3,7 +3,7 @@
 //! dimension (`copperbrew_bridge:java/<namespace>/<path>`) for the biomes of quart cells, fetched
 //! an area at a time. Horizon places the features over that terrain, as it does for any level.
 
-use super::{BLOCK_NAMES, LINK, exchange, log, nested_link};
+use super::{BLOCK_NAMES, Blocks, LINK, call_level, exchange, heightmap, log, nested_link, state_name, state_of};
 use mod_api::Registrar;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -160,7 +160,8 @@ impl mod_api::ChunkGenerator for JavaTerrain {
 
     fn vanilla_stages(&self) -> mod_api::VanillaStages {
         // The mod's generator made the surface and the caves; Horizon places the biomes' features.
-        mod_api::VanillaStages { surface: false, carvers: false, structures: false, features: true }
+        // Horizon places the structures the mod's code works out (`JavaStructure`).
+        mod_api::VanillaStages { surface: false, carvers: false, structures: true, features: true }
     }
 }
 
@@ -185,6 +186,154 @@ fn built(x: i32, z: i32, dimension: &str) {
     }
 }
 
+/// A mod's structure in a mod dimension: whether it starts in a chunk, and its pieces, are the
+/// mod's own code's answer (its placement, selection and pieces, in Copperbrew).
+struct JavaStructure {
+    id: String,
+    dimension: String,
+}
+
+impl mod_api::StructureType for JavaStructure {
+    fn find_generation_point(&self, context: &mut dyn mod_api::GenerationContext) -> Option<mod_api::FoundStructure> {
+        let chunk = context.chunk();
+        let seed = context.seed();
+        let answer = call_worldgen(json!({
+            "op": "structure", "structure": self.id, "dim": self.dimension, "seed": seed, "x": chunk.x, "z": chunk.z,
+        }))?;
+        if answer["found"].as_bool() != Some(true) {
+            return None;
+        }
+        let pivot = triple(&answer["pivot"])?;
+        let pieces: Vec<Arc<dyn mod_api::StructurePiece>> = answer["pieces"]
+            .as_array()?
+            .iter()
+            .filter_map(|p| {
+                let b = p["box"].as_array()?;
+                let at = |i: usize| b.get(i).and_then(Value::as_i64).unwrap_or(0) as i32;
+                Some(Arc::new(JavaPiece {
+                    dimension: self.dimension.clone(),
+                    seed,
+                    data: p["data"].as_str()?.into(),
+                    bounds: mod_api::BoundingBox::new([at(0), at(1), at(2)], [at(3), at(4), at(5)]),
+                    pivot,
+                }) as Arc<dyn mod_api::StructurePiece>)
+            })
+            .collect();
+        if pieces.is_empty() {
+            return None;
+        }
+        Some(mod_api::FoundStructure { position: pivot, pieces })
+    }
+
+    fn load_piece(
+        &self,
+        _metadata: &dyn mod_api::BlockMetadata,
+        tag: &mod_api::Compound,
+    ) -> Result<Arc<dyn mod_api::StructurePiece>, mod_api::StructureError> {
+        let field = |name: &str| tag.iter().find(|(k, _)| k.to_string_lossy() == name).map(|(_, v)| v);
+        let ints = |name: &str| match field(name) {
+            Some(mod_api::Tag::IntArray(v)) => Some(v.clone()),
+            _ => None,
+        };
+        let missing = || mod_api::StructureError(format!("{}: a saved piece without Copperbrew's data", self.id));
+        let data = match field("cb_data") {
+            Some(mod_api::Tag::String(s)) => s.to_string_lossy(),
+            _ => return Err(missing()),
+        };
+        let seed = match field("cb_seed") {
+            Some(mod_api::Tag::Long(v)) => *v,
+            _ => 0,
+        };
+        let (b, p) = (ints("cb_box").ok_or_else(missing)?, ints("cb_pivot").ok_or_else(missing)?);
+        if b.len() != 6 || p.len() != 3 {
+            return Err(missing());
+        }
+        Ok(Arc::new(JavaPiece {
+            dimension: self.dimension.clone(),
+            seed,
+            data: data.into(),
+            bounds: mod_api::BoundingBox::new([b[0], b[1], b[2]], [b[3], b[4], b[5]]),
+            pivot: [p[0], p[1], p[2]],
+        }))
+    }
+}
+
+fn triple(v: &Value) -> Option<[i32; 3]> {
+    let a = v.as_array()?;
+    Some([a.first()?.as_i64()? as i32, a.get(1)?.as_i64()? as i32, a.get(2)?.as_i64()? as i32])
+}
+
+/// One piece of a mod's structure: its saved data in the mod's own form, placed chunk by chunk by
+/// the piece's code around the start's pivot.
+#[derive(Debug)]
+struct JavaPiece {
+    dimension: String,
+    seed: i64,
+    data: Arc<str>,
+    bounds: mod_api::BoundingBox,
+    pivot: [i32; 3],
+}
+
+impl mod_api::StructurePiece for JavaPiece {
+    fn bounding_box(&self) -> mod_api::BoundingBox {
+        self.bounds
+    }
+
+    fn post_process(&self, context: &mut dyn mod_api::PieceContext) -> Result<(), mod_api::StructureError> {
+        let random = context.random().next_long();
+        let chunk = context.chunk();
+        let b = context.chunk_box();
+        let mut blocks = PieceBlocks(context);
+        let answer = call_level(&mut blocks, json!({
+            "op": "piece", "dim": self.dimension, "world_seed": self.seed, "data": &*self.data, "seed": random,
+            "pivot": self.pivot, "chunk": [chunk.x, chunk.z],
+            "box": [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]],
+        }));
+        for w in answer.as_ref().and_then(|a| a["writes"].as_array()).into_iter().flatten() {
+            let pos = [w[0].as_i64().unwrap_or(0) as i32, w[1].as_i64().unwrap_or(0) as i32, w[2].as_i64().unwrap_or(0) as i32];
+            blocks.set(pos, w[3].as_str().unwrap_or_default(), mod_api::BlockUpdateFlags::CLIENTS);
+        }
+        Ok(())
+    }
+
+    fn add_additional_save_data(&self, tag: &mut mod_api::Compound) {
+        tag.insert("cb_data".into(), mod_api::Tag::String((&*self.data).into()));
+        tag.insert("cb_seed".into(), mod_api::Tag::Long(self.seed));
+        let b = self.bounds;
+        tag.insert("cb_box".into(), mod_api::Tag::IntArray(vec![b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]]));
+        tag.insert("cb_pivot".into(), mod_api::Tag::IntArray(self.pivot.to_vec()));
+    }
+}
+
+/// The chunk a structure piece is placed in, as the bridge's questions see it.
+struct PieceBlocks<'a>(&'a mut dyn mod_api::PieceContext);
+
+impl Blocks for PieceBlocks<'_> {
+    fn get(&mut self, pos: [i32; 3]) -> Option<String> {
+        let state = self.0.block(pos)?;
+        state_name(self.0.metadata(), state)
+    }
+
+    fn state(&mut self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
+        self.0.block(pos)
+    }
+
+    fn name(&mut self, state: mod_api::BlockState) -> Option<String> {
+        state_name(self.0.metadata(), state)
+    }
+
+    fn set(&mut self, pos: [i32; 3], name: &str, _flags: mod_api::BlockUpdateFlags) -> bool {
+        match state_of(self.0.metadata(), name) {
+            Some(state) => self.0.set_block(pos, state),
+            None => false,
+        }
+    }
+
+    fn height(&mut self, kind: &str, x: i32, z: i32) -> Option<i32> {
+        self.0.height(heightmap(kind)?, x, z)
+    }
+}
+
 /// Registers the chunk generator and each mod dimension's biome source the packer listed.
 pub(super) fn register(r: &mut dyn Registrar, config: &Value) {
     let dimensions = config["java_dimensions"].as_array().cloned().unwrap_or_default();
@@ -192,6 +341,12 @@ pub(super) fn register(r: &mut dyn Registrar, config: &Value) {
         return;
     }
     r.register_chunk_generator("java", JavaTerrain);
+    for s in config["java_structures"].as_array().into_iter().flatten() {
+        let (Some(id), Some(ty), Some(dimension)) = (s["id"].as_str(), s["type"].as_str(), s["dim"].as_str()) else {
+            continue;
+        };
+        r.register_structure_type(ty, JavaStructure { id: id.to_owned(), dimension: dimension.to_owned() });
+    }
     for d in &dimensions {
         let (Some(id), Some(source)) = (d["id"].as_str(), d["biome_source"].as_str()) else {
             continue;

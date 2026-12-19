@@ -323,6 +323,86 @@ def java_dimensions(export, jars, mod):
     return out
 
 
+def biome_ids(value, data, seen=None):
+    """The biomes a structure's `biomes` names: a biome, a list, or a tag (followed through the
+    mods' tag files)."""
+    seen = set() if seen is None else seen
+    if isinstance(value, list):
+        return {b for v in value for b in biome_ids(v, data, seen)}
+    if not isinstance(value, str):
+        return set()
+    if not value.startswith("#"):
+        return {value if ":" in value else "minecraft:" + value}
+    tag = value[1:]
+    if tag in seen:
+        return set()
+    seen.add(tag)
+    ns, path = tag.split(":", 1) if ":" in tag else ("minecraft", tag)
+    found = data.read(f"data/{ns}/tags/worldgen/biome/{path}.json") or {}
+    values = [v if isinstance(v, str) else v.get("id") for v in found.get("values", [])]
+    return biome_ids([v for v in values if v], data, seen)
+
+
+def java_structures(jars, mod, dimensions):
+    """Hands each structure of a mod's own kind that generates in a mod dimension the bridge builds
+    to the bridge: Horizon asks every chunk whether the mod's code starts the structure there (its
+    own placement and selection, in Copperbrew) and places the pieces the mod's code made. Answers
+    what the bridge registers."""
+    data = JarData(jars)
+    by_biome = {}
+    for d in dimensions:
+        for b in d.get("possible_biomes", []):
+            by_biome.setdefault(b, d)
+    out = []
+    handed = set()
+    for jar in jars:
+        with zipfile.ZipFile(jar) as z:
+            names = sorted(n for n in z.namelist() if "/worldgen/structure/" in n and n.endswith(".json"))
+        for name in names:
+            parts = name.split("/")
+            if len(parts) < 5 or parts[0] != "data":
+                continue
+            ns, path = parts[1], "/".join(parts[4:])[:-5]
+            sid = f"{ns}:{path}"
+            structure = data.read(name)
+            if sid in handed or not isinstance(structure, dict) or namespace(structure.get("type", "minecraft:x")) == "minecraft":
+                continue
+            homes = [by_biome[b] for b in sorted(biome_ids(structure.get("biomes"), data)) if b in by_biome]
+            if not homes:
+                continue
+            dimension = homes[0]
+            handed.add(sid)
+            kind = f"java/{ns}/{path}"
+            write_json(mod / name, {
+                "type": f"copperbrew_bridge:{kind}",
+                # The mod's code checks the biomes itself; any of the dimension's passes Horizon's check.
+                "biomes": dimension["possible_biomes"],
+                "step": structure.get("step", "surface_structures"),
+                # The terrain around it is the mod's own generator's, which sees the structure.
+                "terrain_adaptation": "none",
+                "spawn_overrides": {},
+            })
+            out.append({"id": sid, "type": kind, "dim": dimension["id"]})
+    # Their sets: every chunk is a candidate, one structure per set, since the mod's code decides.
+    for jar in jars:
+        with zipfile.ZipFile(jar) as z:
+            names = sorted(n for n in z.namelist() if "/worldgen/structure_set/" in n and n.endswith(".json"))
+        for name in names:
+            structure_set = data.read(name)
+            if not isinstance(structure_set, dict):
+                continue
+            entries = [e for e in structure_set.get("structures", []) if e.get("structure") in handed]
+            if not entries:
+                continue
+            for i, entry in enumerate(entries):
+                target = name if i == 0 else name[:-5] + f"__copperbrew_{i}.json"
+                write_json(mod / target, {
+                    "placement": {"type": "minecraft:random_spread", "spacing": 1, "separation": 0, "salt": 0},
+                    "structures": [{"structure": entry["structure"], "weight": 1}],
+                })
+    return out
+
+
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -371,6 +451,7 @@ def install_bridge(home, target, export, command):  # noqa: C901
     config = json.dumps({"command": command, "dir": str(work), "placed_by": block_items, "blocks": blocks,
                          "own_behaviour": own_behaviour,
                          "java_dimensions": export.get("bridge_dimensions", []),
+                         "java_structures": export.get("bridge_structures", []),
                          "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
                          "block_tints": "block_tints.json"},
                         indent=2)
@@ -451,6 +532,8 @@ def main():
     if args.bridge:
         export["bridge_dimensions"] = java_dimensions(export, args.jar, mod)
         counts["dimensions"] = len(export["bridge_dimensions"])
+        export["bridge_structures"] = java_structures(args.jar, mod, export["bridge_dimensions"])
+        counts["structures"] = len(export["bridge_structures"])
 
     namespaces = [ns for ns in export.get("namespaces", []) if ns != args.id and ns != "copperbrew_bridge"]
     jar_lines = []
