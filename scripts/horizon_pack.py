@@ -245,6 +245,60 @@ def spawn_count(count):
     return None
 
 
+def plain_item_models(jars, mod):
+    """Copies of the mods' item definitions (assets/<ns>/items/) whose model nodes are of a mod's
+    own kind (tconstruct:material, mantle:retextured_item): Horizon draws those only when a native
+    mod answers for the kind, and otherwise draws the missing model. Each such node is replaced by
+    the item's plain model file (assets/<ns>/models/item/<path>.json) when the jar has one: the
+    item is drawn as that file describes, without what the mod's own code would add (a material's
+    colours, a table's planks)."""
+    data = JarData(jars)
+    changed = 0
+    for z in data.jars:
+        names = set(z.namelist())
+        for name in names:
+            parts = name.split("/")
+            if len(parts) < 4 or parts[0] != "assets" or parts[2] != "items" or not name.endswith(".json"):
+                continue
+            ns, path = parts[1], "/".join(parts[3:])[:-len(".json")]
+            if f"assets/{ns}/models/item/{path}.json" not in names:
+                continue
+            copy = mod / name
+            try:
+                definition = json.loads(copy.read_text(encoding="utf-8")) if copy.exists() else data.read(name)
+            except ValueError:
+                continue
+            plain = {"type": "minecraft:model", "model": f"{ns}:item/{path}"}
+            touched = False
+
+            def replace(node):
+                nonlocal touched
+                if isinstance(node, list):
+                    return [replace(n) for n in node]
+                if not isinstance(node, dict):
+                    return node
+                kind = node.get("type")
+                if kind == "minecraft:special":
+                    # Its "model" is a special renderer (a mod's own kind is drawn by the mod's
+                    # code), not an item model node: the whole node is replaced or kept.
+                    inner = node.get("model", {}).get("type") if isinstance(node.get("model"), dict) else None
+                    if isinstance(inner, str) and ":" in inner and not inner.startswith("minecraft:"):
+                        touched = True
+                        return dict(plain)
+                    return node
+                if isinstance(kind, str) and ":" in kind and not kind.startswith("minecraft:"):
+                    touched = True
+                    return dict(plain)
+                return {k: replace(v) for k, v in node.items()}
+
+            if isinstance(definition, dict) and "model" in definition:
+                definition["model"] = replace(definition["model"])
+            if touched:
+                write_json(copy, definition)
+                changed += 1
+    return changed
+
+
 def spawners_with_counts(jars, mod):
     """Copies of the mods' NeoForge biome modifiers whose spawners give their group size as `count`
     (an int provider, the newer form) instead of `minCount` and `maxCount`, which Horizon reads."""
@@ -532,6 +586,53 @@ def common_tags(export, mod):
     return count
 
 
+def loader_models(export, jars, mod):
+    """The mod loader's own model files (neoforge:item/default, the parent of many mods' item
+    models), which come with the loader on Java. Horizon takes files only in a mod's own
+    namespaces, so each is copied under the bridge's (copperbrew_bridge:loader/neoforge/item/default)
+    and the mods' models naming one as parent get a copy naming that instead. On Java a model
+    loader gives these files their shape; a copy with no shape (no elements) and no parent gets
+    vanilla's flat item model as parent, so an item using it is drawn from its layer textures."""
+    models = export.get("loader_models", {})
+    if not models:
+        return 0
+
+    def moved(name):
+        ns, path = name.split(":", 1)
+        return f"copperbrew_bridge:loader/{ns}/{path}"
+
+    def reparent(model):
+        parent = model.get("parent") if isinstance(model, dict) else None
+        if isinstance(parent, str) and parent in models:
+            return dict(model, parent=moved(parent))
+        return None
+
+    count = 0
+    for name, model in models.items():
+        ns, path = name.split(":", 1)
+        model = reparent(model) or model
+        if isinstance(model, dict) and "elements" not in model and "parent" not in model and path.startswith("item/"):
+            model = dict(model, parent="minecraft:item/handheld" if "tool" in path else "minecraft:item/generated")
+        write_json(mod / "assets" / "copperbrew_bridge" / "models" / "loader" / ns / f"{path}.json", model)
+        count += 1
+    data = JarData(jars)
+    for z in data.jars:
+        for name in z.namelist():
+            parts = name.split("/")
+            if len(parts) < 4 or parts[0] != "assets" or parts[2] != "models" or not name.endswith(".json"):
+                continue
+            copy = mod / name
+            try:
+                model = json.loads(copy.read_text(encoding="utf-8")) if copy.exists() else data.read(name)
+            except ValueError:
+                continue
+            changed = reparent(model)
+            if changed is not None:
+                write_json(copy, changed)
+                count += 1
+    return count
+
+
 def install_bridge(home, target, export, command):  # noqa: C901
     """Writes the bridge's bridge_config.rs for this instance, and turns it on."""
     work = home / "copperbrew"
@@ -633,6 +734,8 @@ def main():
     counts["biomes"] = biomes_without_mod_carvers(args.jar, mod)
     counts["damage_types"] = damage_types_with_vanilla_effects(args.jar, mod)
     counts["spawners"] = spawners_with_counts(args.jar, mod)
+    counts["plain_item_models"] = plain_item_models(args.jar, mod)
+    counts["loader_models"] = loader_models(export, args.jar, mod)
     if args.bridge:
         export["bridge_dimensions"] = java_dimensions(export, args.jar, mod)
         counts["dimensions"] = len(export["bridge_dimensions"])

@@ -560,6 +560,7 @@ public final class HorizonExport {
         try {
             root.add("common_tags", BridgeRecipeData.commonTags(dataLookups, warnings));
             root.add("custom_ingredients", BridgeRecipeData.customIngredients(registries(), warnings));
+            root.add("loader_models", BridgeRecipeData.loaderModels(warnings));
         } catch (RuntimeException | LinkageError e) {
             warnings.add("the loader's tags and the mods' ingredients not read: " + e);
         }

@@ -13,8 +13,8 @@ import net.minecraft.core.Holder;
 import net.minecraft.world.item.crafting.Ingredient;
 
 /**
- * Data the mods' recipes need that is the mod loader's, not a mod's: on Java the loader supplies
- * it, and Horizon has no loader.
+ * Data the mods need that is the mod loader's, not a mod's: on Java the loader supplies it, and
+ * Horizon has no loader.
  *
  * <ul>
  *   <li>The shared {@code c:} tags (sticks are {@code #c:rods/wooden}, iron {@code #c:ingots/iron}):
@@ -188,4 +188,30 @@ final class BridgeRecipeData {
             }
         }
     }
+
+    /**
+     * The mod loader's own model files ({@code assets/neoforge/models/}, such as
+     * {@code neoforge:item/default}, the parent of many mods' item models): on Java they come with
+     * the loader. Name ({@code neoforge:item/default}) to the file's JSON.
+     */
+    static JsonObject loaderModels(List<String> warnings) {
+        JsonObject out = new JsonObject();
+        BridgeResources assets = new BridgeResources("assets");
+        for (var entry : assets.listResources("models", id -> id.getPath().endsWith(".json")).entrySet()) {
+            var id = entry.getKey();
+            if (!LOADER_NAMESPACES.contains(id.getNamespace())) {
+                continue;
+            }
+            try (Reader reader = entry.getValue().openAsReader()) {
+                String path = id.getPath().substring("models/".length(), id.getPath().length() - ".json".length());
+                out.add(id.getNamespace() + ":" + path, JsonParser.parseReader(reader));
+            } catch (Exception e) {
+                warnings.add("the loader's model " + id + " not read: " + e);
+            }
+        }
+        return out;
+    }
+
+    /** The mod loaders' own namespaces. */
+    private static final java.util.Set<String> LOADER_NAMESPACES = java.util.Set.of("neoforge", "fabric");
 }
