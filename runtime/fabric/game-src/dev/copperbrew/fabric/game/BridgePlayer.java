@@ -58,6 +58,83 @@ public class BridgePlayer extends ServerPlayer {
         getAbilities().mayfly = creative;
     }
 
+    // --- the inventory, kept the same as Horizon's ---
+
+    /** Each slot as Horizon last had it (SNBT, null for empty), by Inventory's numbers. */
+    private final String[] known = new String[64];
+    /** Whether Horizon's inventory has been received: before that nothing is reported back. */
+    private boolean inventorySynced;
+
+    /**
+     * Horizon's inventory (every non-empty slot as {@code [slot, snbt]}): the Java player's slots
+     * become the same, so mods' menus and code see the player's real items.
+     */
+    void applyInventory(com.google.gson.JsonArray slots) {
+        var inventory = getInventory();
+        String[] incoming = new String[known.length];
+        for (var e : slots) {
+            var pair = e.getAsJsonArray();
+            int slot = pair.get(0).getAsInt();
+            if (slot >= 0 && slot < incoming.length) {
+                incoming[slot] = pair.get(1).getAsString();
+            }
+        }
+        for (int i = 0; i < Math.min(inventory.getContainerSize(), known.length); i++) {
+            if (!java.util.Objects.equals(incoming[i], known[i]) || !java.util.Objects.equals(incoming[i], encode(inventory.getItem(i)))) {
+                inventory.setItem(i, decode(incoming[i]));
+            }
+            known[i] = incoming[i];
+        }
+        inventorySynced = true;
+    }
+
+    /** The slots the mods changed since Horizon's inventory was last applied or reported: {@code [slot, snbt or null]}. */
+    com.google.gson.JsonArray inventoryChanges() {
+        com.google.gson.JsonArray changes = new com.google.gson.JsonArray();
+        if (!inventorySynced) {
+            return changes;
+        }
+        var inventory = getInventory();
+        for (int i = 0; i < Math.min(inventory.getContainerSize(), known.length); i++) {
+            String now = encode(inventory.getItem(i));
+            if (!java.util.Objects.equals(now, known[i])) {
+                com.google.gson.JsonArray change = new com.google.gson.JsonArray();
+                change.add(i);
+                if (now == null) {
+                    change.add(com.google.gson.JsonNull.INSTANCE);
+                } else {
+                    change.add(now);
+                }
+                changes.add(change);
+                known[i] = now;
+            }
+        }
+        return changes;
+    }
+
+    private net.minecraft.resources.RegistryOps<net.minecraft.nbt.Tag> ops() {
+        return bridge.server().registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
+    }
+
+    String encode(net.minecraft.world.item.ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return null;
+        }
+        return net.minecraft.world.item.ItemStack.CODEC.encodeStart(ops(), stack).result().map(Object::toString).orElse(null);
+    }
+
+    net.minecraft.world.item.ItemStack decode(String snbt) {
+        if (snbt == null) {
+            return net.minecraft.world.item.ItemStack.EMPTY;
+        }
+        try {
+            return net.minecraft.world.item.ItemStack.CODEC.parse(ops(), net.minecraft.nbt.TagParser.parseCompoundFully(snbt))
+                    .result().orElse(net.minecraft.world.item.ItemStack.EMPTY);
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
+            return net.minecraft.world.item.ItemStack.EMPTY;
+        }
+    }
+
     @Override
     public ServerLevel level() {
         return bridgeLevel != null ? bridgeLevel : super.level();

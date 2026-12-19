@@ -91,6 +91,9 @@ public final class BridgeClient {
         com.mojang.blaze3d.platform.Window window = Allocate.instance(com.mojang.blaze3d.platform.Window.class);
         set(Minecraft.class, minecraft, "window", window);
         set(Minecraft.class, minecraft, "atlasManager", BridgeAtlas.manager());
+        StandInGameMode gameMode = Allocate.instance(StandInGameMode.class);
+        gameMode.client = this;
+        minecraft.gameMode = gameMode;
         set(Level.class, clientLevel, "isClientSide", true);
         set(Level.class, clientLevel, "dimension", Level.OVERWORLD);
         minecraft.level = clientLevel;
@@ -280,6 +283,10 @@ public final class BridgeClient {
             var menu = openMenu(slot.getContainerId());
             if (menu != null && slot.getSlot() >= 0 && slot.getSlot() < menu.slots.size()) {
                 menu.setItem(slot.getSlot(), slot.getStateId(), slot.getItem());
+            }
+        } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundSetCursorItemPacket cursor) {
+            if (player != null && player.containerMenu != null) {
+                player.containerMenu.setCarried(cursor.contents());
             }
         } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundContainerSetDataPacket data) {
             var menu = openMenu(data.getContainerId());
@@ -782,6 +789,12 @@ public final class BridgeClient {
         }
 
         @Override
+        public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() {
+            Level server = server();
+            return server == null ? net.minecraft.world.flag.FeatureFlags.VANILLA_SET : server.enabledFeatures();
+        }
+
+        @Override
         public ResourceKey<Level> dimension() {
             Level server = server();
             return server == null ? Level.OVERWORLD : server.dimension();
@@ -818,6 +831,71 @@ public final class BridgeClient {
     }
 
     /** The local player, as the client side sees it. */
+    /**
+     * The client's game mode, for menus: a slot click or a menu button runs on the server side's
+     * open menu at once, as the server's handling of the click packet would, and the menu's
+     * changes come back as the usual slot packets.
+     */
+    static class StandInGameMode extends net.minecraft.client.multiplayer.MultiPlayerGameMode {
+        BridgeClient client;
+
+        @SuppressWarnings("unused")
+        StandInGameMode() {
+            super(null, null);
+        }
+
+        private net.minecraft.world.inventory.AbstractContainerMenu serverMenu(int containerId) {
+            BridgePlayer server = client.serverPlayer;
+            return server != null && server.containerMenu != null && server.containerMenu.containerId == containerId
+                    ? server.containerMenu : null;
+        }
+
+        @Override
+        public void handleContainerInput(int containerId, int slot, int button,
+                net.minecraft.world.inventory.ContainerInput input, Player player) {
+            var menu = serverMenu(containerId);
+            if (menu == null) {
+                return;
+            }
+            BridgePlayer server = client.serverPlayer;
+            if (Boolean.getBoolean("copperbrew.debug.use")) {
+                var carried = menu.getCarried();
+                String accepts = slot >= 0 && slot < menu.slots.size()
+                        ? menu.slots.get(slot).getClass().getName() + " mayPlace=" + menu.slots.get(slot).mayPlace(carried)
+                                + " holds=" + menu.slots.get(slot).getItem()
+                        : "outside";
+                System.err.println("Copperbrew click: slot " + slot + " button " + button + " " + input
+                        + " carried " + carried + " client carried " + player.containerMenu.getCarried() + " " + accepts);
+            }
+            menu.suppressRemoteUpdates();
+            menu.clicked(slot, button, input, server);
+            menu.resumeRemoteUpdates();
+            menu.broadcastFullState();
+            client.deliverToClient();
+        }
+
+        @Override
+        public void handleInventoryButtonClick(int containerId, int buttonId) {
+            var menu = serverMenu(containerId);
+            if (menu != null && menu.clickMenuButton(client.serverPlayer, buttonId)) {
+                menu.broadcastChanges();
+                client.deliverToClient();
+            }
+        }
+
+        @Override
+        public net.minecraft.world.level.GameType getPlayerMode() {
+            BridgePlayer server = client.serverPlayer;
+            return server != null && server.isCreative() ? net.minecraft.world.level.GameType.CREATIVE
+                    : net.minecraft.world.level.GameType.SURVIVAL;
+        }
+
+        @Override
+        public boolean isServerControlledInventory() {
+            return false;
+        }
+    }
+
     static class StandInPlayer extends LocalPlayer {
         BridgeClient client;
 
@@ -825,6 +903,19 @@ public final class BridgeClient {
         private StandInPlayer() {
             super(null, null, null, null, null, null, false, null, null);
             throw new AssertionError("allocated, never constructed");
+        }
+
+        /** The server side's permissions (an item's tooltip asks them), none until it has some. */
+        @Override
+        public net.minecraft.server.permissions.PermissionSet permissions() {
+            BridgePlayer server = client == null ? null : client.serverPlayer;
+            net.minecraft.server.permissions.PermissionSet set = null;
+            try {
+                set = server == null ? null : server.permissions();
+            } catch (RuntimeException e) {
+                // The server side could not tell (its operator list is Horizon's): none.
+            }
+            return set != null ? set : net.minecraft.server.permissions.PermissionSet.NO_PERMISSIONS;
         }
 
         @Override

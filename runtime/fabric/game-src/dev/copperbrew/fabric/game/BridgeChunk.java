@@ -31,6 +31,9 @@ final class BridgeChunk extends LevelChunk {
         BridgeClient.set(net.minecraft.world.level.chunk.ChunkAccess.class, chunk, "sections",
                 new LevelChunkSection[level.getSectionsCount()]);
         BridgeClient.set(LevelChunk.class, chunk, "level", level);
+        // A block entity's setChanged marks its chunk unsaved: Copperbrew saves the mods' block
+        // entities itself (BridgeLevel.saveBlockEntities), so the mark needs no listener.
+        BridgeClient.set(LevelChunk.class, chunk, "unsavedListener", (LevelChunk.UnsavedListener) pos -> { });
         // The chunk's own lists, empty, as a constructed chunk's start: structure starts and
         // references (structures are not bridged yet, so none touch it), pending block entities
         // and heightmaps (heights are Horizon's, see getHeight).

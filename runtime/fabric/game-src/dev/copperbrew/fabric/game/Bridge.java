@@ -233,6 +233,17 @@ public final class Bridge {
         notes.forEach(notesOut::add);
         done.add("notes", notesOut);
         done.add("players", toPlayers.deepCopy());
+        // What the mods did to players' inventories (a menu took or gave items), for Horizon's.
+        JsonObject inventories = new JsonObject();
+        for (BridgePlayer p : players.values()) {
+            JsonArray changes = p.inventoryChanges();
+            if (!changes.isEmpty()) {
+                inventories.add(p.getUUID().toString(), changes);
+            }
+        }
+        if (!inventories.isEmpty()) {
+            done.add("inventories", inventories);
+        }
         send(done);
     }
 
@@ -542,6 +553,9 @@ public final class Bridge {
                 : new net.minecraft.world.phys.Vec3(at.get(0).getAsDouble(), at.get(1).getAsDouble(), at.get(2).getAsDouble());
         player.update(position, o.has("sneaking") && o.get("sneaking").getAsBoolean(),
                 o.has("creative") && o.get("creative").getAsBoolean());
+        if (o.has("inventory") && o.get("inventory").isJsonArray()) {
+            player.applyInventory(o.getAsJsonArray("inventory"));
+        }
         if (o.has("xp") && o.get("xp").isJsonObject()) {
             JsonObject xp = o.getAsJsonObject("xp");
             player.experience(xp.get("level").getAsInt(), xp.get("progress").getAsFloat(), xp.get("total").getAsInt());

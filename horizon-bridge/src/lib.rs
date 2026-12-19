@@ -231,6 +231,8 @@ fn call_in(host: &mut dyn ServerHost, dimension: &str, request: Value) -> Option
             exchange(link, Some(&mut ServerBlocks(&mut *host, dimension)), &request)?
         }
     };
+    queue_inventory_writes(&answer);
+    write_inventories(host);
     let mut items: Vec<Value> = std::mem::take(&mut *UNDELIVERED.lock().ok()?);
     items.extend(answer["players"].as_array().cloned().unwrap_or_default());
     deliver(host, &Value::Array(items));
@@ -249,6 +251,7 @@ fn call_level(blocks: &mut dyn Blocks, request: Value) -> Option<Value> {
             exchange(link, Some(blocks), &request)?
         }
     };
+    queue_inventory_writes(&answer);
     if let Some(items) = answer["players"].as_array() {
         if let Ok(mut undelivered) = UNDELIVERED.lock() {
             undelivered.extend(items.iter().cloned());
@@ -269,6 +272,7 @@ fn call_client(request: Value) -> Option<Value> {
         return None;
     }
     let answer = exchange(link, None, &request)?;
+    queue_inventory_writes(&answer);
     if let Some(items) = answer["players"].as_array() {
         if let Ok(mut undelivered) = UNDELIVERED.lock() {
             undelivered.extend(items.iter().cloned());
@@ -308,14 +312,14 @@ fn exchange(link: &mut Link, mut host: Option<&mut dyn Blocks>, request: &Value)
             if let Some(error) = message["error"].as_str() {
                 log(&format!("{} failed in Java: {error}", request["op"]));
                 if let Some(trace) = message["trace"].as_str() {
-                    for frame in trace.lines().take(12) {
+                    for frame in trace_lines(trace) {
                         eprintln!("    {frame}");
                     }
                 }
             }
             for problem in message["problems"].as_array().into_iter().flatten() {
                 log("the mods' code threw, and the call went on:");
-                for frame in problem.as_str().unwrap_or_default().lines().take(12) {
+                for frame in trace_lines(problem.as_str().unwrap_or_default()) {
                     eprintln!("    {frame}");
                 }
             }
@@ -753,16 +757,150 @@ fn player_dimension(host: &dyn ServerHost, player: PlayerRef) -> String {
     "minecraft:overworld".to_owned()
 }
 
+/// A Java stack trace cut short: its first 12 lines, and each cause with the 6 lines after it.
+fn trace_lines(trace: &str) -> Vec<&str> {
+    let lines: Vec<&str> = trace.lines().collect();
+    let mut keep: Vec<bool> = (0..lines.len()).map(|i| i < 12).collect();
+    for (i, line) in lines.iter().enumerate() {
+        if line.trim_start().starts_with("Caused by") {
+            for k in keep.iter_mut().skip(i).take(7) {
+                *k = true;
+            }
+        }
+    }
+    lines.into_iter().zip(keep).filter(|(_, k)| *k).map(|(l, _)| l).collect()
+}
+
 fn player_json(host: &dyn ServerHost, player: PlayerRef) -> Value {
-    json!({
-        "uuid": uuid_string(player.uuid()),
+    let uuid = uuid_string(player.uuid());
+    let mut out = json!({
+        "uuid": uuid,
         "name": player.name(host),
         "pos": player.entity().position(host),
         "sneaking": player.entity().is_shift_key_down(host).unwrap_or(false),
         "creative": player.is_creative(host).unwrap_or(false),
         "xp": player.experience(host).map(|x| json!({ "level": x.level, "progress": x.progress, "total": x.total })),
-    })
+    });
+    if let Some(inventory) = inventory_if_changed(host, player, &uuid) {
+        out["inventory"] = inventory;
+    }
+    out
 }
+
+/// What Copperbrew last had of each player's inventory (a hash of its slots): the inventory is
+/// sent again only when Horizon's differs. A player whose changes from Java wait to be written
+/// is not sent, so Horizon's older slots never undo them.
+static SENT_INVENTORY: Mutex<Option<std::collections::HashMap<String, u64>>> = Mutex::new(None);
+/// Slots the mods changed (player, slot, SNBT or none), waiting for a host that can write them.
+static INVENTORY_WRITES: Mutex<Vec<(String, u32, Option<String>)>> = Mutex::new(Vec::new());
+
+fn inventory_if_changed(host: &dyn ServerHost, player: PlayerRef, uuid: &str) -> Option<Value> {
+    if INVENTORY_WRITES.lock().ok()?.iter().any(|(u, _, _)| u == uuid) {
+        return None;
+    }
+    let slots: Vec<(u32, String)> = player
+        .inventory_slots(host)?
+        .into_iter()
+        .filter_map(|(slot, stack)| Some((slot, snbt(&mod_api::Tag::Compound(stack.to_nbt(host)?)))))
+        .collect();
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    slots.hash(&mut hasher);
+    let hash = hasher.finish();
+    let mut sent = SENT_INVENTORY.lock().ok()?;
+    let sent = sent.get_or_insert_with(Default::default);
+    if sent.get(uuid) == Some(&hash) {
+        return None;
+    }
+    sent.insert(uuid.to_owned(), hash);
+    Some(Value::Array(slots.into_iter().map(|(slot, text)| json!([slot, text])).collect()))
+}
+
+/// The inventory changes in a Java answer (`"inventories": {uuid: [[slot, snbt|null], ...]}`),
+/// queued for writing.
+fn queue_inventory_writes(answer: &Value) {
+    let Some(players) = answer["inventories"].as_object() else { return };
+    let Ok(mut writes) = INVENTORY_WRITES.lock() else { return };
+    for (uuid, changes) in players {
+        for change in changes.as_array().into_iter().flatten() {
+            let Some(slot) = change[0].as_u64() else { continue };
+            writes.push((uuid.clone(), slot as u32, change[1].as_str().map(str::to_owned)));
+        }
+    }
+}
+
+/// Writes the queued inventory changes into Horizon's players.
+fn write_inventories(host: &mut dyn ServerHost) {
+    let writes: Vec<(String, u32, Option<String>)> = match INVENTORY_WRITES.lock() {
+        Ok(mut w) if !w.is_empty() => std::mem::take(&mut *w),
+        _ => return,
+    };
+    for (uuid, slot, text) in writes {
+        let Some(player) = online_player(host, &uuid) else { continue };
+        let stack = match &text {
+            Some(text) => match host.item_from_snbt(text) {
+                Some(stack) => Some(stack),
+                None => {
+                    log(&format!("an item the mods put in slot {slot} could not be read: {text}"));
+                    continue;
+                }
+            },
+            None => None,
+        };
+        if let Err(e) = player.set_inventory_slot(host, slot, stack) {
+            log(&format!("inventory slot {slot} not written: {e:?}"));
+        }
+    }
+}
+
+/// The online player with this UUID, in any dimension.
+fn online_player(host: &dyn ServerHost, uuid: &str) -> Option<PlayerRef> {
+    for dimension in creatures::dimensions() {
+        let here = host.level(dimension).and_then(|level| level.online_players(host)).unwrap_or_default();
+        if let Some(p) = here.into_iter().find(|p| uuid_string(p.uuid()) == uuid) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// An NBT value as SNBT, as Minecraft writes it.
+fn snbt(tag: &mod_api::Tag) -> String {
+    use mod_api::Tag;
+    fn quote(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+    match tag {
+        Tag::End => String::new(),
+        Tag::Byte(v) => format!("{v}b"),
+        Tag::Short(v) => format!("{v}s"),
+        Tag::Int(v) => v.to_string(),
+        Tag::Long(v) => format!("{v}L"),
+        Tag::Float(bits) => format!("{:?}f", f32::from_bits(*bits)),
+        Tag::Double(bits) => format!("{:?}d", f64::from_bits(*bits)),
+        Tag::ByteArray(v) => format!("[B;{}]", v.iter().map(|b| format!("{}b", *b as i8)).collect::<Vec<_>>().join(",")),
+        Tag::String(s) => quote(&s.to_string_lossy()),
+        Tag::List(items) => format!("[{}]", items.iter().map(snbt).collect::<Vec<_>>().join(",")),
+        Tag::Compound(map) => format!(
+            "{{{}}}",
+            map.iter().map(|(k, v)| format!("{}:{}", quote(&k.to_string_lossy()), snbt(v))).collect::<Vec<_>>().join(",")
+        ),
+        Tag::IntArray(v) => format!("[I;{}]", v.iter().map(i32::to_string).collect::<Vec<_>>().join(",")),
+        Tag::LongArray(v) => format!("[L;{}]", v.iter().map(|l| format!("{l}L")).collect::<Vec<_>>().join(",")),
+    }
+}
+
 
 /// A text from Copperbrew: `{"translate","with"}` or `{"text"}`, then `"extra"`. Horizon
 /// translates it with the mods' language files, which their jar layers bring.
@@ -1507,6 +1645,7 @@ impl Hooks for Mod {
         portals::server_tick(host);
         load_wanted(host);
         write_parked(host);
+        write_inventories(host);
         let adopt = ADOPT.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
         if !adopt.is_empty() {
             call(host, json!({ "op": "adopt", "block_entities": adopt }));
@@ -1862,3 +2001,4 @@ impl Hooks for Mod {
         start_helpers(&config);
     }
 }
+
