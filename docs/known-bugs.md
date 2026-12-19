@@ -106,8 +106,19 @@ Bugs found while testing, with what is known about each. Newest first.
   - Cost: about 1 ms of Java a creature a tick, 60 to 80 ms a server tick in all with 50 to 60
     creatures (Java keeps its copy of the world around them between ticks, refreshed by Horizon's
     block changes).
-- **The way in**: no portal yet. The test enters with
-  `/execute in twilightforest:twilight_forest run tp @s 0 120 0`.
+- **The portal works as on Java**: a diamond thrown into a flower-ringed pool lights it (with its
+  lightning), and standing in it sends the player to the Twilight Forest and back, where Twilight
+  Forest's own code finds or builds the far side's portal (the dimension's scale of 8 applies).
+  How: the loaders' tick events (server, level, player) now fire each tick; Horizon's own entities
+  near players (dropped items, animals) are visible to the mods' code; each other dimension has a
+  stand-in world of its own; a chunk of another dimension the code reads is loaded first (between
+  calls, then the code runs again); writes to a dimension nobody is in wait until it wakes. Limits:
+  - points of interest (how a portal finds its partner) are only those written while the game
+    runs; after a restart Twilight Forest relies on its own saved cache of portal links;
+  - a chunk loaded for a portal is held force-loaded for 30 seconds (released when the server
+    stops);
+  - only entities Horizon reports inside the block (players, mobs, items) use mod portals; the
+    portal's wait and cooldown are the block's own (`getPortalTransitionTime`) and vanilla's.
 - **The sky and weather are vanilla's dusk**: Twilight Forest draws its own sky
   (`neoforge:custom_skybox`) in client code.
 - **About 30 items and 31 blocks have no model** (trophies, skull candles, armour with trims,

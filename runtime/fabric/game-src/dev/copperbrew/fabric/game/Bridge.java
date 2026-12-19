@@ -93,6 +93,7 @@ public final class Bridge {
         JsonObject done = object("done", true);
         if (level != null) {
             level.forgetSections();
+            BridgeLevel.forgetOthers();
         }
         try {
             String op = request.get("op").getAsString();
@@ -107,6 +108,7 @@ public final class Bridge {
                 case "structure" -> BridgeDimensions.structure(request, done);
                 case "piece" -> piece(request, done);
                 case "creatures" -> creatures(request, done);
+                case "portal" -> portal(request, done);
                 case "biomes" -> BridgeDimensions.biomes(request, done);
                 case "world" -> {
                     // A world opened: the mods' data and block entities follow its folder.
@@ -381,11 +383,98 @@ public final class Bridge {
         long started = System.nanoTime();
         try {
             level.bridgeChunks().keep(dim, request.getAsJsonArray("changed"), request.getAsJsonArray("unloaded"));
+            BridgeCreatures.enter(here);
+            BridgeNeighbours.load(level, request.getAsJsonArray("entities"));
+            // The tick as Minecraft's server runs it: the server's tick around the levels', each
+            // level's around its world, each player's around the player.
+            boolean first = request.has("server_start") && request.get("server_start").getAsBoolean();
+            boolean last = request.has("server_end") && request.get("server_end").getAsBoolean();
+            if (first) {
+                BridgeTicks.serverStart(server);
+            }
+            BridgeTicks.levelStart(level);
+            for (BridgePlayer p : here) {
+                BridgeTicks.playerStart(p);
+            }
             BridgeCreatures.tick(this, level, request, done, here);
+            for (BridgePlayer p : here) {
+                BridgeTicks.playerEnd(p);
+            }
+            BridgeTicks.levelEnd(level);
+            if (last) {
+                BridgeTicks.serverEnd(server);
+            }
+            done.add("entities", BridgeNeighbours.changes());
         } finally {
+            BridgeNeighbours.clear();
+            BridgeCreatures.enter(java.util.List.of());
             level.bridgeChunks().release();
             quiet = false;
             done.addProperty("java_us", (System.nanoTime() - started) / 1000);
+        }
+    }
+
+    /**
+     * An entity stands in a portal block ({@code pos}, {@code state}) of {@code dim}, for
+     * {@code waited} ticks: once the block's own code says it has waited long enough, the answer
+     * says where it goes ({@code to: {dim, pos, yaw, pitch}}) and its portal cooldown.
+     */
+    private void portal(JsonObject request, JsonObject done) {
+        String dim = request.get("dim").getAsString();
+        BridgeDimensions.enter(dim, request.has("world_seed") && !request.get("world_seed").isJsonNull()
+                ? request.get("world_seed").getAsLong() : BridgeLevel.seed);
+        BlockState state = parse(request.get("state").getAsString());
+        if (!(state.getBlock() instanceof net.minecraft.world.level.block.Portal portal)) {
+            return;
+        }
+        JsonArray at = request.getAsJsonArray("pos");
+        BlockPos pos = new BlockPos(at.get(0).getAsInt(), at.get(1).getAsInt(), at.get(2).getAsInt());
+        net.minecraft.world.entity.Entity entity;
+        if (request.has("player")) {
+            BridgePlayer player = player(request, false);
+            if (player == null) {
+                return;
+            }
+            BridgeCreatures.enter(java.util.List.of(player));
+            entity = player;
+        } else {
+            JsonArray one = new JsonArray();
+            one.add(request.get("entity"));
+            BridgeNeighbours.load(level, one);
+            var loaded = BridgeNeighbours.all();
+            if (loaded.isEmpty()) {
+                return;
+            }
+            entity = loaded.get(0);
+        }
+        try {
+            if (request.get("waited").getAsInt() < portal.getPortalTransitionTime(level, entity)) {
+                return;
+            }
+            net.minecraft.world.level.portal.TeleportTransition transition;
+            try {
+                transition = portal.getPortalDestination(level, entity, pos);
+            } catch (ChunkNotLoaded loading) {
+                done.addProperty("retry", true);
+                return;
+            }
+            if (transition == null) {
+                return;
+            }
+            JsonObject to = new JsonObject();
+            to.addProperty("dim", transition.newLevel().dimension().identifier().toString());
+            JsonArray where = new JsonArray();
+            where.add(transition.position().x);
+            where.add(transition.position().y);
+            where.add(transition.position().z);
+            to.add("pos", where);
+            to.addProperty("yaw", transition.yRot());
+            to.addProperty("pitch", transition.xRot());
+            done.add("to", to);
+            done.addProperty("cooldown", entity.getDimensionChangingDelay());
+        } finally {
+            BridgeNeighbours.clear();
+            BridgeCreatures.enter(java.util.List.of());
         }
     }
 
@@ -506,7 +595,7 @@ public final class Bridge {
         tag.remove("Pos");
         JsonObject m = object("kind", "entity");
         m.addProperty("type", kind);
-        String dim = BridgeDimensions.currentDimension();
+        String dim = askingIn != null ? askingIn : BridgeDimensions.requestedDimension();
         if (dim != null) {
             m.addProperty("dim", dim);
         }
@@ -559,8 +648,8 @@ public final class Bridge {
     }
 
     /** A message about the world names the mod dimension it happens in, if it is in one. */
-    private static void inDimension(JsonObject m) {
-        String dim = BridgeDimensions.currentDimension();
+    private void inDimension(JsonObject m) {
+        String dim = askingIn != null ? askingIn : BridgeDimensions.requestedDimension();
         if (dim != null) {
             m.addProperty("dim", dim);
         }
@@ -764,7 +853,34 @@ public final class Bridge {
     /** Questions asked so far (a feature's count goes in its answer). */
     private int asks;
 
+    /**
+     * The mods' code read a chunk of another dimension that was not loaded: on Java the read would
+     * load it; here Horizon loads it after the call, and the code runs again then.
+     */
+    static final class ChunkNotLoaded extends RuntimeException {
+        ChunkNotLoaded() {
+            super("a chunk of another dimension is loading", null, false, false);
+        }
+    }
+
+    /** The dimension the questions asked now are about, when not the request's (a portal's far side). */
+    private String askingIn;
+
+    /** Runs {@code ask} with its questions about {@code dimension} (null: the request's own). */
+    <T> T askingIn(String dimension, java.util.function.Supplier<T> ask) {
+        String outer = askingIn;
+        askingIn = dimension;
+        try {
+            return ask.get();
+        } finally {
+            askingIn = outer;
+        }
+    }
+
     private JsonObject ask(JsonObject question) {
+        if (askingIn != null && question.has("q")) {
+            question.addProperty("dim", askingIn);
+        }
         asks++;
         send(question);
         try {
@@ -775,6 +891,10 @@ public final class Bridge {
                 }
                 JsonObject message = JsonParser.parseString(line).getAsJsonObject();
                 if (!message.has("op")) {
+                    if (message.has("missing")) {
+                        // Another dimension's chunk, not loaded: Horizon loads it after this call.
+                        throw new ChunkNotLoaded();
+                    }
                     return message;
                 }
                 // Horizon's answer set off a hook of a bridged block (a neighbour's shape update

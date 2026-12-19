@@ -74,7 +74,8 @@ public class BridgeChunks extends ServerChunkCache {
     @Override
     public net.minecraft.world.level.chunk.ChunkGenerator getGenerator() {
         // In a mod dimension, its own generator (its sea level, its biome source).
-        var current = BridgeDimensions.currentGenerator();
+        var current = level.elsewhere() != null ? BridgeDimensions.generatorOf(level.elsewhere())
+                : BridgeDimensions.currentGenerator();
         if (current != null) {
             return current;
         }

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const MARK: &str = "\u{1}cb ";
@@ -31,6 +31,7 @@ mod bridge_config;
 use bridge_config::CONFIG;
 mod creatures;
 mod models;
+mod portals;
 mod dimensions;
 
 struct Link {
@@ -233,7 +234,26 @@ fn exchange(link: &mut Link, mut host: Option<&mut dyn Blocks>, request: &Value)
         let answer = match host.as_deref_mut() {
             Some(host) => {
                 let outer = NESTED.with(|nested| nested.replace(link as *mut Link));
-                let answer = answer_question(host, &message);
+                // A question about another dimension's world (a portal's far side), where the
+                // level handed to this call is the server's.
+                let elsewhere = message["dim"].as_str().map(str::to_owned).filter(|_| host.server().is_some());
+                let answer = match elsewhere {
+                    Some(dim) => match host.server() {
+                        Some(server) => {
+                            if loaded_for(server, &dim, &message) {
+                                let answer = answer_question(&mut ServerBlocks(&mut *server, &dim), &message);
+                                if DEBUG_ELSEWHERE.load(Ordering::Relaxed) && message["q"].as_str() != Some("section") {
+                                    log(&format!("elsewhere {dim}: {message} -> {answer}"));
+                                }
+                                answer
+                            } else {
+                                json!({ "missing": true })
+                            }
+                        }
+                        None => json!({ "ok": false }),
+                    },
+                    None => answer_question(host, &message),
+                };
                 NESTED.with(|nested| nested.set(outer));
                 answer
             }
@@ -290,12 +310,37 @@ trait Blocks {
     fn height(&mut self, _kind: &str, _x: i32, _z: i32) -> Option<i32> {
         None
     }
+    /// The server, where this call has it: questions about other dimensions are answered there.
+    fn server(&mut self) -> Option<&mut dyn ServerHost> {
+        None
+    }
 }
 
 /// The open world's level of a dimension (the second field), by Horizon's server.
 struct ServerBlocks<'a>(&'a mut dyn ServerHost, &'a str);
 
 impl Blocks for ServerBlocks<'_> {
+    fn server(&mut self) -> Option<&mut dyn ServerHost> {
+        Some(&mut *self.0)
+    }
+
+    /// The first free Y above the column's highest block that counts for `kind`, from the loaded
+    /// chunk's heightmap (Horizon keeps four: the world-generation kinds read as their final ones).
+    fn height(&mut self, kind: &str, x: i32, z: i32) -> Option<i32> {
+        use mod_api::Heightmap as H;
+        let map = match kind {
+            "WORLD_SURFACE" | "WORLD_SURFACE_WG" => H::WorldSurface,
+            "MOTION_BLOCKING" => H::MotionBlocking,
+            "MOTION_BLOCKING_NO_LEAVES" => H::MotionBlockingNoLeaves,
+            "OCEAN_FLOOR" | "OCEAN_FLOOR_WG" => H::OceanFloor,
+            _ => return None,
+        };
+        let host = &mut *self.0;
+        let chunk = host.level(self.1)?.chunk_ref(host, [x >> 4, z >> 4])?;
+        let heights = chunk.heightmap(host, map)?;
+        heights.get(((x & 15) + (z & 15) * 16) as usize).map(|h| *h as i32)
+    }
+
     fn get(&mut self, pos: [i32; 3]) -> Option<String> {
         let host = &mut *self.0;
         let level = host.level(self.1)?;
@@ -316,6 +361,14 @@ impl Blocks for ServerBlocks<'_> {
         match host.block_state_id(name) {
             Some(state) => match level.set_block(host, pos, state, flags) {
                 Ok(changed) => changed,
+                Err(mod_api::LevelWriteError::Unavailable) => {
+                    // A parked level (no player in it): the write waits until it wakes, as the
+                    // far side of a portal does when the player arrives (see `write_parked`).
+                    if let Ok(mut parked) = PARKED.lock() {
+                        parked.push((self.1.to_owned(), pos, name.to_owned(), flags, 0));
+                    }
+                    true
+                }
                 Err(e) => {
                     log(&format!("Horizon refused to set {name}: {e:?}"));
                     false
@@ -395,6 +448,94 @@ impl Blocks for ReadBlocks<'_> {
 
     fn set(&mut self, _pos: [i32; 3], _name: &str, _flags: mod_api::BlockUpdateFlags) -> bool {
         false
+    }
+}
+
+static DEBUG_ELSEWHERE: AtomicBool = AtomicBool::new(false);
+
+/// Block writes to parked levels, in order: dimension, position, state, flags, ticks waited.
+static PARKED: Mutex<Vec<(String, [i32; 3], String, mod_api::BlockUpdateFlags, u32)>> = Mutex::new(Vec::new());
+
+/// Makes the writes kept for parked levels whose level has woken, in their order; gives up on
+/// one after five minutes.
+fn write_parked(host: &mut dyn ServerHost) {
+    let waiting = PARKED.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
+    if waiting.is_empty() {
+        return;
+    }
+    let mut still = Vec::new();
+    for (dim, pos, name, flags, waited) in waiting {
+        let (Some(level), Some(state)) = (host.level(&dim), host.block_state_id(&name)) else { continue };
+        match level.set_block(host, pos, state, flags) {
+            Err(mod_api::LevelWriteError::Unavailable) if waited < 6000 => still.push((dim, pos, name, flags, waited + 1)),
+            Err(e) => log(&format!("a write to {dim} that waited for the level could not be made: {e:?}")),
+            Ok(_) => {}
+        }
+    }
+    if let Ok(mut p) = PARKED.lock() {
+        still.extend(std::mem::take(&mut *p));
+        *p = still;
+    }
+}
+
+/// Chunks of other dimensions the mods' code asked for while they were not loaded: dimension,
+/// chunk. They are loaded after the call (see `load_wanted`); the code asks again later.
+static WANTED: Mutex<Vec<(String, [i32; 2])>> = Mutex::new(Vec::new());
+/// Chunks the bridge holds loaded for the mods, and the server tick they are let go at.
+static HELD: Mutex<Vec<(String, [i32; 2], u64)>> = Mutex::new(Vec::new());
+static TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the chunk a question about another dimension reads is loaded. On Java, reading a
+/// chunk loads it (generates it if new); Horizon loads one at once when it is force-loaded, but
+/// not in the middle of a call (its generation may need the mods' code, which is waiting), so an
+/// unloaded one is noted for `load_wanted` and the question is answered `missing`.
+fn loaded_for(server: &mut dyn ServerHost, dim: &str, message: &Value) -> bool {
+    let chunk = match message["q"].as_str() {
+        Some("section") => position(&message["at"]).map(|at| [at[0], at[2]]),
+        Some("height") => message["x"].as_i64().zip(message["z"].as_i64()).map(|(x, z)| [x as i32 >> 4, z as i32 >> 4]),
+        _ => position(&message["pos"]).map(|pos| [pos[0] >> 4, pos[2] >> 4]),
+    };
+    let Some(chunk) = chunk else { return true };
+    let Some(level) = server.level(dim) else { return true };
+    // Ready as a chunk a player could stand in: generated to the end, its blocks writable.
+    let ready = |c: mod_api::ChunkRef| {
+        c.loaded(server) && c.full_status(server).is_some_and(|s| !matches!(s, mod_api::FullChunkStatus::Inaccessible))
+    };
+    if level.chunk_ref(server, chunk).is_none_or(ready) {
+        return true;
+    }
+    if let Ok(mut wanted) = WANTED.lock() {
+        if !wanted.iter().any(|(d, c)| d == dim && *c == chunk) {
+            wanted.push((dim.to_owned(), chunk));
+        }
+    }
+    false
+}
+
+/// Loads the chunks the mods asked for (force-loading them, as `/forceload` does) and lets go,
+/// after 30 seconds, of those held long enough. A chunk someone else forced is left as it was.
+fn load_wanted(host: &mut dyn ServerHost) {
+    let now = TICKS.fetch_add(1, Ordering::Relaxed);
+    let wanted = WANTED.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default();
+    let mut held = HELD.lock().map(|h| h.clone()).unwrap_or_default();
+    for (dim, chunk) in wanted {
+        let Some(level) = host.level(&dim) else { continue };
+        let Some(c) = level.chunk_ref(host, chunk) else { continue };
+        if c.set_forced(host, true) {
+            held.push((dim, chunk, now + 600));
+        }
+    }
+    held.retain(|(dim, chunk, until)| {
+        if *until > now {
+            return true;
+        }
+        if let Some(c) = host.level(dim).and_then(|l| l.chunk_ref(host, *chunk)) {
+            c.set_forced(host, false);
+        }
+        false
+    });
+    if let Ok(mut h) = HELD.lock() {
+        *h = held;
     }
 }
 
@@ -1248,6 +1389,9 @@ impl Hooks for Mod {
             return;
         }
         creatures::server_tick(host);
+        portals::server_tick(host);
+        load_wanted(host);
+        write_parked(host);
         let writes = DEFERRED.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default();
         for (pos, name, flags) in writes {
             ServerBlocks(host, "minecraft:overworld").set(pos, &name, flags);
@@ -1491,6 +1635,12 @@ impl Hooks for Mod {
 
     /// The world closes: the mods' data and block entities are written now.
     fn server_stopping(&self, host: &mut dyn ServerHost, _: &mut mod_api::ServerStoppingEvent) {
+        // The chunks held loaded for the mods are let go, so none stays forced in the save.
+        for (dim, chunk, _) in HELD.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default() {
+            if let Some(c) = host.level(&dim).and_then(|l| l.chunk_ref(host, chunk)) {
+                c.set_forced(host, false);
+            }
+        }
         call(host, json!({ "op": "save" }));
     }
 
@@ -1541,7 +1691,12 @@ impl Hooks for Mod {
             r.block_part(key, Behaving);
             behaving += 1;
         }
-        log(&format!("{placed} block items and {used} blocks bridged; {behaving} run their own ticks and shape updates"));
+        let portal_blocks = portals::blocks(&config);
+        for block in &portal_blocks {
+            let key = r.block_key(block);
+            r.block_part(key, portals::InPortal);
+        }
+        log(&format!("{placed} block items and {used} blocks bridged; {behaving} run their own ticks and shape updates; {} portals", portal_blocks.len()));
         declare_biome_regions(r, &config);
         learn_block_names(r, &config);
         dimensions::register(r, &config);

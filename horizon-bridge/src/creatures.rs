@@ -70,7 +70,19 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     Some(f(guard.get_or_insert_with(State::default)))
 }
 
+/// Every dimension: vanilla's and the mods'.
+static DIMENSIONS: OnceLock<Vec<String>> = OnceLock::new();
+
+/// How far from a player Horizon's own entities are shown to the mods' code (blocks).
+const NEAR: f64 = 16.0;
+/// At most this many of them for each dimension a tick.
+const MOST_NEAR: usize = 96;
+
 pub(super) fn register(config: &Value) {
+    let mut dimensions: Vec<String> =
+        ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"].iter().map(|d| d.to_string()).collect();
+    dimensions.extend(config["java_dimensions"].as_array().into_iter().flatten().filter_map(|d| d["id"].as_str().map(str::to_owned)));
+    let _ = DIMENSIONS.set(dimensions);
     let kinds: HashSet<String> =
         config["creatures"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect();
     if !kinds.is_empty() {
@@ -159,9 +171,6 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
     }) else {
         return;
     };
-    if ticked.is_empty() && gone.is_empty() {
-        return;
-    }
     let mut by_dimension: HashMap<String, Vec<Value>> = HashMap::new();
     for id in &ticked {
         let Some(entity) = host.entity(*id) else { continue };
@@ -203,16 +212,25 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
             "uuid": uuid, "type": damage_type, "amount": amount, "attacker": attacker,
         }));
     }
-    let mut dimensions: HashSet<String> = by_dimension.keys().cloned().collect();
-    dimensions.extend(gone.keys().cloned());
-    for dimension in dimensions {
-        let players: Vec<Value> = host
-            .level(&dimension)
-            .and_then(|level| level.online_players(host))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| super::player_json(host, p))
-            .collect();
+    // Each dimension with creatures or players ticks in Java: its creatures, and the loaders' tick
+    // events (server, level, player) the mods listen to.
+    let mut dimensions: Vec<String> = Vec::new();
+    for d in DIMENSIONS.get().into_iter().flatten() {
+        let has_players = host.level(d).and_then(|l| l.online_players(host)).is_some_and(|p| !p.is_empty());
+        if has_players || by_dimension.contains_key(d) || gone.contains_key(d) {
+            dimensions.push(d.clone());
+        }
+    }
+    for d in by_dimension.keys().chain(gone.keys()) {
+        if !dimensions.contains(d) {
+            dimensions.push(d.clone());
+        }
+    }
+    let count = dimensions.len();
+    for (index, dimension) in dimensions.into_iter().enumerate() {
+        let online = host.level(&dimension).and_then(|level| level.online_players(host)).unwrap_or_default();
+        let entities = near(host, &dimension, &online);
+        let players: Vec<Value> = online.into_iter().map(|p| super::player_json(host, p)).collect();
         let request = json!({
             "op": "creatures", "dim": dimension, "players": players,
             "creatures": by_dimension.remove(&dimension).unwrap_or_default(),
@@ -221,6 +239,9 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
             "changed": changed.remove(&dimension).map(|c| c.into_iter().collect::<Vec<_>>()).unwrap_or_default(),
             "unloaded": unloaded.remove(&dimension).unwrap_or_default(),
             "world_seed": host.level(&dimension).and_then(|l| l.seed(host)),
+            "entities": entities,
+            "server_start": index == 0,
+            "server_end": index + 1 == count,
         });
         let started = std::time::Instant::now();
         let Some(answer) = call_in(host, &dimension, request) else { continue };
@@ -229,6 +250,93 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
             let Some(entity) = c["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
             follow(host, entity, c);
         }
+        for e in answer["entities"].as_array().into_iter().flatten() {
+            let Some(entity) = e["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
+            if e["gone"].as_bool() == Some(true) {
+                entity.discard(host);
+            } else if let Some(mod_api::Tag::Compound(changed)) = e.get("nbt").map(tag) {
+                if !entity.merge_nbt(host, changed) {
+                    log("a mod's change to one of Horizon's entities could not be applied");
+                }
+            }
+        }
+    }
+}
+
+/// Horizon's own entities near the players (not players, not creature bodies), with their saved
+/// data, for the mods' searches for entities (see Java's `BridgeNeighbours`).
+fn near(host: &mut dyn ServerHost, dimension: &str, players: &[mod_api::PlayerRef]) -> Vec<Value> {
+    let Some(level) = host.level(dimension) else { return Vec::new() };
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut out = Vec::new();
+    for player in players {
+        let Some(at) = player.entity().position(host) else { continue };
+        let found = level
+            .entities_in(host, [at[0] - NEAR, at[1] - NEAR, at[2] - NEAR], [at[0] + NEAR, at[1] + NEAR, at[2] + NEAR])
+            .unwrap_or_default();
+        for entity in found {
+            let id = entity.id();
+            if out.len() >= MOST_NEAR || !seen.insert(id) || with(|s| s.bodies.contains_key(&id)).unwrap_or(true) {
+                continue;
+            }
+            let Some(kind) = entity.kind(host).map(|k| k.id(host)) else { continue };
+            if kind == "minecraft:player" {
+                continue;
+            }
+            let Some(nbt) = entity.nbt(host) else { continue };
+            out.push(json!({ "id": id, "type": kind, "nbt": json_of(&mod_api::Tag::Compound(nbt)) }));
+        }
+    }
+    out
+}
+
+/// A tag as typed JSON (Java's `BridgeNeighbours` reads and writes the same).
+pub(super) fn json_of(tag: &mod_api::Tag) -> Value {
+    use mod_api::Tag;
+    match tag {
+        Tag::End => Value::Null,
+        Tag::Byte(v) => json!({ "B": v }),
+        Tag::Short(v) => json!({ "S": v }),
+        Tag::Int(v) => json!({ "I": v }),
+        Tag::Long(v) => json!({ "L": v }),
+        Tag::Float(bits) => json!({ "F": f32::from_bits(*bits) as f64 }),
+        Tag::Double(bits) => json!({ "D": f64::from_bits(*bits) }),
+        Tag::ByteArray(v) => json!({ "BA": v.iter().map(|b| *b as i8).collect::<Vec<_>>() }),
+        Tag::String(s) => Value::String(s.to_string_lossy()),
+        Tag::List(items) => Value::Array(items.iter().map(json_of).collect()),
+        Tag::Compound(fields) => {
+            json!({ "C": fields.iter().map(|(k, v)| (k.to_string_lossy(), json_of(v))).collect::<serde_json::Map<_, _>>() })
+        }
+        Tag::IntArray(v) => json!({ "IA": v }),
+        Tag::LongArray(v) => json!({ "LA": v }),
+    }
+}
+
+fn tag(json: &Value) -> mod_api::Tag {
+    use mod_api::Tag;
+    match json {
+        Value::Array(items) => Tag::List(items.iter().map(tag).collect()),
+        Value::String(s) => Tag::String(s.as_str().into()),
+        Value::Object(o) => {
+            let Some((kind, v)) = o.iter().next() else { return Tag::End };
+            let ints = |v: &Value| v.as_array().map(|a| a.iter().map(|x| x.as_i64().unwrap_or(0)).collect::<Vec<_>>()).unwrap_or_default();
+            match kind.as_str() {
+                "C" => Tag::Compound(
+                    v.as_object().into_iter().flatten().map(|(k, v)| (k.as_str().into(), tag(v))).collect(),
+                ),
+                "B" => Tag::Byte(v.as_i64().unwrap_or(0) as i8),
+                "S" => Tag::Short(v.as_i64().unwrap_or(0) as i16),
+                "I" => Tag::Int(v.as_i64().unwrap_or(0) as i32),
+                "L" => Tag::Long(v.as_i64().unwrap_or(0)),
+                "F" => Tag::Float((v.as_f64().unwrap_or(0.0) as f32).to_bits()),
+                "D" => Tag::Double(v.as_f64().unwrap_or(0.0).to_bits()),
+                "BA" => Tag::ByteArray(ints(v).into_iter().map(|b| b as i8 as u8).collect()),
+                "IA" => Tag::IntArray(ints(v).into_iter().map(|i| i as i32).collect()),
+                "LA" => Tag::LongArray(ints(v)),
+                _ => Tag::End,
+            }
+        }
+        _ => Tag::End,
     }
 }
 

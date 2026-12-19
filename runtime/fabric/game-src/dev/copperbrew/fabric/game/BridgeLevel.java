@@ -53,6 +53,14 @@ public class BridgeLevel extends ServerLevel {
         field.setAccessible(true);
         field.set(level, level.chunks);
         level.bridge = bridge;
+        try {
+            // NeoForge's cache of the capabilities mods look up on blocks (it adds the field).
+            var holder = ServerLevel.class.getDeclaredField("capListenerHolder");
+            holder.setAccessible(true);
+            holder.set(level, holder.getType().getConstructor().newInstance());
+        } catch (NoSuchFieldException notNeoForge) {
+            // Fabric
+        }
         level.blockEntities = new HashMap<>();
         level.savedBlockEntities = new HashMap<>();
         level.random = RandomSource.create();
@@ -135,7 +143,7 @@ public class BridgeLevel extends ServerLevel {
             boolean alwaysShow, double x, double y, double z, int count, double dx, double dy, double dz, double speed,
             double ignoredX, double ignoredY,
             net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket.RandomizationType randomization) {
-        bridge.particles(particle, overrideLimiter || alwaysShow, x, y, z, count, dx, dy, dz, speed);
+        bridge.askingIn(elsewhere, () -> { bridge.particles(particle, overrideLimiter || alwaysShow, x, y, z, count, dx, dy, dz, speed); return null; });
         return 1;
     }
 
@@ -143,18 +151,18 @@ public class BridgeLevel extends ServerLevel {
     public <T extends net.minecraft.core.particles.ParticleOptions> boolean sendParticles(net.minecraft.server.level.ServerPlayer player,
             T particle, boolean overrideLimiter, boolean alwaysShow, double x, double y, double z, int count,
             double dx, double dy, double dz, double speed) {
-        bridge.particles(particle, overrideLimiter || alwaysShow, x, y, z, count, dx, dy, dz, speed);
+        bridge.askingIn(elsewhere, () -> { bridge.particles(particle, overrideLimiter || alwaysShow, x, y, z, count, dx, dy, dz, speed); return null; });
         return true;
     }
 
     @Override
     public void levelEvent(net.minecraft.world.entity.Entity except, int type, BlockPos pos, int data) {
-        bridge.levelEvent(type, pos, data);
+        bridge.askingIn(elsewhere, () -> { bridge.levelEvent(type, pos, data); return null; });
     }
 
     @Override
     public void broadcastEntityEvent(net.minecraft.world.entity.Entity entity, byte event) {
-        bridge.entityEvent(entity, event);
+        bridge.askingIn(elsewhere, () -> { bridge.entityEvent(entity, event); return null; });
     }
 
     /** The hurt animation's packet: the body's own hurt shows it in Horizon. */
@@ -164,7 +172,7 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> getUncachedNoiseBiome(int x, int y, int z) {
-        var biomes = BridgeDimensions.currentBiomes();
+        var biomes = biomes();
         // A mod dimension's own source; else the biome Horizon's chunk holds there.
         return biomes != null ? biomes.getNoiseBiomeAtQuart(x, y, z) : getNoiseBiome(x, y, z);
     }
@@ -178,7 +186,7 @@ public class BridgeLevel extends ServerLevel {
     /** In a mod dimension, its biomes; else the level's own. */
     @Override
     public net.minecraft.world.level.biome.BiomeManager getBiomeManager() {
-        var biomes = BridgeDimensions.currentBiomes();
+        var biomes = biomes();
         return biomes != null ? biomes : super.getBiomeManager();
     }
 
@@ -219,7 +227,10 @@ public class BridgeLevel extends ServerLevel {
         if (old.getBlock() != state.getBlock() || !state.hasBlockEntity()) {
             blockEntities.remove(pos.immutable());
         }
-        boolean changed = bridge.setBlock(pos, state, flags);
+        boolean changed = bridge.askingIn(elsewhere, () -> bridge.setBlock(pos, state, flags));
+        if (changed) {
+            BridgePoi.of(dimension().identifier().toString()).changed(pos, state);
+        }
         // Horizon may have refused the write or changed it: then the copy is forgotten.
         chunks.written(pos, changed ? state : null);
         return changed;
@@ -228,7 +239,7 @@ public class BridgeLevel extends ServerLevel {
     /** Entities the mods' code adds go to Horizon, which runs the world's entities. */
     @Override
     public boolean addFreshEntity(net.minecraft.world.entity.Entity entity) {
-        bridge.spawnEntity(entity);
+        bridge.askingIn(elsewhere, () -> { bridge.spawnEntity(entity); return null; });
         return true;
     }
 
@@ -289,7 +300,7 @@ public class BridgeLevel extends ServerLevel {
     // Light comes from Horizon; where it can't say, full daylight and no block light.
     @Override
     public int getBrightness(net.minecraft.world.level.LightLayer layer, BlockPos pos) {
-        int[] light = bridge.light(pos);
+        int[] light = bridge.askingIn(elsewhere, () -> bridge.light(pos));
         if (light == null) {
             return layer == net.minecraft.world.level.LightLayer.SKY ? 15 : 0;
         }
@@ -298,7 +309,7 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public int getRawBrightness(BlockPos pos, int skyDarken) {
-        int[] light = bridge.light(pos);
+        int[] light = bridge.askingIn(elsewhere, () -> bridge.light(pos));
         if (light == null) {
             return 15 - skyDarken;
         }
@@ -307,7 +318,7 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public int getHeight(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z) {
-        return bridge.height(type, x, z, getMinY());
+        return bridge.askingIn(elsewhere, () -> bridge.height(type, x, z, getMinY()));
     }
 
     /** Forgets every copied section: called as each request starts. */
@@ -420,12 +431,105 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public net.minecraft.world.level.storage.SavedDataStorage getDataStorage() {
-        return bridge.server().getDataStorage();
+        return bridge.server() instanceof BridgeServer server ? server.storageOf(dimension().identifier().toString())
+                : bridge.server().getDataStorage();
     }
 
     @Override
     public ResourceKey<Level> dimension() {
-        return Level.OVERWORLD;
+        String id = elsewhere != null ? elsewhere : BridgeDimensions.requestedDimension();
+        return id == null ? Level.OVERWORLD
+                : ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, net.minecraft.resources.Identifier.parse(id));
+    }
+
+    /**
+     * The dimension this stand-in world is, when it is not the one each request is about: another
+     * dimension's world, as a portal's far side or a mod's cross-dimension lookup sees it. Its
+     * questions name its dimension; its biomes and generator are that dimension's.
+     */
+    private String elsewhere;
+
+    /** The points of interest written in this dimension while the game runs (see {@link BridgePoi}). */
+    @Override
+    public net.minecraft.world.entity.ai.village.poi.PoiManager getPoiManager() {
+        return BridgePoi.of(dimension().identifier().toString());
+    }
+
+    String elsewhere() {
+        return elsewhere;
+    }
+
+    private net.minecraft.world.level.biome.BiomeManager biomes() {
+        var biomes = elsewhere != null ? BridgeDimensions.biomesOf(elsewhere) : BridgeDimensions.currentBiomes();
+        if (biomes == null && super.getBiomeManager() == null) {
+            // A vanilla dimension: the biomes Horizon's chunks hold, as vanilla's level reads them.
+            if (ownBiomes == null) {
+                ownBiomes = new net.minecraft.world.level.biome.BiomeManager(this, net.minecraft.world.level.biome.BiomeManager.obfuscateSeed(seed));
+            }
+            return ownBiomes;
+        }
+        return biomes;
+    }
+
+    private net.minecraft.world.level.biome.BiomeManager ownBiomes;
+
+    private static final java.util.Map<String, BridgeLevel> OTHERS = new HashMap<>();
+
+    /** Another dimension's stand-in world (made once, its copies of the world forgotten with each request's). */
+    static synchronized BridgeLevel other(Bridge bridge, String dimension) {
+        return OTHERS.computeIfAbsent(dimension, d -> {
+            try {
+                BridgeLevel made = create(bridge);
+                made.elsewhere = d;
+                var type = typeFor(d);
+                var field = Level.class.getDeclaredField("dimensionTypeRegistration");
+                field.setAccessible(true);
+                field.set(made, type);
+                var key = Level.class.getDeclaredField("dimension");
+                key.setAccessible(true);
+                key.set(made, ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, net.minecraft.resources.Identifier.parse(d)));
+                return made;
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("no stand-in world for " + d, e);
+            }
+        });
+    }
+
+    /** A dimension's type: a mod's own, or vanilla's. */
+    private static net.minecraft.core.Holder<net.minecraft.world.level.dimension.DimensionType> typeFor(String d) {
+        var type = BridgeDimensions.typeOf(d);
+        if (type != null) {
+            return type;
+        }
+        var builtin = switch (d == null ? "" : d) {
+            case "minecraft:the_nether" -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.NETHER;
+            case "minecraft:the_end" -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.END;
+            default -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.OVERWORLD;
+        };
+        return HorizonExport.registries().lookupOrThrow(net.minecraft.core.registries.Registries.DIMENSION_TYPE).getOrThrow(builtin);
+    }
+
+    /**
+     * The type of the dimension this world is now (the request's, for the main one): its height,
+     * light and coordinate scale, which portals and features read.
+     */
+    @Override
+    public net.minecraft.core.Holder<net.minecraft.world.level.dimension.DimensionType> dimensionTypeRegistration() {
+        if (elsewhere == null && BridgeDimensions.requestedDimension() != null) {
+            return typeFor(BridgeDimensions.requestedDimension());
+        }
+        return super.dimensionTypeRegistration();
+    }
+
+    @Override
+    public net.minecraft.world.level.dimension.DimensionType dimensionType() {
+        return dimensionTypeRegistration().value();
+    }
+
+    static synchronized void forgetOthers() {
+        for (BridgeLevel other : OTHERS.values()) {
+            other.forgetSections();
+        }
     }
 
     @Override
@@ -470,20 +574,20 @@ public class BridgeLevel extends ServerLevel {
     @Override
     public void playSound(net.minecraft.world.entity.Entity except, BlockPos pos, net.minecraft.sounds.SoundEvent sound,
             net.minecraft.sounds.SoundSource source, float volume, float pitch) {
-        bridge.sound(sound, source, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, volume, pitch);
+        bridge.askingIn(elsewhere, () -> { bridge.sound(sound, source, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, volume, pitch); return null; });
     }
 
     @Override
     public void playSound(net.minecraft.world.entity.Entity except, double x, double y, double z,
             net.minecraft.sounds.SoundEvent sound, net.minecraft.sounds.SoundSource source, float volume, float pitch) {
-        bridge.sound(sound, source, x, y, z, volume, pitch);
+        bridge.askingIn(elsewhere, () -> { bridge.sound(sound, source, x, y, z, volume, pitch); return null; });
     }
 
     @Override
     public void playSound(net.minecraft.world.entity.Entity except, double x, double y, double z,
             net.minecraft.core.Holder<net.minecraft.sounds.SoundEvent> sound, net.minecraft.sounds.SoundSource source,
             float volume, float pitch) {
-        bridge.sound(sound.value(), source, x, y, z, volume, pitch);
+        bridge.askingIn(elsewhere, () -> { bridge.sound(sound.value(), source, x, y, z, volume, pitch); return null; });
     }
 
     @Override
@@ -495,6 +599,21 @@ public class BridgeLevel extends ServerLevel {
      * The level's entities, as mods' searches see them: the twins of the mods' creatures and the
      * players of the dimension whose creatures tick. Horizon's own entities are not here.
      */
+    @Override
+    public net.minecraft.world.entity.Entity getEntity(java.util.UUID uuid) {
+        return BridgeCreatures.byUuid(uuid);
+    }
+
+    @Override
+    public net.minecraft.world.entity.Entity getEntity(int id) {
+        return BridgeCreatures.byId(id);
+    }
+
+    @Override
+    public net.minecraft.world.entity.player.Player getPlayerByUUID(java.util.UUID uuid) {
+        return BridgeCreatures.byUuid(uuid) instanceof net.minecraft.world.entity.player.Player p ? p : null;
+    }
+
     @Override
     public net.minecraft.world.level.entity.LevelEntityGetter<net.minecraft.world.entity.Entity> getEntities() {
         return new net.minecraft.world.level.entity.LevelEntityGetter<>() {
@@ -548,7 +667,10 @@ public class BridgeLevel extends ServerLevel {
     @Override
     public void scheduleTick(BlockPos pos, net.minecraft.world.level.block.Block block, int delay,
             net.minecraft.world.ticks.TickPriority priority) {
-        bridge.scheduleTick(pos, "block", net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block).toString(), delay);
+        bridge.askingIn(elsewhere, () -> {
+            bridge.scheduleTick(pos, "block", net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block).toString(), delay);
+            return null;
+        });
     }
 
     @Override
@@ -559,7 +681,10 @@ public class BridgeLevel extends ServerLevel {
     @Override
     public void scheduleTick(BlockPos pos, net.minecraft.world.level.material.Fluid fluid, int delay,
             net.minecraft.world.ticks.TickPriority priority) {
-        bridge.scheduleTick(pos, "fluid", net.minecraft.core.registries.BuiltInRegistries.FLUID.getKey(fluid).toString(), delay);
+        bridge.askingIn(elsewhere, () -> {
+            bridge.scheduleTick(pos, "fluid", net.minecraft.core.registries.BuiltInRegistries.FLUID.getKey(fluid).toString(), delay);
+            return null;
+        });
     }
 
     @Override

@@ -74,7 +74,9 @@ final class BridgeChunk extends LevelChunk {
         LevelChunkSection[] sections = super.getSections();
         if (sections[index] == null) {
             ChunkPos pos = getPos();
-            sections[index] = bridgeLevel.bridge().section(pos.x(), bridgeLevel.getSectionYFromSectionIndex(index), pos.z());
+            int sy = bridgeLevel.getSectionYFromSectionIndex(index);
+            sections[index] = bridgeLevel.bridge().askingIn(bridgeLevel.elsewhere(),
+                    () -> bridgeLevel.bridge().section(pos.x(), sy, pos.z()));
         }
         return sections[index];
     }

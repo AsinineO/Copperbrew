@@ -473,6 +473,7 @@ def install_bridge(home, target, export, command):  # noqa: C901
                          + [i["id"] for i in export.get("items", []) if "block" in i])
     blocks = sorted(b["id"] for b in export.get("blocks", []))
     own_behaviour = sorted(b["id"] for b in export.get("blocks", []) if b.get("java_own_behaviour"))
+    portal_blocks = sorted(b["id"] for b in export.get("blocks", []) if b.get("java_portal"))
     # The mods' biome regions (TerraBlender's, collected by the export): large, so in a file the
     # bridge reads at startup rather than in the compiled config.
     regions = export.get("biome_regions", [])
@@ -485,6 +486,7 @@ def install_bridge(home, target, export, command):  # noqa: C901
     (work / "creature_models.json").write_text(json.dumps(export.get("creature_models", {})), encoding="utf-8")
     config = json.dumps({"command": command, "dir": str(work), "placed_by": block_items, "blocks": blocks,
                          "own_behaviour": own_behaviour,
+                         "portal_blocks": portal_blocks,
                          "java_dimensions": export.get("bridge_dimensions", []),
                          "java_structures": export.get("bridge_structures", []),
                          "creatures": sorted(c["id"] for c in export.get("creatures", [])),

@@ -588,6 +588,8 @@ public final class HorizonExport {
         // Whether Horizon's template block behaves exactly as this block does (same class, same
         // settings): then its ticks and shape updates stay in Horizon; else they run in Copperbrew.
         decl.addProperty("java_own_behaviour", !sameBehaviour(block, template));
+        // A portal (vanilla's Portal: an entity standing in it is sent somewhere by its own code).
+        decl.addProperty("java_portal", block instanceof net.minecraft.world.level.block.Portal);
         boolean declared = template == Blocks.STONE && !props.isEmpty();
         if (declared) {
             JsonObject sp = new JsonObject();

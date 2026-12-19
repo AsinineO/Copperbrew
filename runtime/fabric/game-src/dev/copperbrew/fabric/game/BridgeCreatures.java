@@ -43,10 +43,11 @@ public final class BridgeCreatures {
         return players;
     }
 
-    /** Every twin and player, as the mods' searches for entities see them. */
+    /** Every twin, player and Horizon entity near them, as the mods' searches for entities see them. */
     static List<Entity> all() {
         List<Entity> out = new ArrayList<>(TWINS.values());
         out.addAll(players);
+        out.addAll(BridgeNeighbours.all());
         return out;
     }
 
@@ -58,6 +59,11 @@ public final class BridgeCreatures {
         for (BridgePlayer p : players) {
             if (p.getUUID().equals(uuid)) {
                 return p;
+            }
+        }
+        for (Entity e : BridgeNeighbours.all()) {
+            if (e.getUUID().equals(uuid)) {
+                return e;
             }
         }
         return null;
@@ -223,7 +229,11 @@ public final class BridgeCreatures {
             out.add(r);
         }
         done.add("creatures", out);
-        players = List.of();
+    }
+
+    /** The players of the dimension about to tick (none between ticks). */
+    static void enter(List<BridgePlayer> inDimension) {
+        players = inDimension;
     }
 
     /** The twin's save ({@code Entity.saveWithoutId}), as base64 NBT. */

@@ -100,6 +100,38 @@ public class BridgeServer extends DedicatedServer {
     /** Writes the saved data that changed, as the server does when it saves the world. */
     void save() {
         storage.scheduleSave().join();
+        for (SavedDataStorage other : dimensionStorage().values()) {
+            other.scheduleSave().join();
+        }
+    }
+
+    /**
+     * Each dimension's own saved data, as each of vanilla's levels keeps its own: the Overworld's is
+     * the server's; another's is in {@code dimensions/<namespace>/<path>/data}, as vanilla's folders are.
+     */
+    private Map<String, SavedDataStorage> dimensionStorage; // made on first use: allocated, not constructed
+
+    private Map<String, SavedDataStorage> dimensionStorage() {
+        if (dimensionStorage == null) {
+            dimensionStorage = new java.util.HashMap<>();
+        }
+        return dimensionStorage;
+    }
+
+    SavedDataStorage storageOf(String dimension) {
+        if (dimension == null || dimension.equals("minecraft:overworld") || folder == null) {
+            return storage;
+        }
+        return dimensionStorage().computeIfAbsent(dimension, d -> {
+            var id = net.minecraft.resources.Identifier.parse(d);
+            Path data = folder.resolve("dimensions").resolve(id.getNamespace()).resolve(id.getPath()).resolve("data");
+            try {
+                Files.createDirectories(data);
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+            return new SavedDataStorage(data, DataFixers.getDataFixer(), registries);
+        });
     }
 
     /**
@@ -118,7 +150,8 @@ public class BridgeServer extends DedicatedServer {
     }
 
     void openWorld(Path folder) throws Exception {
-        storage.scheduleSave().join();
+        save();
+        dimensionStorage().clear();
         Path data = folder.resolve("data");
         Files.createDirectories(data);
         storage = new SavedDataStorage(data, DataFixers.getDataFixer(), registries);
@@ -207,7 +240,15 @@ public class BridgeServer extends DedicatedServer {
 
     @Override
     public ServerLevel getLevel(ResourceKey<Level> dimension) {
-        return dimension == Level.OVERWORLD ? overworld() : null;
+        ServerLevel here = overworld();
+        if (here == null || dimension.equals(here.dimension())) {
+            return here;
+        }
+        String id = dimension.identifier().toString();
+        boolean known = id.equals("minecraft:overworld") || id.equals("minecraft:the_nether") || id.equals("minecraft:the_end")
+                || BridgeDimensions.isModDimension(id);
+        // Another dimension: its own stand-in world, whose questions are about that dimension.
+        return known && here instanceof BridgeLevel level ? BridgeLevel.other(level.bridge(), id) : null;
     }
 
     // Horizon decides game modes; a stand-in player's comes with each call.

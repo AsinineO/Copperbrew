@@ -29,7 +29,53 @@ public class BridgeConnection extends ServerGamePacketListenerImpl {
         connection.bridge = bridge;
         connection.player = player;
         setFabricAddon(connection);
+        setChannel(connection);
         return connection;
+    }
+
+    /**
+     * A network connection in memory (Netty's embedded channel, nothing sent anywhere): the loaders
+     * keep a connection's state on its channel, such as the channels NeoForge agreed with the
+     * client, which here are all of them, as the mods' client side runs in Copperbrew.
+     */
+    private static void setChannel(BridgeConnection listener) throws ReflectiveOperationException {
+        var connection = new net.minecraft.network.Connection(net.minecraft.network.protocol.PacketFlow.SERVERBOUND);
+        Field channel = net.minecraft.network.Connection.class.getDeclaredField("channel");
+        channel.setAccessible(true);
+        channel.set(connection, new io.netty.channel.embedded.EmbeddedChannel());
+        Field field = net.minecraft.server.network.ServerCommonPacketListenerImpl.class.getDeclaredField("connection");
+        field.setAccessible(true);
+        field.set(listener, connection);
+        try {
+            Class<?> setup = Class.forName("net.neoforged.neoforge.network.registration.NetworkPayloadSetup");
+            Class<?> networkChannel = Class.forName("net.neoforged.neoforge.network.registration.NetworkChannel");
+            var make = networkChannel.getConstructor(net.minecraft.resources.Identifier.class, String.class);
+            java.util.Map<Object, Object> every = new java.util.HashMap<>() {
+                @Override
+                public boolean containsKey(Object key) {
+                    return true;
+                }
+
+                @Override
+                public Object get(Object key) {
+                    try {
+                        return key instanceof net.minecraft.resources.Identifier id ? make.newInstance(id, "") : null;
+                    } catch (ReflectiveOperationException e) {
+                        return null;
+                    }
+                }
+            };
+            java.util.Map<Object, Object> byProtocol = new java.util.HashMap<>();
+            for (var protocol : net.minecraft.network.ConnectionProtocol.values()) {
+                byProtocol.put(protocol, every);
+            }
+            Object payloads = setup.getConstructor(java.util.Map.class).newInstance(byProtocol);
+            Class.forName("net.neoforged.neoforge.network.registration.ChannelAttributes")
+                    .getMethod("setPayloadSetup", net.minecraft.network.Connection.class, setup)
+                    .invoke(null, connection, payloads);
+        } catch (ClassNotFoundException notNeoForge) {
+            // Fabric: its state is the field setFabricAddon fills.
+        }
     }
 
     /** Fills the field Fabric's networking mixin adds, if Fabric API is present, with no channels. */
