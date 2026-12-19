@@ -213,7 +213,26 @@ drawn with their own models, the part builder's screen opened with its own code.
   recipes and work.
 - **Open: Mantle's block model loaders** (`mantle:connected` glass): only their plain elements are
   drawn.
-- **Quirk: the first click in a mod's screen right after it opens is lost.**
+- **Fixed (general): mods' menus froze the game (0 FPS).** Each frame measured the menu's
+  sprites by indexing every asset file again (32 s a frame in the part builder once its pattern
+  list showed); sizes are now read once, the index is built in the background at start and
+  shared by every reader (the data index was also built up to four times at start), and
+  folders are indexed without a Windows call per file.
+- **Fixed (general): clicks and keys lost in mods' screens.** Input that came while the server
+  side was using the link to Java (a tick, world generation) was dropped, so a first click or a
+  Save press could do nothing; it now waits and is given to the screen in order, closing too.
+- **Fixed (general): the mods' data on players was never saved.** The Java side's player was
+  made fresh each session, so what mods keep on a player (Waystones' discovered waystones, Balm's
+  and Fabric's player data, NeoForge's attachments) was lost: each waystone had to be found again
+  after a restart, and its first use only rediscovered it. Each player's data, less what Horizon
+  keeps (inventory, place, health...), is now saved in `<world>/copperbrew/playerdata` as
+  Minecraft keeps a player's file, and read back when they come again.
+- **Fixed (general): the first use of a mod's block after loading could miss its menu**: the
+  mods' client side is now set up at the first creature tick, before the player uses anything.
+- **Fixed (general): switching quickly between two loaders' screens** could send the first
+  screen's queued close to the second; queued input now goes to the screen it was meant for.
+- **Fixed (general): mods' screens ticked once a frame** (about eight times too fast at 160 FPS);
+  they now tick 20 times a second as on Java. Frames no longer save the mods' data each time.
 
 ## Fabric and NeoForge mods together (19 December 2026)
 
@@ -229,7 +248,9 @@ next to it opens its menu, the Twilight Forest generates.
 - **Another loader's block** reads as bedrock in a process (solid and never replaced, so its world
   generation neither builds into nor over it).
 - **Another loader's item** in a player's inventory is a placeholder (a barrier carrying the item)
-  in a process's menus: moving it moves the real item; it goes back to Horizon as it came.
+  in a process's menus, drawn as the real item: moving it moves the real item, with its count; it
+  goes back to Horizon as it came. Its tooltip shows the item's name only when this loader's
+  language files have it, else its id.
 - **Fixed: inventory echoes.** Horizon's item text and Java's differ in quoting, so every slot read
   as changed and was written back; with two processes these echoes could overwrite each other (a
   waystone was lost in testing). Slots are now compared in Java's own text, and each group is sent
@@ -239,7 +260,13 @@ next to it opens its menu, the Twilight Forest generates.
 - **Open: stand-in blocks with the other loader's shapes and tags** (the design's step 4) instead
   of bedrock; a call from one loader's mod into another loader's mod's classes cannot cross
   processes.
-- **Cost:** six Java processes (two main, four helpers), about 1 GB each.
+- **Memory (fixed, general):** each Java process now runs with compact object headers, a 3 GB
+  cap, repeated strings stored once and its free heap handed back to Windows; one world
+  generation helper per loader when two run (two for one loader), and a helper with no work for
+  two minutes is stopped and started again when exploring needs it. Mixed game: Java went from
+  5.2 GB (six processes) to 2.1 GB after loading and 1.1 GB once the helpers stop; exploring
+  started the Fabric helper again and Biomes O' Plenty's terrain generated.
+  `COPPERBREW_HELPERS` and `COPPERBREW_HELPER_IDLE` (seconds, 0 keeps them) change this.
 
 ## Ristretto
 

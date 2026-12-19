@@ -56,7 +56,92 @@ struct Group {
     /// requests carry all they need, so Horizon's world generation threads place mods' features
     /// side by side instead of queueing for the one link the game's ticks also use. Each keeps the
     /// setup it was last sent, with the setup's version.
-    helpers: Vec<Mutex<(Option<Link>, usize)>>,
+    helpers: Vec<Helper>,
+    /// The command a helper runs, for starting one again after it was stopped for being idle.
+    helper_command: Value,
+    dir: Option<String>,
+}
+
+/// A world generation helper: its link (none while stopped) and the setup version it has, whether
+/// it runs, and when it last had work.
+struct Helper {
+    slot: Mutex<(Option<Link>, usize)>,
+    state: AtomicU8,
+    last_used: AtomicU64,
+}
+
+const HELPER_STOPPED: u8 = 0;
+const HELPER_STARTING: u8 = 1;
+const HELPER_RUNNING: u8 = 2;
+
+/// Seconds since the bridge started: helpers' idle clock.
+fn now_s() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs()
+}
+
+/// How long a helper may go without world generation work before it is stopped to free its
+/// memory (`COPPERBREW_HELPER_IDLE`, seconds; 0 keeps helpers running).
+fn helper_idle_limit() -> u64 {
+    std::env::var("COPPERBREW_HELPER_IDLE").ok().and_then(|v| v.parse().ok()).unwrap_or(120)
+}
+
+impl Link {
+    /// Ends the process: a helper keeps nothing of its own (the main process keeps the world's data).
+    fn stop(mut self) {
+        let _ = self._child.kill();
+        let _ = self._child.wait();
+    }
+}
+
+/// Starts a stopped helper of group `g` in the background; the main process does its work meanwhile.
+fn wake_helper(g: usize) {
+    let Some(group) = group(g) else { return };
+    let Some(i) = group.helpers.iter().position(|h| {
+        h.state.compare_exchange(HELPER_STOPPED, HELPER_STARTING, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+    }) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let Some(group) = self::group(g) else { return };
+        let helper = &group.helpers[i];
+        let link = start(&group.helper_command, group.dir.as_deref(), g).and_then(|mut link| link.wait_ready().map(|_| link));
+        match link {
+            Some(link) => {
+                if let Ok(mut slot) = helper.slot.lock() {
+                    *slot = (Some(link), 0);
+                }
+                helper.last_used.store(now_s(), Ordering::Relaxed);
+                helper.state.store(HELPER_RUNNING, Ordering::Release);
+                log(&format!("{} world generation helper {} started again", group.name, i + 1));
+            }
+            None => helper.state.store(HELPER_STOPPED, Ordering::Release),
+        }
+    });
+}
+
+/// Stops helpers that had no world generation work for a while, freeing their memory.
+fn stop_idle_helpers() {
+    let limit = helper_idle_limit();
+    if limit == 0 {
+        return;
+    }
+    for g in 0..group_count() {
+        let Some(group) = group(g) else { continue };
+        for (i, helper) in group.helpers.iter().enumerate() {
+            if helper.state.load(Ordering::Acquire) != HELPER_RUNNING
+                || now_s().saturating_sub(helper.last_used.load(Ordering::Relaxed)) < limit
+            {
+                continue;
+            }
+            let Ok(mut slot) = helper.slot.try_lock() else { continue };
+            helper.state.store(HELPER_STOPPED, Ordering::Release);
+            if let Some(link) = slot.0.take() {
+                link.stop();
+                log(&format!("{} world generation helper {} stopped after {limit} s without work (started again when needed)", group.name, i + 1));
+            }
+        }
+    }
 }
 
 static GROUPS: OnceLock<Vec<Group>> = OnceLock::new();
@@ -79,10 +164,10 @@ fn group_count() -> usize {
     GROUPS.get().map_or(0, Vec::len)
 }
 
-/// How many helpers per group: `COPPERBREW_HELPERS` (0 turns them off), else 3, or 2 each when
-/// two loaders run.
+/// How many helpers per group: `COPPERBREW_HELPERS` (0 turns them off), else 2, or 1 each when
+/// two loaders run (each helper is a whole game's memory).
 fn helper_count(groups: usize) -> usize {
-    let default = if groups > 1 { 2 } else { 3 };
+    let default = if groups > 1 { 1 } else { 2 };
     std::env::var("COPPERBREW_HELPERS").ok().and_then(|v| v.parse().ok()).unwrap_or(default).min(16)
 }
 
@@ -112,7 +197,18 @@ fn start_groups(config: &Value) {
         groups.push(Group {
             name: entry["name"].as_str().unwrap_or("java").to_owned(),
             link: Mutex::new(start(&entry["command"], dir, g)),
-            helpers: (0..helpers).map(|_| Mutex::new((start(&helper, dir, g), 0))).collect(),
+            helpers: (0..helpers)
+                .map(|_| {
+                    let link = start(&helper, dir, g);
+                    Helper {
+                        state: AtomicU8::new(if link.is_some() { HELPER_RUNNING } else { HELPER_STOPPED }),
+                        slot: Mutex::new((link, 0)),
+                        last_used: AtomicU64::new(now_s()),
+                    }
+                })
+                .collect(),
+            helper_command: helper,
+            dir: dir.map(str::to_owned),
         });
     }
     let _ = OWNERS.set((namespaces, ids));
@@ -123,8 +219,8 @@ fn start_groups(config: &Value) {
         for i in 0..helpers {
             std::thread::spawn(move || {
                 let Some(group) = group(g) else { return };
-                if let Some(slot) = group.helpers.get(i) {
-                    if let Ok(mut slot) = slot.lock() {
+                if let Some(helper) = group.helpers.get(i) {
+                    if let Ok(mut slot) = helper.slot.lock() {
                         if let Some(link) = slot.0.as_mut() {
                             if link.wait_ready().is_some() {
                                 log(&format!("{} world generation helper {} ready", group.name, i + 1));
@@ -161,7 +257,11 @@ fn route(request: &Value) -> Route {
     }
     match request["op"].as_str().unwrap_or_default() {
         "world" | "rules" | "save" | "tick" | "creatures" => return Route::All,
-        "render" | "input" => return Route::One(SCREEN_GROUP.load(Ordering::Relaxed)),
+        // Input waiting in the queue goes to the screen it was meant for, even if another
+        // loader's screen opened since.
+        "render" | "input" => {
+            return Route::One(request["screen_group"].as_u64().map_or(SCREEN_GROUP.load(Ordering::Relaxed), |g| g as usize));
+        }
         _ => {}
     }
     for field in ["state", "feature", "structure", "dim"] {
@@ -209,18 +309,40 @@ fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<V
     }
     let answer = match Some(&group(g)?.helpers).filter(|h| !h.is_empty()) {
         Some(helpers) => {
-            let mut chosen = helpers.iter().find_map(|h| h.try_lock().ok().filter(|s| s.0.as_ref().is_some_and(|l| l.ready)));
+            let running = |h: &&Helper| h.state.load(Ordering::Acquire) == HELPER_RUNNING;
+            let mut chosen = helpers.iter().filter(running).find_map(|h| {
+                h.slot.try_lock().ok().filter(|s| s.0.as_ref().is_some_and(|l| l.ready)).map(|s| (h, s))
+            });
             if chosen.is_none() {
+                // Work is waiting: a stopped helper starts again.
+                if helpers.iter().any(|h| h.state.load(Ordering::Acquire) == HELPER_STOPPED) {
+                    wake_helper(g);
+                }
                 if let Ok(mut guard) = group(g)?.link.try_lock() {
                     if let Some(link) = guard.as_mut().filter(|l| l.ready) {
                         return exchange(link, blocks, request);
                     }
                 }
+                let live: Vec<&Helper> = helpers.iter().filter(running).collect();
+                if live.is_empty() {
+                    let mut guard = group(g)?.link.lock().ok()?;
+                    let link = guard.as_mut()?;
+                    link.wait_ready()?;
+                    return exchange(link, blocks, request);
+                }
                 static NEXT: AtomicU64 = AtomicU64::new(0);
-                let i = NEXT.fetch_add(1, Ordering::Relaxed) as usize % helpers.len();
-                chosen = helpers[i].lock().ok();
+                let i = NEXT.fetch_add(1, Ordering::Relaxed) as usize % live.len();
+                chosen = live[i].slot.lock().ok().map(|s| (live[i], s));
             }
-            let mut slot = chosen?;
+            let (helper, mut slot) = chosen?;
+            helper.last_used.store(now_s(), Ordering::Relaxed);
+            if slot.0.is_none() {
+                // Stopped while this request waited for it.
+                drop(slot);
+                let mut guard = group(g)?.link.lock().ok()?;
+                let link = guard.as_mut()?;
+                return exchange(link, blocks, request);
+            }
             let (link, seen) = &mut *slot;
             let link = link.as_mut()?;
             link.wait_ready()?;
@@ -271,10 +393,31 @@ fn log(line: &str) {
     eprintln!("Copperbrew bridge: {line}");
 }
 
+/// Settings for each Java process's memory: smaller objects (compact headers), the heap handed
+/// back to Windows when not needed (a collection every 15 s when quiet, little free heap kept),
+/// repeated strings stored once, and a cap so one process cannot take a quarter of the PC's RAM.
+const JAVA_MEMORY: &[&str] = &[
+    "-XX:+UseCompactObjectHeaders",
+    "-XX:+UseG1GC",
+    "-XX:G1PeriodicGCInterval=15000",
+    "-XX:MinHeapFreeRatio=10",
+    "-XX:MaxHeapFreeRatio=25",
+    "-XX:+UseStringDeduplication",
+    "-Xms64m",
+    "-Xmx3g",
+    "-XX:ReservedCodeCacheSize=160m",
+    "-Xss1m",
+];
+
 fn start(command: &Value, dir: Option<&str>, group: usize) -> Option<Link> {
     let command: Vec<String> = command.as_array()?.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     let (program, args) = command.split_first()?;
     let mut cmd = Command::new(program);
+    // Memory: these come first, so a setting the command gives itself wins.
+    let java = std::path::Path::new(program).file_stem().is_some_and(|s| s.eq_ignore_ascii_case("java"));
+    if java {
+        cmd.args(JAVA_MEMORY);
+    }
     cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     if let Some(dir) = dir {
         cmd.current_dir(dir);
@@ -1827,9 +1970,47 @@ fn input(host: &dyn ClientHost, mut request: Value) -> Flow {
         return Flow::Continue;
     }
     request["op"] = json!("input");
-    call_client(request);
+    request["screen_group"] = json!(SCREEN_GROUP.load(Ordering::Relaxed));
+    if let Ok(mut queue) = INPUT.lock() {
+        queue.push_back(request);
+    }
+    send_input();
     Flow::Cancel
 }
+
+/// The player's input on a mod's screen not yet given to the mods: while the server side uses
+/// the link (a tick, world generation), it waits here, in order, instead of being lost.
+static INPUT: Mutex<std::collections::VecDeque<Value>> = Mutex::new(std::collections::VecDeque::new());
+
+/// Gives the waiting input to the mods' screen, oldest first, as far as the link is free.
+fn send_input() {
+    loop {
+        let Some(request) = INPUT.lock().ok().and_then(|q| q.front().cloned()) else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        if call_client(request.clone()).is_none() {
+            return;
+        }
+        slow_client_call(&request, started);
+        if let Ok(mut queue) = INPUT.lock() {
+            queue.pop_front();
+        }
+    }
+}
+
+/// Logs a call from the game window that took long enough to be seen as a stutter.
+fn slow_client_call(request: &Value, started: std::time::Instant) {
+    let took = started.elapsed();
+    if took > std::time::Duration::from_millis(100) {
+        log(&format!("slow screen call: {} {} took {} ms", request["op"].as_str().unwrap_or("?"),
+            request["input"].as_str().unwrap_or(""), took.as_millis()));
+    }
+}
+
+/// Client ticks since the mods' screen was last ticked: a screen ticks 20 times a second, as on
+/// Java, not once a frame.
+static SCREEN_TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[derive(Default)]
 struct Mod;
@@ -1845,6 +2026,11 @@ impl Hooks for Mod {
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
         if matches!(event.phase, mod_api::ServerTickPhase::ServerTickStart { .. }) {
             return;
+        }
+        static IDLE_CHECK: AtomicU64 = AtomicU64::new(0);
+        if now_s() >= IDLE_CHECK.load(Ordering::Relaxed) + 5 {
+            IDLE_CHECK.store(now_s(), Ordering::Relaxed);
+            stop_idle_helpers();
         }
         creatures::server_tick(host);
         portals::server_tick(host);
@@ -1938,6 +2124,10 @@ impl Hooks for Mod {
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
+        if host.mod_screen() == Some(SCREEN) {
+            SCREEN_TICKS.fetch_add(1, Ordering::Relaxed);
+        }
+        send_input();
         match SCREEN_WANTED.swap(0, Ordering::Relaxed) {
             SCREEN_OPEN => {
                 if host.mod_screen() != Some(SCREEN) {
@@ -1957,16 +2147,26 @@ impl Hooks for Mod {
         if host.mod_screen() != Some(SCREEN) {
             return;
         }
+        send_input();
         let [width, height] = event.draw.size();
         let mouse = event.screen.mouse;
+        let ticks = SCREEN_TICKS.swap(0, Ordering::Relaxed);
         let request = json!({
             "op": "render",
             "size": [width as i32, height as i32],
             "mouse": [mouse[0] as i32, mouse[1] as i32],
             "delta": event.screen.partial_tick,
-            "tick": true,
+            "ticks": ticks,
         });
-        let ops = match call_client(request) {
+        let started = std::time::Instant::now();
+        let answer = call_client(request.clone());
+        if answer.is_none() {
+            // Not drawn now: its ticks are for the next frame.
+            SCREEN_TICKS.fetch_add(ticks, Ordering::Relaxed);
+        } else {
+            slow_client_call(&request, started);
+        }
+        let ops = match answer {
             Some(answer) => {
                 let ops = answer["draw"].as_array().cloned().unwrap_or_default();
                 if let Ok(mut last) = LAST_FRAME.lock() {
@@ -1982,7 +2182,10 @@ impl Hooks for Mod {
     fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
         if event.screen.id == SCREEN && JAVA_SCREEN.load(Ordering::Relaxed) {
             let _ = host;
-            call_client(json!({ "op": "input", "input": "close" }));
+            if let Ok(mut queue) = INPUT.lock() {
+                queue.push_back(json!({ "op": "input", "input": "close", "screen_group": SCREEN_GROUP.load(Ordering::Relaxed) }));
+            }
+            send_input();
         }
     }
 

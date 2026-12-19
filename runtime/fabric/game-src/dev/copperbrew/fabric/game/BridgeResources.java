@@ -42,8 +42,11 @@ public final class BridgeResources implements net.minecraft.server.packs.resourc
         sources = List.copyOf(urls);
     }
     private final String root;
-    /** Every file under the root, by identifier, Minecraft's first: built on the first listing. */
-    private Map<Identifier, List<URL>> files;
+    /**
+     * Every file under each root, by identifier, Minecraft's first: built on the first listing and
+     * shared by every manager of that root (the jars do not change while the game runs).
+     */
+    private static final Map<String, Map<Identifier, List<URL>>> INDEXES = new java.util.concurrent.ConcurrentHashMap<>();
 
     BridgeResources() {
         this("assets");
@@ -57,10 +60,27 @@ public final class BridgeResources implements net.minecraft.server.packs.resourc
         return root + "/" + id.getNamespace() + "/" + id.getPath();
     }
 
-    private synchronized Map<Identifier, List<URL>> files() {
+    private Map<Identifier, List<URL>> files() {
+        // Keyed by the jar list too: an index made before the front end named its jars is not reused after.
+        String key = root + "|" + System.identityHashCode(sources);
+        Map<Identifier, List<URL>> files = INDEXES.get(key);
         if (files != null) {
             return files;
         }
+        synchronized (INDEXES) {
+            return INDEXES.computeIfAbsent(key, k -> index());
+        }
+    }
+
+    /** Builds the index of a root once, ahead of its first use (in the background). */
+    static void prepare(String root) {
+        if (sources != null) {
+            new BridgeResources(root).files();
+        }
+    }
+
+    private Map<Identifier, List<URL>> index() {
+        long started = System.nanoTime();
         Map<Identifier, List<URL>> found = new java.util.LinkedHashMap<>();
         URL[] urls = sources != null ? sources.toArray(URL[]::new)
                 : loader instanceof java.net.URLClassLoader u ? u.getURLs() : new URL[0];
@@ -70,11 +90,24 @@ public final class BridgeResources implements net.minecraft.server.packs.resourc
                 if (java.nio.file.Files.isDirectory(where)) {
                     java.nio.file.Path base = where.resolve(root);
                     if (java.nio.file.Files.isDirectory(base)) {
-                        try (Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(base)) {
-                            for (java.nio.file.Path file : (Iterable<java.nio.file.Path>) walk.filter(java.nio.file.Files::isRegularFile)::iterator) {
-                                add(found, base.relativize(file).toString().replace('\\', '/'), file.toUri().toURL());
+                        // Each file's address is made from the folder's, without asking Windows about
+                        // every file (Path.toUri does), which made indexing a large folder slow.
+                        java.net.URI folder = base.toUri();
+                        java.nio.file.Files.walkFileTree(base, new java.nio.file.SimpleFileVisitor<>() {
+                            @Override
+                            public java.nio.file.FileVisitResult visitFile(java.nio.file.Path file, java.nio.file.attribute.BasicFileAttributes attributes)
+                                    throws IOException {
+                                if (attributes.isRegularFile()) {
+                                    String relative = base.relativize(file).toString().replace('\\', '/');
+                                    try {
+                                        add(found, relative, folder.resolve(new java.net.URI(null, null, relative, null)).toURL());
+                                    } catch (java.net.URISyntaxException e) {
+                                        add(found, relative, file.toUri().toURL());
+                                    }
+                                }
+                                return java.nio.file.FileVisitResult.CONTINUE;
                             }
-                        }
+                        });
                     }
                 } else if (java.nio.file.Files.isRegularFile(where)) {
                     try (java.util.jar.JarFile jar = new java.util.jar.JarFile(where.toFile())) {
@@ -91,7 +124,9 @@ public final class BridgeResources implements net.minecraft.server.packs.resourc
                 // A loader entry that is not a readable file or folder holds no resources.
             }
         }
-        files = found;
+        if (Boolean.getBoolean("copperbrew.debug.resources")) {
+            System.err.println("Copperbrew: " + root + " index, " + found.size() + " files, " + (System.nanoTime() - started) / 1_000_000 + " ms");
+        }
         return found;
     }
 

@@ -474,7 +474,7 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
             return;
         }
         JsonObject o = op("item");
-        o.addProperty("id", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
+        o.addProperty("id", BridgePlayer.shownId(stack));
         o.addProperty("count", stack.getCount());
         float[] a = at(x, y);
         o.add("at", array(a[0], a[1]));
@@ -574,6 +574,20 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
 
     @Override
     public void setTooltipForNextFrame(Font font, ItemStack stack, int x, int y) {
+        var foreign = BridgePlayer.foreign(stack);
+        if (foreign != null) {
+            // Another loader's mods' item: its name, as the language files have it.
+            String id = BridgePlayer.shownId(stack);
+            var key = net.minecraft.resources.Identifier.tryParse(id);
+            String translation = id;
+            if (key != null) {
+                String suffix = key.getNamespace() + "." + key.getPath().replace('/', '.');
+                var language = net.minecraft.locale.Language.getInstance();
+                translation = language.has("item." + suffix) || !language.has("block." + suffix) ? "item." + suffix : "block." + suffix;
+            }
+            setTooltipForNextFrame(font, List.of(Component.translatableWithFallback(translation, id)), Optional.empty(), x, y);
+            return;
+        }
         setTooltipForNextFrame(font, net.minecraft.client.gui.screens.Screen.getTooltipFromItem(client.minecraft, stack),
                 stack.getTooltipImage(), x, y);
     }

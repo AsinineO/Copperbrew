@@ -69,9 +69,25 @@ final class BridgeAtlas {
 
     /** The texture's frame size (width, height) and its whole height, from its PNG header; 16 by 16 if unread. */
     static int[] size(Identifier name) {
+        // Screens ask every frame: each texture's header is read once.
+        return SIZES.computeIfAbsent(name, BridgeAtlas::readSize);
+    }
+
+    private static final java.util.Map<Identifier, int[]> SIZES = new java.util.concurrent.ConcurrentHashMap<>();
+    /** The game's assets, indexed once. */
+    private static BridgeResources assets;
+
+    private static synchronized BridgeResources assets() {
+        if (assets == null) {
+            assets = new BridgeResources("assets");
+        }
+        return assets;
+    }
+
+    private static int[] readSize(Identifier name) {
         Identifier file = Identifier.fromNamespaceAndPath(name.getNamespace(), "textures/" + name.getPath() + ".png");
         try {
-            var resource = new BridgeResources("assets").getResource(file);
+            var resource = assets().getResource(file);
             if (resource.isPresent()) {
                 try (InputStream in = resource.get().open()) {
                     byte[] head = in.readNBytes(24);

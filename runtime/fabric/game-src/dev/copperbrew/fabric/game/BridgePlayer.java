@@ -46,6 +46,68 @@ public class BridgePlayer extends ServerPlayer {
         return new BridgePlayer(bridge, server, level, uuid, name);
     }
 
+    // --- the mods' data on the player, kept between sessions ---
+
+    /**
+     * What Horizon keeps of a player (its inventory, place, health...) is Horizon's; the rest of
+     * the player's saved data is the mods' (Balm's and Fabric's data on players, NeoForge's
+     * attachments, a mod's own fields): it is kept in {@code <world>/copperbrew/playerdata}, as
+     * Minecraft keeps a player's file, and read back when the player comes again.
+     */
+    private static final java.util.Set<String> HORIZONS = java.util.Set.of(
+            "Inventory", "EnderItems", "equipment", "Pos", "Motion", "Rotation", "Health", "foodLevel",
+            "foodSaturationLevel", "foodExhaustionLevel", "foodTickTimer", "XpLevel", "XpP", "XpTotal",
+            "XpSeed", "Score", "active_effects", "Dimension", "SelectedItemSlot", "playerGameType",
+            "previousPlayerGameType", "abilities");
+
+    private static java.nio.file.Path file(java.nio.file.Path folder, UUID uuid) {
+        return folder.resolve("playerdata").resolve(uuid + ".dat");
+    }
+
+    /** Reads the player's saved data, if any; what Horizon keeps is left as Horizon says. */
+    void loadData(java.nio.file.Path folder) {
+        if (folder == null) {
+            return;
+        }
+        java.nio.file.Path file = file(folder, getUUID());
+        if (!java.nio.file.Files.exists(file)) {
+            return;
+        }
+        try {
+            var tag = net.minecraft.nbt.NbtIo.readCompressed(file, net.minecraft.nbt.NbtAccounter.unlimitedHeap());
+            HORIZONS.forEach(tag::remove);
+            load(net.minecraft.world.level.storage.TagValueInput.create(net.minecraft.util.ProblemReporter.DISCARDING,
+                    bridge.server().registryAccess(), tag));
+        } catch (java.io.IOException | RuntimeException e) {
+            bridge.problem("saved data of player " + getGameProfile().name() + " not read: " + e);
+        }
+    }
+
+    /** Writes the player's saved data (the mods' part of it is what matters). */
+    void saveData(java.nio.file.Path folder) throws java.io.IOException {
+        if (folder == null) {
+            return;
+        }
+        var out = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, bridge.server().registryAccess());
+        saveWithoutId(out);
+        var tag = out.buildResult();
+        HORIZONS.forEach(tag::remove);
+        if (tag.equals(saved)) {
+            return; // unchanged since last written
+        }
+        java.nio.file.Path file = file(folder, getUUID());
+        java.nio.file.Files.createDirectories(file.getParent());
+        java.nio.file.Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
+        net.minecraft.nbt.NbtIo.writeCompressed(tag, temporary);
+        java.nio.file.Files.move(temporary, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        saved = tag;
+    }
+
+    /** The data last written. */
+    private net.minecraft.nbt.CompoundTag saved;
+
     /** What Horizon says of the player before a call. */
     void update(Vec3 position, boolean sneaking, boolean creative) {
         this.sneaking = sneaking;
@@ -134,11 +196,39 @@ public class BridgePlayer extends ServerPlayer {
         if (stack == null || stack.isEmpty()) {
             return null;
         }
-        var data = stack.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
-        if (data != null && data.copyTag().contains(FOREIGN)) {
-            return data.copyTag().getStringOr(FOREIGN, null);
+        var foreign = foreign(stack);
+        if (foreign != null) {
+            // The count is the placeholder's: the menu may have split or merged it.
+            foreign.putInt("count", stack.getCount());
+            return foreign.toString();
         }
         return net.minecraft.world.item.ItemStack.CODEC.encodeStart(ops(), stack).result().map(Object::toString).orElse(null);
+    }
+
+    /** The item a placeholder stands for (its SNBT as a tag), or null for any other stack. */
+    static net.minecraft.nbt.CompoundTag foreign(net.minecraft.world.item.ItemStack stack) {
+        var data = stack.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
+        if (data == null) {
+            return null;
+        }
+        String snbt = data.copyTag().getStringOr(FOREIGN, null);
+        if (snbt == null) {
+            return null;
+        }
+        try {
+            return net.minecraft.nbt.TagParser.parseCompoundFully(snbt);
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
+            return null;
+        }
+    }
+
+    /** The id of the item a placeholder stands for, else the stack's own id. */
+    static String shownId(net.minecraft.world.item.ItemStack stack) {
+        var foreign = foreign(stack);
+        if (foreign != null && foreign.getString("id").isPresent()) {
+            return foreign.getString("id").get();
+        }
+        return net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
     }
 
     net.minecraft.world.item.ItemStack decode(String snbt) {
@@ -157,6 +247,11 @@ public class BridgePlayer extends ServerPlayer {
         // the mods' code sees as an occupied slot, carrying the item, which goes back to Horizon
         // as it came.
         var placeholder = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.BARRIER);
+        try {
+            placeholder.setCount(Math.max(1, Math.min(64, net.minecraft.nbt.TagParser.parseCompoundFully(snbt).getIntOr("count", 1))));
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
+            // One.
+        }
         var tag = new net.minecraft.nbt.CompoundTag();
         tag.putString(FOREIGN, snbt);
         placeholder.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tag));

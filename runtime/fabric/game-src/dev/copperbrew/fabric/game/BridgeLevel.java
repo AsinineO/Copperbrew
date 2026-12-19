@@ -380,6 +380,11 @@ public class BridgeLevel extends ServerLevel {
     /** Where the open world's block entities are kept ({@code <world>/copperbrew/block_entities.dat}). */
     private java.nio.file.Path blockEntityFile;
 
+    /** The open world's folder for the mods' data ({@code <world>/copperbrew}), or null. */
+    java.nio.file.Path dataFolder() {
+        return blockEntityFile == null ? null : blockEntityFile.getParent();
+    }
+
     /** A world opened: its saved block entities replace whatever was held. */
     void openWorld(java.nio.file.Path folder) throws java.io.IOException {
         blockEntities.clear();

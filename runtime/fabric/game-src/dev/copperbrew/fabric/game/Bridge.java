@@ -81,6 +81,14 @@ public final class Bridge {
     /** Serves Horizon until stdin closes. */
     public static void serve(InputStream in, PrintStream out) throws Exception {
         Bridge bridge = new Bridge(in, out);
+        // The assets' index (mods' screens measure their sprites from it) is built in the
+        // background, not on the first frame of the first screen opened.
+        if (!HELPER) {
+            Thread prepare = new Thread(() -> BridgeResources.prepare("assets"), "copperbrew-assets-index");
+            prepare.setDaemon(true);
+            prepare.setPriority(Thread.MIN_PRIORITY);
+            prepare.start();
+        }
         bridge.send(object("ready", true));
         String line;
         while ((line = bridge.in.readLine()) != null) {
@@ -203,8 +211,12 @@ public final class Bridge {
             done.add("screen", screen);
             done.addProperty("pending", client.pendingForServer());
         }
+        // A frame or the player's input on a screen is the game window's: kept short, so the
+        // world's own requests do the sending and saving below.
+        String requestOp = request.get("op").getAsString();
+        boolean windowCall = "render".equals(requestOp) || "input".equals(requestOp);
         try {
-            level.sendVanillaBlockEntities(this);
+            if (!windowCall) level.sendVanillaBlockEntities(this);
         } catch (RuntimeException e) {
             problems.add("vanilla block data not sent: " + e);
         }
@@ -220,9 +232,14 @@ public final class Bridge {
             }
         }
         try {
-            server.save();
+            if (!windowCall) server.save();
             if (System.nanoTime() - lastBlockEntitySave > 5_000_000_000L || "save".equals(request.get("op").getAsString())) {
                 level.saveBlockEntities();
+                if (!HELPER) {
+                    for (BridgePlayer player : players.values()) {
+                        player.saveData(level.dataFolder());
+                    }
+                }
                 lastBlockEntitySave = System.nanoTime();
             }
         } catch (RuntimeException | java.io.IOException e) {
@@ -264,7 +281,10 @@ public final class Bridge {
         }
         JsonArray size = request.getAsJsonArray("size");
         JsonArray mouse = request.getAsJsonArray("mouse");
-        if (request.has("tick") && request.get("tick").getAsBoolean()) {
+        // The screen ticks as often as the game did since the last frame (20 times a second).
+        int ticks = request.has("ticks") ? Math.min(request.get("ticks").getAsInt(), 20)
+                : request.has("tick") && request.get("tick").getAsBoolean() ? 1 : 0;
+        for (int i = 0; i < ticks; i++) {
             client.tick();
         }
         done.add("draw", client.render(size.get(0).getAsInt(), size.get(1).getAsInt(),
@@ -410,7 +430,9 @@ public final class Bridge {
                 }
                 JsonObject wrapper = new JsonObject();
                 wrapper.add("player", p);
-                BridgePlayer player = player(wrapper, false);
+                // The mods' client side follows the first player seen, so it is ready before the
+                // player first uses a mod's block (whose menu it must receive).
+                BridgePlayer player = player(wrapper, !HELPER && client == null);
                 if (player != null) {
                     here.add(player);
                 }
@@ -536,6 +558,9 @@ public final class Bridge {
                     o.has("name") ? o.get("name").getAsString() : "Player");
             server.getPlayerList().add(made);
             made.setId(level.getNextEntityId());
+            if (!HELPER) {
+                made.loadData(level.dataFolder());
+            }
             return made;
         });
         if (withClient && (client == null || client.serverPlayer() == null)) {
