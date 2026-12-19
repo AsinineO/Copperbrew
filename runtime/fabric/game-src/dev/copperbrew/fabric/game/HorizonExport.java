@@ -553,6 +553,7 @@ public final class HorizonExport {
         root.add("block_tints", blockTints());
         try {
             root.add("creatures", BridgeCreatures.describe(warnings));
+        root.add("creature_models", BridgeModels.describe(warnings));
         } catch (RuntimeException | LinkageError e) {
             warnings.add("the mods' creatures not read: " + e);
         }

@@ -30,6 +30,7 @@ const MARK: &str = "\u{1}cb ";
 mod bridge_config;
 use bridge_config::CONFIG;
 mod creatures;
+mod models;
 mod dimensions;
 
 struct Link {
@@ -1410,6 +1411,11 @@ impl Hooks for Mod {
 
     /// The mods' blocks' tint sources, as the export read them from Minecraft's block colour table:
     /// vanilla's kinds (grass, foliage...) and fixed colours.
+    /// The mods' creatures drawn by their own models (see `models`).
+    fn register_entity_renderers(&self, _: &RegistrationContext, event: &mut mod_api::RegisterEntityRenderersEvent<'_>) {
+        models::register(event.renderers);
+    }
+
     fn register_block_tint_sources(&self, _: &RegistrationContext, event: &mut mod_api::RegisterBlockTintSourcesEvent<'_>) {
         let Ok(config) = serde_json::from_str::<Value>(CONFIG) else {
             return;

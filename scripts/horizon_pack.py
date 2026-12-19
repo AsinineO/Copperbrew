@@ -481,13 +481,16 @@ def install_bridge(home, target, export, command):  # noqa: C901
     (work / "block_properties.json").write_text(json.dumps(export.get("block_properties", {})), encoding="utf-8")
     # The mods' blocks' tint sources (grass, foliage, a fixed colour...), as the mods registered them.
     (work / "block_tints.json").write_text(json.dumps(export.get("block_tints", {})), encoding="utf-8")
+    # The mods' creatures' models (their own renderers' baked parts), drawn by the bridge.
+    (work / "creature_models.json").write_text(json.dumps(export.get("creature_models", {})), encoding="utf-8")
     config = json.dumps({"command": command, "dir": str(work), "placed_by": block_items, "blocks": blocks,
                          "own_behaviour": own_behaviour,
                          "java_dimensions": export.get("bridge_dimensions", []),
                          "java_structures": export.get("bridge_structures", []),
                          "creatures": sorted(c["id"] for c in export.get("creatures", [])),
                          "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
-                         "block_tints": "block_tints.json"},
+                         "block_tints": "block_tints.json",
+                         "creature_models": "creature_models.json"},
                         indent=2)
     (target / "src" / "bridge_config.rs").write_text(
         "// Written by scripts/horizon_pack.py for this instance.\npub const CONFIG: &str = r####\"" + config

@@ -98,6 +98,7 @@ pub(super) fn joined(dimension: &str, entity: u32, kind: &str, loaded_from_disk:
 }
 
 pub(super) fn left(entity: u32) {
+    super::models::forget(entity);
     with(|s| {
         s.dying.remove(&entity);
         if let Some(body) = s.bodies.remove(&entity) {
@@ -241,6 +242,7 @@ fn follow(host: &mut dyn ServerHost, entity: EntityRef, twin: &Value) {
         return;
     }
     entity.teleport_to(host, at, Some([yaw, pitch]));
+    super::models::posed(entity.id(), twin);
     // The body shows the twin's health (health bars, other mods reading it).
     if let Some(health) = twin["health"].as_f64().map(|h| h as f32) {
         let living = mod_api::LivingRef::new(entity);

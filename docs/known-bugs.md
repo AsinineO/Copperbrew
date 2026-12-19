@@ -90,7 +90,13 @@ Bugs found while testing, with what is known about each. Newest first.
   for monsters, a wolf for animals, with no AI of its own); a twin of the mod's class in Java ticks
   each server tick and moves the body. They spawn by the mod's own spawn rules, walk, target,
   attack (a Redcap hits for 2), take hits by their own code and drop their own loot. Still to do:
-  - their own models and animation (they show as zombies and wolves);
+  - 57 of Twilight Forest's 59 creatures are drawn by their own models (their mod's renderer is
+    made in Java; its baked model goes to Horizon and is posed each server tick by the mod's own
+    `setupAnim`). Not yet: render layers (held items, armour, glowing eyes, a Redcap's TNT),
+    renderers that draw more than one model (a Naga's or a Hydra's segments draw only the main
+    part), renderers that need the client's camera (the Armored Giant and the Giant Miner show as
+    zombies), the plateau boss and the roving cube (no model renderer), and poses are 20 a second,
+    eased between ticks;
   - their state is saved with their body (a Horizon attachment, refreshed every 5 seconds), so a
     reload can lose up to 5 seconds of a creature's changes;
   - entity events (a swing, a mod's own effects) reach the body only for spawn smoke, teleport

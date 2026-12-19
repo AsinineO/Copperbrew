@@ -202,6 +202,7 @@ public final class BridgeCreatures {
             r.addProperty("pitch", twin.getXRot());
             r.addProperty("head", twin.getYHeadRot());
             r.addProperty("health", twin.getHealth());
+            BridgeModels.pose(twin, r);
             // Every 100 ticks (spread over the twins), its save goes with its body.
             if ((twin.tickCount + twin.getId()) % 100 == 0 && !twin.isRemoved() && !twin.isDeadOrDying()) {
                 String saved = save(twin, level);
