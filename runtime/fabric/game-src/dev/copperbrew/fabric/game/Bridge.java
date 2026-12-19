@@ -363,6 +363,9 @@ public final class Bridge {
         java.util.List<BridgePlayer> here = new java.util.ArrayList<>();
         if (request.has("players")) {
             for (JsonElement p : request.getAsJsonArray("players")) {
+                if (!p.isJsonObject() || !p.getAsJsonObject().has("pos") || !p.getAsJsonObject().get("pos").isJsonArray()) {
+                    continue; // dead, between screens: no body in the world
+                }
                 JsonObject wrapper = new JsonObject();
                 wrapper.add("player", p);
                 BridgePlayer player = player(wrapper, false);
@@ -376,8 +379,8 @@ public final class Bridge {
         }
         quiet = true;
         long started = System.nanoTime();
-        level.bridgeChunks().keep(dim, request.getAsJsonArray("changed"), request.getAsJsonArray("unloaded"));
         try {
+            level.bridgeChunks().keep(dim, request.getAsJsonArray("changed"), request.getAsJsonArray("unloaded"));
             BridgeCreatures.tick(this, level, request, done, here);
         } finally {
             level.bridgeChunks().release();
@@ -416,7 +419,7 @@ public final class Bridge {
                 throw new IllegalStateException("could not set up the mods' client side", e);
             }
         }
-        JsonArray at = o.getAsJsonArray("pos");
+        JsonArray at = o.has("pos") && o.get("pos").isJsonArray() ? o.getAsJsonArray("pos") : null;
         net.minecraft.world.phys.Vec3 position = at == null ? net.minecraft.world.phys.Vec3.ZERO
                 : new net.minecraft.world.phys.Vec3(at.get(0).getAsDouble(), at.get(1).getAsDouble(), at.get(2).getAsDouble());
         player.update(position, o.has("sneaking") && o.get("sneaking").getAsBoolean(),

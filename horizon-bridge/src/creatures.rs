@@ -20,7 +20,29 @@ struct Body {
     kind: String,
     fresh: bool,
     uuid: Option<String>,
+    /// Whether its twin has been made (from its save, on its first tick).
+    started: bool,
 }
+
+/// A twin's save (base64 NBT of the mod's entity), kept on its body and saved with it.
+static SAVED: mod_api::AttachmentType<String> = mod_api::AttachmentType {
+    namespace: "copperbrew",
+    name: "twin",
+    default: String::new,
+    codec: Some(mod_api::AttachmentCodec {
+        encode: |value| {
+            let mut compound = mod_api::Compound::new();
+            compound.insert("nbt".into(), mod_api::Tag::String(value.as_str().into()));
+            Ok(compound)
+        },
+        decode: |compound| match compound.get(&"nbt".into()) {
+            Some(mod_api::Tag::String(text)) => Ok(text.to_string_lossy()),
+            _ => Ok(String::new()),
+        },
+    }),
+    copy_on_death: false,
+    sync: false,
+};
 
 #[derive(Default)]
 struct State {
@@ -71,7 +93,7 @@ pub(super) fn joined(dimension: &str, entity: u32, kind: &str, loaded_from_disk:
         return;
     }
     with(|s| {
-        s.bodies.insert(entity, Body { dimension: dimension.to_owned(), kind: kind.to_owned(), fresh: !loaded_from_disk, uuid: None });
+        s.bodies.insert(entity, Body { dimension: dimension.to_owned(), kind: kind.to_owned(), fresh: !loaded_from_disk, uuid: None, started: false });
     });
 }
 
@@ -144,18 +166,27 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
         let Some(entity) = host.entity(*id) else { continue };
         let (Some(pos), Some(rot)) = (entity.position(host), entity.rotation(host)) else { continue };
         let Some(uuid) = entity.uuid(host).map(uuid_string) else { continue };
-        let Some((dimension, kind, fresh)) = with(|s| {
+        let Some((dimension, kind, fresh, starting)) = with(|s| {
             let body = s.bodies.get_mut(id)?;
             body.uuid = Some(uuid.clone());
             let fresh = std::mem::replace(&mut body.fresh, false);
-            Some((body.dimension.clone(), body.kind.clone(), fresh))
+            let starting = !std::mem::replace(&mut body.started, true);
+            Some((body.dimension.clone(), body.kind.clone(), fresh, starting))
         })
         .flatten() else {
             continue;
         };
-        by_dimension.entry(dimension).or_default().push(json!({
+        let mut entry = json!({
             "id": id, "uuid": uuid, "type": kind, "pos": pos, "rot": rot, "fresh": fresh,
-        }));
+        });
+        if starting && !fresh {
+            if let Ok(Some(saved)) = SAVED.get_existing(host, mod_api::Holder::Entity(*id)) {
+                if !saved.is_empty() {
+                    entry["saved"] = json!(saved);
+                }
+            }
+        }
+        by_dimension.entry(dimension).or_default().push(entry);
     }
     let mut hurts_by_dimension: HashMap<String, Vec<Value>> = HashMap::new();
     for (id, damage_type, amount, causing) in hurts {
@@ -210,6 +241,18 @@ fn follow(host: &mut dyn ServerHost, entity: EntityRef, twin: &Value) {
         return;
     }
     entity.teleport_to(host, at, Some([yaw, pitch]));
+    // The body shows the twin's health (health bars, other mods reading it).
+    if let Some(health) = twin["health"].as_f64().map(|h| h as f32) {
+        let living = mod_api::LivingRef::new(entity);
+        if health > 0.0 && living.health(host).is_some_and(|h| (h - health).abs() > 0.01) {
+            living.set_health(host, health);
+        }
+    }
+    if let Some(saved) = twin["saved"].as_str() {
+        if let Err(e) = SAVED.set(host, mod_api::Holder::Entity(entity.id()), saved.to_owned()) {
+            log(&format!("a creature's state could not be kept with its body: {e:?}"));
+        }
+    }
     entity.set_head_yaw(host, twin["head"].as_f64().unwrap_or(yaw as f64) as f32);
     if twin["dead"].as_bool() == Some(true) {
         let id = entity.id();

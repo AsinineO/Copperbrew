@@ -162,6 +162,13 @@ public class BridgeLevel extends ServerLevel {
     public void broadcastDamageEvent(net.minecraft.world.entity.Entity entity, net.minecraft.world.damagesource.DamageSource source) {
     }
 
+    @Override
+    public net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> getUncachedNoiseBiome(int x, int y, int z) {
+        var biomes = BridgeDimensions.currentBiomes();
+        // A mod dimension's own source; else the biome Horizon's chunk holds there.
+        return biomes != null ? biomes.getNoiseBiomeAtQuart(x, y, z) : getNoiseBiome(x, y, z);
+    }
+
     /** A twin stands where Horizon ticks its body, so where entities tick. */
     @Override
     public boolean isPositionEntityTicking(BlockPos pos) {

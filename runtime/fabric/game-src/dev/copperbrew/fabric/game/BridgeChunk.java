@@ -84,6 +84,20 @@ final class BridgeChunk extends LevelChunk {
         return bridgeLevel.getHeight(type, (getPos().x() << 4) + (x & 15), (getPos().z() << 4) + (z & 15)) - 1;
     }
 
+    /**
+     * A mod writing straight into the chunk ({@code level.getChunk(pos).setBlockState}): the write
+     * goes to Horizon's world as the level's own writes do, quietly (no neighbour updates, as a
+     * chunk write makes none). Answers the state it replaced, or null if nothing changed.
+     */
+    @Override
+    public BlockState setBlockState(BlockPos pos, BlockState state, int flags) {
+        BlockState old = getBlockState(pos);
+        if (old == state) {
+            return null;
+        }
+        return bridgeLevel.setBlock(pos, state, net.minecraft.world.level.block.Block.UPDATE_CLIENTS) ? old : null;
+    }
+
     /** Forgets the copy of the section at section Y {@code sectionY}: Horizon changed it. */
     void forgetSection(int sectionY) {
         LevelChunkSection[] sections = super.getSections();

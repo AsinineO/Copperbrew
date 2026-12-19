@@ -91,7 +91,8 @@ Bugs found while testing, with what is known about each. Newest first.
   each server tick and moves the body. They spawn by the mod's own spawn rules, walk, target,
   attack (a Redcap hits for 2), take hits by their own code and drop their own loot. Still to do:
   - their own models and animation (they show as zombies and wolves);
-  - their state is not saved: a creature loaded with its chunk starts a fresh twin;
+  - their state is saved with their body (a Horizon attachment, refreshed every 5 seconds), so a
+    reload can lose up to 5 seconds of a creature's changes;
   - entity events (a swing, a mod's own effects) reach the body only for spawn smoke, teleport
     sparkles and the death poof, since the body's vanilla template reads the numbers its own way;
   - vibrations (sculk) do not hear them; packets a mod sends the players watching a creature are

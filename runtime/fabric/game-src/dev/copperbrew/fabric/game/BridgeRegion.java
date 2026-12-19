@@ -147,7 +147,9 @@ final class BridgeRegion extends WorldGenRegion {
 
     @Override
     public net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> getUncachedNoiseBiome(int x, int y, int z) {
-        return world.getUncachedNoiseBiome(x, y, z);
+        // The level's biome lookup (a mod dimension's own source, or Horizon's world): the bridge
+        // keeps no cache of its own to bypass.
+        return getBiomeManager().getNoiseBiomeAtQuart(x, y, z);
     }
 
     @Override

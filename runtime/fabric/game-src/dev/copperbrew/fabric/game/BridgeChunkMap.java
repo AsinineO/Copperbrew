@@ -31,4 +31,19 @@ public class BridgeChunkMap extends ChunkMap {
     public List<ServerPlayer> getPlayers(ChunkPos pos, boolean edgeOnly) {
         return List.of();
     }
+
+    private BridgeChunks chunks;
+
+    static BridgeChunkMap create(BridgeChunks chunks) throws ReflectiveOperationException {
+        BridgeChunkMap map = create();
+        map.chunks = chunks;
+        return map;
+    }
+
+    /** The generator the level's chunk source answers (a mod dimension's own, or the overworld's). */
+    @Override
+    protected net.minecraft.world.level.chunk.ChunkGenerator generator() {
+        var current = BridgeDimensions.currentGenerator();
+        return current != null ? current : chunks.getGenerator();
+    }
 }

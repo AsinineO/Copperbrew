@@ -22,7 +22,7 @@ public class BridgeChunks extends ServerChunkCache {
         BridgeChunks chunks = Allocate.instance(BridgeChunks.class);
         var map = ServerChunkCache.class.getDeclaredField("chunkMap");
         map.setAccessible(true);
-        map.set(chunks, BridgeChunkMap.create());
+        map.set(chunks, BridgeChunkMap.create(chunks));
         chunks.level = level;
         return chunks;
     }
@@ -73,6 +73,11 @@ public class BridgeChunks extends ServerChunkCache {
      */
     @Override
     public net.minecraft.world.level.chunk.ChunkGenerator getGenerator() {
+        // In a mod dimension, its own generator (its sea level, its biome source).
+        var current = BridgeDimensions.currentGenerator();
+        if (current != null) {
+            return current;
+        }
         if (generator == null) {
             try {
                 generator = Allocate.instance(net.minecraft.world.level.levelgen.FlatLevelSource.class);

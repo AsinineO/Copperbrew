@@ -129,6 +129,17 @@ public final class BridgeCreatures {
                     continue;
                 }
                 twin = living;
+                if (c.has("saved") && !fresh) {
+                    // The twin as it was saved with its body: its health, gear, goals' state.
+                    try {
+                        var tag = net.minecraft.nbt.NbtIo.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(
+                                java.util.Base64.getDecoder().decode(c.get("saved").getAsString()))));
+                        twin.load(net.minecraft.world.level.storage.TagValueInput.create(
+                                net.minecraft.util.ProblemReporter.DISCARDING, level.registryAccess(), tag));
+                    } catch (java.io.IOException | RuntimeException ex) {
+                        bridge.problem(ex);
+                    }
+                }
                 twin.setUUID(uuid);
                 // Its number is its body's: the mods' code and Horizon name it alike.
                 twin.setId(c.get("id").getAsInt());
@@ -191,6 +202,13 @@ public final class BridgeCreatures {
             r.addProperty("pitch", twin.getXRot());
             r.addProperty("head", twin.getYHeadRot());
             r.addProperty("health", twin.getHealth());
+            // Every 100 ticks (spread over the twins), its save goes with its body.
+            if ((twin.tickCount + twin.getId()) % 100 == 0 && !twin.isRemoved() && !twin.isDeadOrDying()) {
+                String saved = save(twin, level);
+                if (saved != null) {
+                    r.addProperty("saved", saved);
+                }
+            }
             if (twin.isDeadOrDying()) {
                 r.addProperty("dead", true);
             } else if (twin.isRemoved()) {
@@ -205,6 +223,20 @@ public final class BridgeCreatures {
         }
         done.add("creatures", out);
         players = List.of();
+    }
+
+    /** The twin's save ({@code Entity.saveWithoutId}), as base64 NBT. */
+    private static String save(LivingEntity twin, BridgeLevel level) {
+        try {
+            var out = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                    net.minecraft.util.ProblemReporter.DISCARDING, level.registryAccess());
+            twin.saveWithoutId(out);
+            var bytes = new java.io.ByteArrayOutputStream();
+            net.minecraft.nbt.NbtIo.write(out.buildResult(), new java.io.DataOutputStream(bytes));
+            return java.util.Base64.getEncoder().encodeToString(bytes.toByteArray());
+        } catch (java.io.IOException | RuntimeException e) {
+            return null;
+        }
     }
 
     private static boolean hasId(Entity entity) {
