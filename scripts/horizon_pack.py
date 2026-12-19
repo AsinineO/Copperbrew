@@ -316,6 +316,15 @@ def java_dimensions(export, jars, mod):
         for field, key in (("can_sleep", "bed_can_sleep"), ("can_set_spawn", "bed_can_set_spawn")):
             if isinstance(bed.get(field), str):
                 shape[key] = bed[field]
+        # A dimension whose time stands still under a timeline of its mod's own (not vanilla's
+        # day, the Nether's or the End's) is drawn at one fixed time: Horizon's dimensions know
+        # only vanilla's cycles. Night when the mod's sky shows stars, else noon.
+        timelines = dimension_type.get("timelines")
+        vanilla_cycle = isinstance(timelines, str) and timelines in (
+            "#minecraft:in_overworld", "#minecraft:in_nether", "#minecraft:in_end")
+        if dimension_type.get("has_fixed_time") and timelines and not vanilla_cycle:
+            stars = attributes.get("minecraft:visual/star_brightness", 0)
+            shape["drawn_time"] = 18000 if isinstance(stars, (int, float)) and stars > 0 else 6000
         if isinstance(settings, dict) and "sea_level" in settings:
             shape["sea_level"] = settings["sea_level"]
         out.append({"id": d["id"], "biome_source": source, "possible_biomes": d.get("possible_biomes", []),

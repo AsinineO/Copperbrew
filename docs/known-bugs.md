@@ -119,8 +119,12 @@ Bugs found while testing, with what is known about each. Newest first.
     stops);
   - only entities Horizon reports inside the block (players, mobs, items) use mod portals; the
     portal's wait and cooldown are the block's own (`getPortalTransitionTime`) and vanilla's.
-- **The sky and weather are vanilla's dusk**: Twilight Forest draws its own sky
-  (`neoforge:custom_skybox`) in client code.
+- **The sky is a fixed starry night, close to Java's**: a dimension whose time stands still under a
+  timeline of its mod's own is drawn at one time (night when its sky shows stars, else noon), so
+  it no longer follows the Overworld's day. Twilight Forest's own sky renderer
+  (`neoforge:custom_skybox`, client code) is not run: its star field and its hiding of the moon are
+  missing, and the sky is a little less blue than Java's (its timeline's colour tint and its own
+  weather renderer are not applied; Horizon's dimensions know only vanilla's cycles).
 - **About 30 items and 31 blocks have no model** (trophies, skull candles, armour with trims,
   chests): their models are drawn by Java code (special and animated item models).
 - **Mod-coded carvers run only in Twilight Forest chunks** (Java's generator carves them). Horizon

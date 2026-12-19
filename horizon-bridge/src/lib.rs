@@ -1560,6 +1560,27 @@ impl Hooks for Mod {
         models::register(event.renderers);
     }
 
+    /// A mod dimension whose time stands still under its mod's own timeline is drawn at the time
+    /// the packer chose (`drawn_time`), as its fixed sky looks on Java; the clock is untouched.
+    fn sky_environment(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::SkyEnvironmentEvent) {
+        static DRAWN: std::sync::OnceLock<std::collections::HashMap<String, i64>> = std::sync::OnceLock::new();
+        let drawn = DRAWN.get_or_init(|| {
+            let config: Value = serde_json::from_str(CONFIG).unwrap_or_default();
+            config["java_dimensions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| Some((d["id"].as_str()?.to_owned(), d["shape"]["drawn_time"].as_i64()?)))
+                .collect()
+        });
+        if drawn.is_empty() {
+            return;
+        }
+        if let Some(time) = drawn.get(host.dimension()) {
+            event.day_time = event.day_time.div_euclid(24000) * 24000 + time;
+        }
+    }
+
     fn register_block_tint_sources(&self, _: &RegistrationContext, event: &mut mod_api::RegisterBlockTintSourcesEvent<'_>) {
         let Ok(config) = serde_json::from_str::<Value>(CONFIG) else {
             return;
