@@ -1960,8 +1960,27 @@ impl ItemPart for Placer {
 }
 
 /// A mouse button as Minecraft 26.3 numbers them (left is 1); Horizon's events count from 0.
+/// Horizon's modifier bits (GLFW's: shift 1, control 2, alt 4, super 8, caps lock 16, num lock 32)
+/// as Minecraft 26.3's `InputConstants` has them (a left and a right bit each: shift 3, control 192,
+/// alt 768, super 3072, num lock 4096, caps lock 8192).
+fn modifiers(horizon: &Value) -> u64 {
+    let bits = horizon.as_u64().unwrap_or(0);
+    [(1, 1), (2, 64), (4, 256), (8, 1024), (16, 8192), (32, 4096)]
+        .iter()
+        .filter(|(glfw, _)| bits & glfw != 0)
+        .map(|(_, minecraft)| minecraft)
+        .sum()
+}
+
+/// Horizon's button (GLFW's: left 0, right 1, middle 2) as Minecraft 26.3 counts them
+/// (`InputConstants`: left 1, middle 2, right 3, then 4.. for the rest).
 fn button(horizon: i32) -> i32 {
-    horizon + 1
+    match horizon {
+        0 => 1,
+        1 => 3,
+        2 => 2,
+        n => n + 1,
+    }
 }
 
 /// Input on the mods' screen, passed to it; `Flow::Cancel` when the screen is the mods'.
@@ -2191,35 +2210,35 @@ impl Hooks for Mod {
 
     fn screen_mouse_button_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
         let [x, y] = event.screen.mouse;
-        input(host, json!({ "input": "press", "x": x, "y": y, "button": button(event.button), "mods": event.modifiers }))
+        input(host, json!({ "input": "press", "x": x, "y": y, "button": button(event.button), "mods": modifiers(&json!(event.modifiers)) }))
     }
 
     fn screen_mouse_button_released_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseButtonReleasedPreEvent<'_>) -> Flow {
         let [x, y] = event.screen.mouse;
-        input(host, json!({ "input": "release", "x": x, "y": y, "button": button(event.button), "mods": event.modifiers }))
+        input(host, json!({ "input": "release", "x": x, "y": y, "button": button(event.button), "mods": modifiers(&json!(event.modifiers)) }))
     }
 
     fn screen_mouse_dragged_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
         let [x, y] = event.screen.mouse;
-        input(host, json!({ "input": "drag", "x": x, "y": y, "button": button(event.button), "mods": event.modifiers,
+        input(host, json!({ "input": "drag", "x": x, "y": y, "button": button(event.button), "mods": modifiers(&json!(event.modifiers)),
             "dx": event.delta[0], "dy": event.delta[1] }))
     }
 
     fn screen_mouse_scrolled_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
         let [x, y] = event.screen.mouse;
-        input(host, json!({ "input": "scroll", "x": x, "y": y, "dx": event.scroll[0], "dy": event.scroll[1], "mods": event.modifiers }))
+        input(host, json!({ "input": "scroll", "x": x, "y": y, "dx": event.scroll[0], "dy": event.scroll[1], "mods": modifiers(&json!(event.modifiers)) }))
     }
 
     fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
-        input(host, json!({ "input": "key", "name": event.key, "mods": event.modifiers }))
+        input(host, json!({ "input": "key", "name": event.key, "mods": modifiers(&json!(event.modifiers)) }))
     }
 
     fn screen_key_released_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyReleasedPreEvent<'_>) -> Flow {
-        input(host, json!({ "input": "key_release", "name": event.key, "mods": event.modifiers }))
+        input(host, json!({ "input": "key_release", "name": event.key, "mods": modifiers(&json!(event.modifiers)) }))
     }
 
     fn screen_char_typed_pre(&self, host: &dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
-        input(host, json!({ "input": "char", "codepoint": event.c as u32, "mods": event.modifiers }))
+        input(host, json!({ "input": "char", "codepoint": event.c as u32, "mods": modifiers(&json!(event.modifiers)) }))
     }
 
     /// The mods' blocks' tint sources, as the export read them from Minecraft's block colour table:

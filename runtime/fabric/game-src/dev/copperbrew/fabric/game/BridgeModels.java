@@ -60,6 +60,14 @@ public final class BridgeModels {
             Field models = EntityRendererProvider.Context.class.getDeclaredField("modelSet");
             models.setAccessible(true);
             models.set(made, net.minecraft.client.model.geom.EntityModelSet.vanilla());
+            // Renderers read the dispatcher's camera (name tags, distance): one with no camera,
+            // as Minecraft's is before a level is drawn, so name tags are left out.
+            Field dispatcher = EntityRendererProvider.Context.class.getDeclaredField("entityRenderDispatcher");
+            dispatcher.setAccessible(true);
+            dispatcher.set(made, dispatcher());
+            Field items = EntityRendererProvider.Context.class.getDeclaredField("itemModelResolver");
+            items.setAccessible(true);
+            items.set(made, Allocate.instance(NoHeldItems.class));
             Field resources = EntityRendererProvider.Context.class.getDeclaredField("resourceManager");
             resources.setAccessible(true);
             resources.set(made, new BridgeResources("assets"));
@@ -255,9 +263,106 @@ public final class BridgeModels {
             out.addProperty("texture", texture(renderer, state));
             out.addProperty("body", state.bodyRot);
         } catch (RuntimeException | LinkageError e) {
-            // Its renderer needs what the bridge lacks: the body keeps its last pose.
+            // Its renderer needs what the bridge lacks: the body keeps its last pose. Said once a type.
+            if (UNPOSED.add(twin.getType())) {
+                System.err.println("Copperbrew: " + BuiltInRegistries.ENTITY_TYPE.getKey(twin.getType())
+                        + " cannot be posed by its renderer: " + e);
+                StackTraceElement[] trace = e.getStackTrace();
+                for (int i = 0; i < Math.min(8, trace.length); i++) {
+                    System.err.println("    at " + trace[i]);
+                }
+            }
         }
     }
+
+    private static Dispatcher dispatcher;
+
+    /**
+     * The client's entity renderer dispatcher ({@code Minecraft.getEntityRenderDispatcher()}): the
+     * mods' screens ask it for a creature's renderer to show one (an inventory's preview). It has
+     * no camera, as Minecraft's has none before a level is drawn, so renderers leave name tags out.
+     */
+    static synchronized net.minecraft.client.renderer.entity.EntityRenderDispatcher dispatcher()
+            throws ReflectiveOperationException {
+        if (dispatcher == null) {
+            dispatcher = Allocate.instance(Dispatcher.class);
+        }
+        return dispatcher;
+    }
+
+    static final class Dispatcher extends net.minecraft.client.renderer.entity.EntityRenderDispatcher {
+        @SuppressWarnings("unused")
+        private Dispatcher() {
+            super(null, null, null, null, null, null, null, null, null, null, null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        /**
+         * A creature's renderer for a screen's preview of it. Horizon's screens cannot draw a
+         * creature yet ({@link BridgeGraphics#entity} leaves it out), so its state is only made,
+         * of the creature renderer's own kind, and not filled in from the creature (which would
+         * read the client's world: its light, its shadow).
+         */
+        @Override
+        @SuppressWarnings("unchecked")
+        public <T extends net.minecraft.world.entity.Entity> net.minecraft.client.renderer.entity.EntityRenderer<? super T, ?> getRenderer(T entity) {
+            try {
+                Preview preview = Allocate.instance(Preview.class);
+                preview.of = renderer(entity.getType());
+                return (net.minecraft.client.renderer.entity.EntityRenderer<? super T, ?>) (Object) preview;
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
+    static final class Preview extends net.minecraft.client.renderer.entity.EntityRenderer<
+            net.minecraft.world.entity.Entity, net.minecraft.client.renderer.entity.state.EntityRenderState> {
+        net.minecraft.client.renderer.entity.EntityRenderer<?, ?> of;
+
+        @SuppressWarnings("unused")
+        private Preview() {
+            super(null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public net.minecraft.client.renderer.entity.state.EntityRenderState createRenderState() {
+            return of != null ? of.createRenderState() : new net.minecraft.client.renderer.entity.state.EntityRenderState();
+        }
+
+        @Override
+        public void extractRenderState(net.minecraft.world.entity.Entity entity,
+                net.minecraft.client.renderer.entity.state.EntityRenderState state, float partialTick) {
+        }
+
+        @Override
+        protected void finalizeRenderState(net.minecraft.world.entity.Entity entity,
+                net.minecraft.client.renderer.entity.state.EntityRenderState state) {
+        }
+    }
+
+    /** Item models for the renderers: a creature's held items are not part of its posed model. */
+    static final class NoHeldItems extends net.minecraft.client.renderer.item.ItemModelResolver {
+        private NoHeldItems() {
+            super(null);
+        }
+
+        @Override
+        public void updateForTopItem(net.minecraft.client.renderer.item.ItemStackRenderState state,
+                net.minecraft.world.item.ItemStack stack, net.minecraft.world.item.ItemDisplayContext context,
+                net.minecraft.world.level.Level level, net.minecraft.world.entity.ItemOwner owner, int seed) {
+            state.clear();
+        }
+
+        @Override
+        public void appendItemLayers(net.minecraft.client.renderer.item.ItemStackRenderState state,
+                net.minecraft.world.item.ItemStack stack, net.minecraft.world.item.ItemDisplayContext context,
+                net.minecraft.world.level.Level level, net.minecraft.world.entity.ItemOwner owner, int seed) {
+        }
+    }
+
+    private static final java.util.Set<EntityType<?>> UNPOSED = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private static void walk(ModelPart part, List<Float> out) {
         out.add(part.x);

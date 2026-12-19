@@ -76,6 +76,10 @@ public final class BridgeClient {
         this.gui = Allocate.instance(StandInGui.class);
         this.listener = Allocate.instance(StandInListener.class);
         this.clientLevel = Allocate.instance(StandInLevel.class);
+        // Its level data, as a client world has (item tooltips ask it the difficulty).
+        var levelData = new ClientLevel.ClientLevelData(net.minecraft.world.Difficulty.NORMAL, false, false);
+        set(net.minecraft.world.level.Level.class, clientLevel, "levelData", levelData);
+        set(ClientLevel.class, clientLevel, "clientLevelData", levelData);
         this.narrator = Allocate.instance(StandInNarrator.class);
         minecraft.client = this;
         gui.client = this;
@@ -407,9 +411,25 @@ public final class BridgeClient {
         }
         mirror();
         BridgeGraphics graphics = BridgeGraphics.create(this, width, height, mouseX, mouseY);
-        screen.extractRenderStateWithTooltipAndSubtitles(graphics, mouseX, mouseY, delta);
+        try {
+            screen.extractRenderStateWithTooltipAndSubtitles(graphics, mouseX, mouseY, delta);
+        } catch (RuntimeException | LinkageError e) {
+            // Something of the client the bridge stands in for is missing: what the screen drew
+            // before it is shown rather than nothing, and the failure told once per screen.
+            graphics.unwind();
+            String key = screen.getClass().getName() + ": " + e;
+            if (FAILED_FRAMES.add(key)) {
+                System.err.println("Copperbrew: " + screen.getClass().getName() + " failed partway through drawing: " + e);
+                StackTraceElement[] trace = e.getStackTrace();
+                for (int i = 0; i < Math.min(8, trace.length); i++) {
+                    System.err.println("    at " + trace[i]);
+                }
+            }
+        }
         return graphics.ops();
     }
+
+    private static final Set<String> FAILED_FRAMES = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     void tick() {
         Screen screen = screen();
@@ -417,6 +437,9 @@ public final class BridgeClient {
             screen.tick();
         }
     }
+
+    private int lastPressButton = -1;
+    private long lastPressTime;
 
     /** Horizon's input on the open screen; true when the screen used it. */
     boolean input(JsonObject request) {
@@ -429,9 +452,17 @@ public final class BridgeClient {
         double y = number(request, "y");
         int button = (int) number(request, "button");
         int mods = (int) number(request, "mods");
+        if (Boolean.getBoolean("copperbrew.debug.use") && !"move".equals(kind)) {
+            System.err.println("Copperbrew input: " + kind + " button " + button + " at " + x + "," + y + " mods " + mods);
+        }
         return switch (kind) {
             case "press" -> {
-                boolean used = screen.mouseClicked(new MouseButtonEvent(x, y, new MouseButtonInfo(button, mods)), false);
+                // A double click as Minecraft's MouseHandler tells one: the same button again within 250 ms.
+                long now = System.currentTimeMillis();
+                boolean twice = button == lastPressButton && now - lastPressTime < 250;
+                lastPressButton = button;
+                lastPressTime = now;
+                boolean used = screen.mouseClicked(new MouseButtonEvent(x, y, new MouseButtonInfo(button, mods)), twice);
                 yield used;
             }
             case "release" -> screen.mouseReleased(new MouseButtonEvent(x, y, new MouseButtonInfo(button, mods)));
@@ -571,6 +602,15 @@ public final class BridgeClient {
         @Override
         public boolean isSameThread() {
             return true;
+        }
+
+        @Override
+        public net.minecraft.client.renderer.entity.EntityRenderDispatcher getEntityRenderDispatcher() {
+            try {
+                return BridgeModels.dispatcher();
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
         }
 
         @Override
@@ -786,6 +826,12 @@ public final class BridgeClient {
         private static Level server() {
             return net.minecraft.client.Minecraft.getInstance() instanceof StandInMinecraft m && m.client.serverPlayer != null
                     ? m.client.serverPlayer.level() : null;
+        }
+
+        @Override
+        public net.minecraft.world.Difficulty getDifficulty() {
+            Level server = server();
+            return server == null ? net.minecraft.world.Difficulty.NORMAL : server.getDifficulty();
         }
 
         @Override

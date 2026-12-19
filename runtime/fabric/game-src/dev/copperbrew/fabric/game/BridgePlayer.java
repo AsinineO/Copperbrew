@@ -255,7 +255,22 @@ public class BridgePlayer extends ServerPlayer {
         var tag = new net.minecraft.nbt.CompoundTag();
         tag.putString(FOREIGN, snbt);
         placeholder.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tag));
+        // Named as the item it stands for, wherever a screen shows its name (the language files
+        // have the other loader's mods' names too).
+        placeholder.set(net.minecraft.core.component.DataComponents.ITEM_NAME, foreignName(shownId(placeholder)));
         return placeholder;
+    }
+
+    /** The name of another loader's mods' item, by its id: its translation, else the id. */
+    static net.minecraft.network.chat.Component foreignName(String id) {
+        var key = net.minecraft.resources.Identifier.tryParse(id);
+        String translation = id;
+        if (key != null) {
+            String suffix = key.getNamespace() + "." + key.getPath().replace('/', '.');
+            var language = net.minecraft.locale.Language.getInstance();
+            translation = language.has("item." + suffix) || !language.has("block." + suffix) ? "item." + suffix : "block." + suffix;
+        }
+        return net.minecraft.network.chat.Component.translatableWithFallback(translation, id);
     }
 
     @Override

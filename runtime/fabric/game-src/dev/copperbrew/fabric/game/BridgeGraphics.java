@@ -71,6 +71,13 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
     }
 
     /** The frame's ops, the tooltip last. */
+    /** After a screen failed partway through a frame: its open clips closed, as drawing stopped. */
+    void unwind() {
+        while (!clips.isEmpty()) {
+            disableScissor();
+        }
+    }
+
     JsonArray ops() {
         if (tooltip != null) {
             ops.add(tooltip);
@@ -459,12 +466,43 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
         if (path.endsWith(".png")) {
             path = path.substring(0, path.length() - 4);
         }
-        o.addProperty("tex", texture.getNamespace() + ":" + path);
+        // Horizon names Minecraft's own textures without their namespace (gui/container/...).
+        o.addProperty("tex", "minecraft".equals(texture.getNamespace()) ? path : texture.getNamespace() + ":" + path);
         o.add("r", rect(x, y, w, h));
         o.add("uv", array(u, v));
         o.add("src", array(srcW, srcH));
         o.add("size", array(texW, texH));
         o.addProperty("c", color);
+    }
+
+    /**
+     * A part of a texture by fractions of it (Mantle's screens draw their backgrounds so): as a
+     * blit in the texture's own pixels, its size read from the file.
+     */
+    @Override
+    public void blit(Identifier texture, int x0, int y0, int x1, int y1, float u0, float u1, float v0, float v1) {
+        String path = texture.getPath();
+        if (path.startsWith("textures/")) {
+            path = path.substring("textures/".length());
+        }
+        if (path.endsWith(".png")) {
+            path = path.substring(0, path.length() - 4);
+        }
+        int[] size = BridgeAtlas.size(Identifier.fromNamespaceAndPath(texture.getNamespace(), path));
+        int texW = size[0];
+        int texH = size[2];
+        blit(null, texture, x0, y0, u0 * texW, v0 * texH, x1 - x0, y1 - y0,
+                Math.round((u1 - u0) * texW), Math.round((v1 - v0) * texH), texW, texH, 0xFFFFFFFF);
+    }
+
+    /**
+     * A creature shown in a screen (an inventory's preview): Horizon's screens have no way to draw
+     * one yet, so it is left out and the rest of the screen drawn.
+     */
+    @Override
+    public void entity(net.minecraft.client.renderer.entity.state.EntityRenderState state, float scale,
+            org.joml.Vector3fc translation, org.joml.Quaternionfc rotation, org.joml.Quaternionfc cameraAngle,
+            int x0, int y0, int x1, int y1) {
     }
 
     // --- items ---
@@ -572,20 +610,39 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
         tooltipOp(lines.stream().map(l -> BridgeText.of(l.getVisualOrderText())).toList(), x, y);
     }
 
+    // Container screens' item tooltips (AbstractContainerScreen.extractTooltip) come by these.
+    @Override
+    public void setTooltipForNextFrame(Font font, List<Component> lines, Optional<TooltipComponent> image, int x, int y,
+            Identifier background) {
+        setTooltipForNextFrame(font, lines, image, x, y);
+    }
+
+    @Override
+    public void setTooltipForNextFrame(Font font, List<Component> lines, Optional<TooltipComponent> image, int x, int y,
+            Identifier background, boolean focused) {
+        setTooltipForNextFrame(font, lines, image, x, y);
+    }
+
+    @Override
+    public void setTooltipForNextFrame(Font font, List<FormattedCharSequence> lines, Optional<TooltipComponent> image,
+            net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner positioner, int x, int y,
+            boolean focused, Identifier background) {
+        tooltipOp(lines.stream().map(BridgeText::of).toList(), x, y);
+    }
+
+    @Override
+    public void setTooltipForNextFrame(Font font, List<FormattedCharSequence> lines,
+            net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner positioner, int x, int y,
+            boolean focused) {
+        tooltipOp(lines.stream().map(BridgeText::of).toList(), x, y);
+    }
+
     @Override
     public void setTooltipForNextFrame(Font font, ItemStack stack, int x, int y) {
         var foreign = BridgePlayer.foreign(stack);
         if (foreign != null) {
             // Another loader's mods' item: its name, as the language files have it.
-            String id = BridgePlayer.shownId(stack);
-            var key = net.minecraft.resources.Identifier.tryParse(id);
-            String translation = id;
-            if (key != null) {
-                String suffix = key.getNamespace() + "." + key.getPath().replace('/', '.');
-                var language = net.minecraft.locale.Language.getInstance();
-                translation = language.has("item." + suffix) || !language.has("block." + suffix) ? "item." + suffix : "block." + suffix;
-            }
-            setTooltipForNextFrame(font, List.of(Component.translatableWithFallback(translation, id)), Optional.empty(), x, y);
+            setTooltipForNextFrame(font, List.of(BridgePlayer.foreignName(BridgePlayer.shownId(stack))), Optional.empty(), x, y);
             return;
         }
         setTooltipForNextFrame(font, net.minecraft.client.gui.screens.Screen.getTooltipFromItem(client.minecraft, stack),

@@ -167,6 +167,12 @@ Bugs found while testing, with what is known about each. Newest first.
   patched-class cache while the main process wrote it (classes failed to load after a front end
   rebuild). Helpers now keep their own structure folder and only read a finished class cache.
 
+- **Fixed (general): tiny birds were invisible; ravens, penguins and Tinkers' slimes did not
+  animate.** Their renderers worked out a name tag (reading the camera) and the held items (the
+  item model resolver), neither of which the bridge gave them; the pose failed and no texture
+  came. Renderers now get a dispatcher with no camera (as Minecraft's before a level is drawn,
+  so name tags are left out) and leave held items out. A renderer that still fails is logged once.
+
 ## Tinkers' Construct (NeoForge port for 26.3, 19 December 2026)
 
 The owner's jar is an unofficial port ("3.11.2.166-port26.3-alpha1", Mantle bundled inside). It
@@ -233,6 +239,36 @@ drawn with their own models, the part builder's screen opened with its own code.
   screen's queued close to the second; queued input now goes to the screen it was meant for.
 - **Fixed (general): mods' screens ticked once a frame** (about eight times too fast at 160 FPS);
   they now tick 20 times a second as on Java. Frames no longer save the mods' data each time.
+
+- **Fixed (general): right-click in every mod's menu acted as a middle click.** Minecraft 26.3
+  numbers mouse buttons left 1, middle 2, right 3; Horizon passes GLFW's left 0, right 1,
+  middle 2, and the bridge only added one. Right-click now splits a stack and places one item.
+- **Fixed (general): Ctrl and Alt reached mods' screens as Shift.** 26.3 keeps a left and a right
+  bit per modifier (Shift 3, Ctrl 192, Alt 768); Horizon's bits are now translated.
+- **Fixed (general): double-click never collected a stack** (the bridge always said "not a double
+  click"); it is now told as Minecraft's own mouse handler tells one, the same button within
+  250 ms.
+- **Fixed (general): no item tooltips in mods' container screens.** They use a tooltip call
+  (with a background and focus) the bridge did not handle; all four missing forms are handled.
+  Hovering a spawn egg also failed (the client's world had no level data); it now has some.
+- **Fixed (general): the tinker station drew nothing.** Its armour stand preview needs the
+  client's entity renderer dispatcher, which the bridge's stand-in client lacked. It now has one;
+  the preview itself is not drawn yet (Horizon's screens cannot draw a creature). A screen that
+  fails partway through a frame now shows what it drew before the failure, and the failure is
+  logged once.
+- **Fixed (general): the crafting station's background** (Minecraft's own crafting table texture)
+  was sent with a namespace Horizon does not use for its own textures.
+- **Fixed (general): names of the other loader's items** are now set on their placeholders, so
+  every screen shows them.
+- **Open: tool parts and tools are drawn grey.** Tinkers makes each material's textures with its
+  own code as it loads (a grey template recoloured by the material's palette); the bridge draws
+  the plain model, and Horizon draws items by id only, with no per-stack colour.
+- **Open (seen by the owner): items left in a crafting station are not shown on top of it** after
+  the menu closes, as Java shows them (its block entity renderer).
+- **Open: Horizon's `/give` does not know Tinkers' item components** (`tconstruct:material`).
+- **Open: the info panel of the part builder stays empty** where Java shows the material's stats.
+- **Watch: a crafting table appeared in the test inventory** between sessions (likely a save
+  rolled back after a forced stop); not reproduced.
 
 ## Fabric and NeoForge mods together (19 December 2026)
 
