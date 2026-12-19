@@ -81,6 +81,34 @@ Bugs found while testing, with what is known about each. Newest first.
 - **Mod-defined item components are left out** (`waystones:blank_scroll`, `waystones:description`,
   `waystones:return_scroll`): Horizon refuses component types it does not know.
 
+## Twilight Forest (NeoForge front end, 19 December 2026)
+
+- **No landmarks yet**: structures (hollow hills, towers, mazes, the Naga courtyard...) are mod
+  code and are not bridged. The terrain is not shaped around them, and features that avoid
+  landmarks see none.
+- **Twilight Forest's creatures do not spawn**: its 96 entity types are mod code. Horizon copies
+  only a few vanilla mob types, so a creatures design (Java runs them, Horizon shows them) is still
+  to do.
+- **The way in**: no portal yet. The test enters with
+  `/execute in twilightforest:twilight_forest run tp @s 0 120 0`.
+- **The sky and weather are vanilla's dusk**: Twilight Forest draws its own sky
+  (`neoforge:custom_skybox`) in client code.
+- **About 30 items and 31 blocks have no model** (trophies, skull candles, armour with trims,
+  chests): their models are drawn by Java code (special and animated item models).
+- **Mod-coded carvers run only in Twilight Forest chunks** (Java's generator carves them). Horizon
+  gets copies of the mod's biomes without those carvers, so the same biomes placed elsewhere have
+  no Twilight caves.
+- **A mod's replacements of vanilla placed features** (Twilight Forest's tall grass, ferns and
+  flower-forest flowers) are used only by the mod's own biomes. Vanilla's biomes keep vanilla's,
+  because a mod may not write in Minecraft's namespace.
+- **Damage types with a mod's own hurt effect** (`twilightforest:pinch`) use vanilla's default
+  effect. **Item rarities a mod added** use the template's rarity.
+- **Mod features in the Twilight Forest take about 65 ms each** on average, mostly waiting for the
+  single link to Java while chunks are built. That is the world-generation speed work, next.
+- **The feature placed in a chunk finds its dimension through the chunk the bridge built**: this
+  Horizon build does not tell features their dimension. A placed feature of a mod's own placement in
+  an ordinary level at the same chunk position as a built Twilight chunk would see Twilight biomes.
+
 ## Ristretto
 
 - **Rare crash on a cached start in plain mode**: tokio `rwlock.rs:441` "entered unreachable code",

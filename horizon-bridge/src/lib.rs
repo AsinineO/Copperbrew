@@ -29,6 +29,7 @@ const MARK: &str = "\u{1}cb ";
 /// whose code it runs.
 mod bridge_config;
 use bridge_config::CONFIG;
+mod dimensions;
 
 struct Link {
     _child: Child,
@@ -1015,7 +1016,10 @@ fn learn_block_names(r: &mut dyn Registrar, config: &Value) {
 /// A mod's own worldgen feature (a tree, a decoration): the packer points each feature whose
 /// settings use a kind of the mod's own at `copperbrew_bridge:java`, naming the feature, and
 /// Copperbrew places it from the mod's own file by the mod's own code.
-struct JavaFeature;
+struct JavaFeature {
+    /// A placed feature (its placement modifiers too), not a configured one.
+    placed: bool,
+}
 
 impl mod_api::FeatureType for JavaFeature {
     fn place(&self, context: &mut dyn mod_api::FeatureContext, origin: [i32; 3]) -> Result<bool, mod_api::FeatureError> {
@@ -1026,9 +1030,18 @@ impl mod_api::FeatureType for JavaFeature {
         // The mod's code draws from its own random, seeded from the one Horizon gave this
         // placement, so a world seed still decides every feature.
         let seed = context.random().next_long();
+        // The dimension: Horizon names it to some features; else the mod dimension whose biomes
+        // the feature's spot has (a mod dimension's biomes are its mod's own).
+        let dimension = context.dimension().map(str::to_owned).or_else(|| {
+            if self.placed { dimensions::dimension_of_chunk(origin[0] >> 4, origin[2] >> 4) } else { None }
+        });
+        let world_seed = context.seed();
         let started = std::time::Instant::now();
         let mut blocks = FeatureBlocks(context);
-        let answer = call_level(&mut blocks, json!({ "op": "feature", "feature": feature, "at": origin, "seed": seed }));
+        let answer = call_level(&mut blocks, json!({
+            "op": "feature", "feature": feature, "at": origin, "seed": seed, "placed": self.placed,
+            "dim": dimension, "world_seed": world_seed,
+        }));
         // The feature's writes come back together with its answer: made here, in its order.
         if let Some(writes) = answer.as_ref().and_then(|a| a["writes"].as_array()) {
             for w in writes {
@@ -1402,10 +1415,16 @@ impl Hooks for Mod {
         log(&format!("{placed} block items and {used} blocks bridged; {behaving} run their own ticks and shape updates"));
         declare_biome_regions(r, &config);
         learn_block_names(r, &config);
+        dimensions::register(r, &config);
         r.register_feature_type(
             "java",
             vec![mod_api::DatapackField::required("feature", mod_api::DatapackFieldKind::Identifier)],
-            JavaFeature,
+            JavaFeature { placed: false },
+        );
+        r.register_feature_type(
+            "java_placed",
+            vec![mod_api::DatapackField::required("feature", mod_api::DatapackFieldKind::Identifier)],
+            JavaFeature { placed: true },
         );
         let _ = LINK.set(Mutex::new(start(&config)));
     }

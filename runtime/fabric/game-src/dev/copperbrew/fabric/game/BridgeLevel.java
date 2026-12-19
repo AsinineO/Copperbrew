@@ -65,6 +65,14 @@ public class BridgeLevel extends ServerLevel {
         return level;
     }
 
+    /** The world's seed, as Horizon's requests name it (world generation asks with it). */
+    static volatile long seed;
+
+    @Override
+    public long getSeed() {
+        return seed;
+    }
+
     @Override
     public BlockState getBlockState(BlockPos pos) {
         // Read from a copy of the block's section, fetched once per request in one question and

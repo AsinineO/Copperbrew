@@ -37,6 +37,14 @@ public final class NeoMain {
         sources.sort(java.util.Comparator.comparingInt(p -> p.toString().contains("minecraft-client-patched") ? 0
                 : p.toString().contains("neoforge-") ? 1 : 2));
         dev.copperbrew.fabric.game.BridgeResources.useSources(sources);
+        String probe = System.getProperty("copperbrew.probe.dimension");
+        if (probe != null) {
+            try {
+                probeDimension(probe);
+            } catch (Exception | LinkageError e) {
+                e.printStackTrace(System.out);
+            }
+        }
         String export = System.getProperty("copperbrew.horizon.export");
         if (export != null && !export.isBlank()) {
             long t = System.nanoTime();
@@ -52,8 +60,49 @@ public final class NeoMain {
         }
     }
 
+    /** A check from the command line: asks the bridge for chunks of a mod dimension and prints the answers' size. */
+    private static void probeDimension(String dimension) throws Exception {
+        StringBuilder lines = new StringBuilder();
+        for (int i = 0; i < 4; i++) {
+            lines.append("{\"op\":\"chunk\",\"dim\":\"").append(dimension).append("\",\"seed\":12345,\"x\":").append(i)
+                    .append(",\"z\":0}\n");
+            lines.append("{\"op\":\"biomes\",\"dim\":\"").append(dimension).append("\",\"seed\":12345,\"qx\":").append(i * 4)
+                    .append(",\"qz\":0,\"size\":16}\n");
+        }
+        java.io.ByteArrayOutputStream answers = new java.io.ByteArrayOutputStream();
+        long t = System.nanoTime();
+        serve(new java.io.ByteArrayInputStream(lines.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                new java.io.PrintStream(answers, true, java.nio.charset.StandardCharsets.UTF_8));
+        System.out.println("probe: 4 chunks and their biomes in " + (System.nanoTime() - t) / 1_000_000 + " ms");
+        for (String line : answers.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+            if (!line.startsWith("{")) {
+                System.out.println("probe line: " + line);
+                continue;
+            }
+            var answer = com.google.gson.JsonParser.parseString(line).getAsJsonObject();
+            if (answer.has("sections")) {
+                java.util.Set<String> blocks = new java.util.TreeSet<>();
+                answer.getAsJsonArray("sections").forEach(e -> e.getAsJsonObject().getAsJsonArray("palette")
+                        .forEach(n -> blocks.add(n.getAsString().replaceAll("\\[.*", ""))));
+                System.out.println("probe chunk: " + answer.getAsJsonArray("sections").size() + " sections, blocks " + blocks);
+            } else {
+                System.out.println("probe answer: " + (line.length() > 300 ? line.substring(0, 300) + "..." : line));
+            }
+        }
+    }
+
     /** Serves Horizon's bridge until it closes, with the mods loaded as {@link #main} left them. */
     public static void serve(java.io.InputStream in, java.io.PrintStream out) throws Exception {
+        // NeoForge's mods find the running server through ServerLifecycleHooks: the bridge's is it.
+        dev.copperbrew.fabric.game.Bridge.serverCreated = server -> {
+            try {
+                var field = net.neoforged.neoforge.server.ServerLifecycleHooks.class.getDeclaredField("currentServer");
+                field.setAccessible(true);
+                field.set(null, server);
+            } catch (ReflectiveOperationException e) {
+                System.err.println("Copperbrew: the running server not recorded for NeoForge's mods: " + e);
+            }
+        };
         dev.copperbrew.fabric.game.Bridge.serve(in, out);
     }
 

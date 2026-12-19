@@ -118,6 +118,7 @@ public final class HorizonExport {
             RegistryAccess.Frozen world = net.minecraft.resources.RegistryDataLoader
                     .load(data, lookups, net.minecraft.resources.RegistryDataLoader.WORLD_REGISTRIES, Runnable::run).join();
             worldRegistries = world;
+            dataLookups = java.util.stream.Stream.concat(lookups.stream(), world.listRegistries()).toList();
             lookup = net.minecraft.core.HolderLookup.Provider.create(
                     java.util.stream.Stream.concat(builtIn.listRegistries(), world.listRegistries()));
             // The reloadable data registries too (block transformers...), which items' components name.
@@ -392,6 +393,30 @@ public final class HorizonExport {
     /** The data-defined registries read from the mods' packs (biomes, features...), once bound. */
     private static RegistryAccess.Frozen worldRegistries;
 
+    /** The built-in registries with their tags and the data-defined ones, for loading more data. */
+    private static List<net.minecraft.core.HolderLookup.RegistryLookup<?>> dataLookups;
+
+    private static RegistryAccess.Frozen dimensions;
+
+    /**
+     * The level stems (dimensions) in vanilla's and the mods' data, loaded as a server loads them
+     * ({@code RegistryDataLoader.DIMENSION_REGISTRIES}), on first use.
+     */
+    static synchronized net.minecraft.core.Registry<net.minecraft.world.level.dimension.LevelStem> levelStems() {
+        if (dimensions == null) {
+            bindComponents(new ArrayList<>());
+            dimensions = net.minecraft.resources.RegistryDataLoader.load(new BridgeResources("data"), dataLookups,
+                    net.minecraft.resources.RegistryDataLoader.DIMENSION_REGISTRIES, Runnable::run).join();
+        }
+        return dimensions.lookupOrThrow(net.minecraft.core.registries.Registries.LEVEL_STEM);
+    }
+
+    /** Every registry loaded from the data, built-in and data-defined, once bound. */
+    static synchronized RegistryAccess.Frozen dataRegistries() {
+        bindComponents(new ArrayList<>());
+        return registries;
+    }
+
     private static net.minecraft.server.ReloadableServerRegistries.Holder loot;
 
     /**
@@ -496,6 +521,11 @@ public final class HorizonExport {
         }
         root.add("block_properties", properties);
         root.add("block_tints", blockTints());
+        try {
+            root.add("java_dimensions", BridgeDimensions.describe(warnings));
+        } catch (RuntimeException | LinkageError e) {
+            warnings.add("the mods' dimensions not read: " + e);
+        }
         JsonArray mc = new JsonArray();
         modComponents.forEach(mc::add);
         root.add("mod_component_types_left_out", mc);

@@ -49,10 +49,38 @@ public class BridgeServer extends DedicatedServer {
         set(server, "savedDataStorage", server.storage);
         server.players = BridgePlayerList.create(bridge, server, folder);
         server.scoreboard = new net.minecraft.server.ServerScoreboard(server);
+        server.folder = folder;
         Field levelServer = ServerLevel.class.getDeclaredField("server");
         levelServer.setAccessible(true);
         levelServer.set(overworld, server);
         return server;
+    }
+
+    /** The bridge's data folder: Copperbrew's own, then the open world's copperbrew/. */
+    private Path folder;
+
+    private net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager templates;
+
+    /**
+     * The structure templates (the {@code .nbt} pieces in the mods' and Minecraft's data, and the
+     * ones the world saved), as a server keeps them; made on first use. The world's saved ones are
+     * kept in the bridge's folder ({@code <world>/copperbrew/structures/generated}).
+     */
+    @Override
+    public synchronized net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager getStructureTemplateManager() {
+        if (templates == null) {
+            try {
+                Path base = folder.resolve("structures");
+                Files.createDirectories(base);
+                var access = net.minecraft.world.level.storage.LevelStorageSource.createDefault(base).createAccess("world");
+                templates = new net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager(
+                        new BridgeResources("data"), access, DataFixers.getDataFixer(),
+                        net.minecraft.core.registries.BuiltInRegistries.BLOCK);
+            } catch (Exception e) {
+                throw new IllegalStateException("structure templates not set up", e);
+            }
+        }
+        return templates;
     }
 
     private static void set(Object target, String name, Object value) throws ReflectiveOperationException {
@@ -77,6 +105,8 @@ public class BridgeServer extends DedicatedServer {
         storage = new SavedDataStorage(data, DataFixers.getDataFixer(), registries);
         set(this, "savedDataStorage", storage);
         sequences = null;
+        this.folder = folder;
+        templates = null;
     }
 
     /**

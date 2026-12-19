@@ -31,6 +31,14 @@ final class BridgeChunk extends LevelChunk {
         BridgeClient.set(net.minecraft.world.level.chunk.ChunkAccess.class, chunk, "sections",
                 new LevelChunkSection[level.getSectionsCount()]);
         BridgeClient.set(LevelChunk.class, chunk, "level", level);
+        // The chunk's own lists, empty, as a constructed chunk's start: structure starts and
+        // references (structures are not bridged yet, so none touch it), pending block entities
+        // and heightmaps (heights are Horizon's, see getHeight).
+        for (String map : new String[] {"structureStarts", "structureReferences", "pendingBlockEntities", "blockEntities"}) {
+            BridgeClient.set(net.minecraft.world.level.chunk.ChunkAccess.class, chunk, map, new java.util.HashMap<>());
+        }
+        BridgeClient.set(net.minecraft.world.level.chunk.ChunkAccess.class, chunk, "heightmaps",
+                new java.util.EnumMap<>(net.minecraft.world.level.levelgen.Heightmap.Types.class));
         return chunk;
     }
 

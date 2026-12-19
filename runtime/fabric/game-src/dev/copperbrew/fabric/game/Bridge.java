@@ -61,7 +61,16 @@ public final class Bridge {
         String folder = System.getProperty("copperbrew.bridge.data",
                 System.getProperty("copperbrew.gameDir", ".") + "/copperbrew-bridge");
         this.server = BridgeServer.create(this, level, java.nio.file.Path.of(folder), lookup);
+        if (serverCreated != null) {
+            serverCreated.accept(server);
+        }
     }
+
+    /**
+     * Told the bridge's server once it exists: a loader front end records it where the mods look
+     * for the running server (NeoForge's {@code ServerLifecycleHooks.getCurrentServer()}).
+     */
+    public static java.util.function.Consumer<net.minecraft.server.MinecraftServer> serverCreated;
 
     /** Serves Horizon until stdin closes. */
     public static void serve(InputStream in, PrintStream out) throws Exception {
@@ -94,6 +103,8 @@ public final class Bridge {
                 case "bonemeal_success" -> bonemealSuccess(request, done);
                 case "bonemeal" -> bonemeal(request, done);
                 case "feature" -> feature(request, done);
+                case "chunk" -> BridgeDimensions.chunk(request, done);
+                case "biomes" -> BridgeDimensions.biomes(request, done);
                 case "world" -> {
                     // A world opened: the mods' data and block entities follow its folder.
                     java.nio.file.Path folder = java.nio.file.Path.of(request.get("dir").getAsString());
@@ -272,9 +283,15 @@ public final class Bridge {
      */
     private void feature(JsonObject request, JsonObject done) {
         var id = net.minecraft.resources.Identifier.parse(request.get("feature").getAsString());
-        var feature = HorizonExport.registries().lookupOrThrow(net.minecraft.core.registries.Registries.FEATURE)
-                .getValue(id);
-        if (feature == null) {
+        boolean placedFeature = request.has("placed") && request.get("placed").getAsBoolean();
+        var feature = placedFeature ? null : HorizonExport.registries()
+                .lookupOrThrow(net.minecraft.core.registries.Registries.FEATURE).getValue(id);
+        var placed = placedFeature ? HorizonExport.registries()
+                .lookupOrThrow(net.minecraft.core.registries.Registries.PLACED_FEATURE).getValue(id) : null;
+        BridgeDimensions.enter(request.has("dim") && !request.get("dim").isJsonNull() ? request.get("dim").getAsString() : null,
+                request.has("world_seed") && !request.get("world_seed").isJsonNull() ? request.get("world_seed").getAsLong() : 0L);
+        var generator = BridgeDimensions.currentGenerator() != null ? BridgeDimensions.currentGenerator() : level.generator();
+        if (feature == null && placed == null) {
             problems.add("no feature " + id);
             done.addProperty("placed", false);
             return;
@@ -287,7 +304,10 @@ public final class Bridge {
         try {
             BlockPos at = pos(request.getAsJsonArray("at"));
             BridgeRegion region = BridgeRegion.create(level, at, featureRandom);
-            done.addProperty("placed", feature.place(region, level.generator(), featureRandom, at));
+            // A placed feature runs its placement too (a mod's own placement modifiers), from the
+            // chunk's corner, as a biome's decoration does.
+            done.addProperty("placed", placed != null ? new net.minecraft.world.level.levelgen.placement.FeaturePlacer(region, generator).placeWithBiomeCheck(placed, featureRandom, at)
+                    : feature.place(region, generator, featureRandom, at));
             done.add("writes", featureWrites);
             done.addProperty("java_us", (System.nanoTime() - started) / 1000);
             done.addProperty("asks", asks - asked);

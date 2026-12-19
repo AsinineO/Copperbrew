@@ -89,7 +89,7 @@ def java_features(jar, mod):
         for name in z.namelist():
             parts = name.split("/")
             if (len(parts) < 5 or parts[0] != "data" or parts[2:4] != ["worldgen", "feature"]
-                    or not name.endswith(".json")):
+                    or not name.endswith(".json") or parts[1] in ("minecraft", "c")):
                 continue
             try:
                 value = json.loads(z.read(name).decode("utf-8"))
@@ -100,7 +100,227 @@ def java_features(jar, mod):
                 write_json(mod / "data" / parts[1] / "worldgen" / "feature" / f"{path}.json",
                            {"type": "copperbrew_bridge:java", "feature": f"{parts[1]}:{path}"})
                 count += 1
+        # A placed feature whose placement uses a modifier of a mod's own: the whole placed
+        # feature (placement and feature) runs in Copperbrew, from the chunk's corner.
+        for name in z.namelist():
+            parts = name.split("/")
+            if (len(parts) < 5 or parts[0] != "data" or parts[2:4] != ["worldgen", "placed_feature"]
+                    or not name.endswith(".json")):
+                continue
+            try:
+                value = json.loads(z.read(name).decode("utf-8"))
+            except ValueError:
+                continue
+            placement = value.get("placement", []) if isinstance(value, dict) else []
+            if any(":" in t and not t.startswith("minecraft:") for t in kinds(placement, set())):
+                path = "/".join(parts[4:])[:-len(".json")]
+                java = {"feature": {"type": "copperbrew_bridge:java_placed", "feature": f"{parts[1]}:{path}"},
+                        "placement": []}
+                if parts[1] in ("minecraft", "c"):
+                    # A mod's replacement of a vanilla feature: a mod may not write in Minecraft's
+                    # namespace, so the Java-run copy is the bridge's, and the mods' biomes name it.
+                    write_json(mod / "data" / "copperbrew_bridge" / "worldgen" / "placed_feature" / "java"
+                               / parts[1] / f"{path}.json", java)
+                    PLACED_REDIRECTS[f"{parts[1]}:{path}"] = f"copperbrew_bridge:java/{parts[1]}/{path}"
+                else:
+                    write_json(mod / "data" / parts[1] / "worldgen" / "placed_feature" / f"{path}.json", java)
+                count += 1
     return count
+
+
+# Placed features of Minecraft's namespace a mod replaced with placement of its own, and the
+# bridge's Java-run copy that the mods' biomes name instead.
+PLACED_REDIRECTS = {}
+
+
+class JarData:
+    """The data files of the mods' jars, read on demand, the later jar's file winning."""
+
+    def __init__(self, jars):
+        self.jars = [zipfile.ZipFile(j) for j in jars]
+
+    def read(self, path):
+        for z in reversed(self.jars):
+            try:
+                return json.loads(z.read(path).decode("utf-8"))
+            except KeyError:
+                continue
+        return None
+
+
+def namespace(text):
+    return text.split(":", 1)[0] if ":" in text else "minecraft"
+
+
+def uses_mod_code(value, data, seen=None):
+    """Whether world generation JSON names a kind of a mod's own anywhere, following references to
+    the mods' density functions."""
+    seen = set() if seen is None else seen
+    if isinstance(value, dict):
+        kind = value.get("type")
+        if isinstance(kind, str) and namespace(kind) != "minecraft":
+            return True
+        return any(uses_mod_code(v, data, seen) for k, v in value.items() if k != "type")
+    if isinstance(value, list):
+        return any(uses_mod_code(v, data, seen) for v in value)
+    if isinstance(value, str) and ":" in value and namespace(value) != "minecraft" and value not in seen:
+        seen.add(value)
+        ns, path = value.split(":", 1)
+        referenced = data.read(f"data/{ns}/worldgen/density_function/{path}.json")
+        return referenced is not None and uses_mod_code(referenced, data, seen)
+    return False
+
+
+def without_mod_code(value, data):
+    """Density JSON with every node of a mod's own (and every mod density function) as 0: what
+    Horizon reads it for (the noise settings' heights) when the mod's generator makes the terrain."""
+    if isinstance(value, dict):
+        kind = value.get("type")
+        if isinstance(kind, str) and namespace(kind) != "minecraft":
+            return 0.0
+        return {k: without_mod_code(v, data) for k, v in value.items()}
+    if isinstance(value, list):
+        return [without_mod_code(v, data) for v in value]
+    if isinstance(value, str) and ":" in value and namespace(value) != "minecraft":
+        return 0.0
+    return value
+
+
+def biomes_without_mod_carvers(jars, mod):
+    """Copies of the mods' biomes without the carvers of a mod's own kind, which Horizon cannot run
+    (in a mod's dimension the mod's generator carves them), and naming the bridge's copies of
+    vanilla features a mod replaced (PLACED_REDIRECTS); answers how many biomes changed."""
+    data = JarData(jars)
+    changed = 0
+    for z in data.jars:
+        for name in z.namelist():
+            parts = name.split("/")
+            if len(parts) < 5 or parts[0] != "data" or parts[2:4] != ["worldgen", "biome"] or not name.endswith(".json"):
+                continue
+            biome = data.read(name)
+            if not isinstance(biome, dict) or parts[1] in ("minecraft", "c"):
+                continue
+            features = biome.get("features")
+            if isinstance(features, list) and PLACED_REDIRECTS:
+                renamed = [[PLACED_REDIRECTS.get(f, f) if isinstance(f, str) else f for f in step]
+                           if isinstance(step, list) else step for step in features]
+                if renamed != features:
+                    biome = dict(biome)
+                    biome["features"] = renamed
+                    write_json(mod / name, biome)
+                    changed += 1
+            carvers = biome.get("carvers")
+            if carvers is None or (isinstance(carvers, str) and carvers.startswith("#")):
+                continue
+            listed = [carvers] if isinstance(carvers, str) else carvers if isinstance(carvers, list) else []
+
+            def runs_here(carver):
+                if not isinstance(carver, str):
+                    return not uses_mod_code(carver, data)
+                if namespace(carver) == "minecraft":
+                    return True
+                ns, path = carver.split(":", 1)
+                found = data.read(f"data/{ns}/worldgen/carver/{path}.json")
+                return found is not None and not uses_mod_code(found, data)
+
+            kept = [c for c in listed if runs_here(c)]
+            if len(kept) != len(listed):
+                biome = dict(biome)
+                biome["carvers"] = kept
+                write_json(mod / name, biome)
+                changed += 1
+    return changed
+
+
+def damage_types_with_vanilla_effects(jars, mod):
+    """Copies of the mods' damage types whose `effects` is a value their mod added to Minecraft's
+    list (NeoForge's enum extensions), which Horizon refuses, with vanilla's default (hurt)."""
+    data = JarData(jars)
+    changed = 0
+    for z in data.jars:
+        for name in z.namelist():
+            parts = name.split("/")
+            if len(parts) < 4 or parts[0] != "data" or parts[2] != "damage_type" or not name.endswith(".json"):
+                continue
+            damage = data.read(name)
+            effects = damage.get("effects") if isinstance(damage, dict) else None
+            if isinstance(effects, str) and ":" in effects:
+                damage = dict(damage)
+                del damage["effects"]
+                write_json(mod / name, damage)
+                changed += 1
+    return changed
+
+
+def java_dimensions(export, jars, mod):
+    """Points each mod dimension whose generation uses code of its mod at Copperbrew's generator
+    (the mod's own, run in Copperbrew) and a biome source of its own; the rest Horizon generates.
+    Answers what the bridge registers."""
+    data = JarData(jars)
+    out = []
+    for d in export.get("java_dimensions", []):
+        ns, path = d["id"].split(":", 1)
+        stem = data.read(f"data/{ns}/dimension/{path}.json")
+        if not stem or not isinstance(stem.get("generator"), dict):
+            continue
+        generator = stem["generator"]
+        settings = generator.get("settings")
+        if isinstance(settings, str) and namespace(settings) != "minecraft":
+            sns, spath = settings.split(":", 1)
+            settings = data.read(f"data/{sns}/worldgen/noise_settings/{spath}.json")
+        if not uses_mod_code(generator, data) and not uses_mod_code(settings, data):
+            continue
+        if isinstance(settings, dict):
+            settings = dict(settings)
+            for key in ("noise_router", "aquifers"):
+                if key in settings:
+                    settings[key] = without_mod_code(settings[key], data)
+            for key in ("material_rule", "surface_rule"):
+                if key in settings and uses_mod_code(settings[key], data):
+                    settings[key] = {"type": "minecraft:sequence", "sequence": []}
+        elif settings is None:
+            settings = "minecraft:overworld"
+        source = f"java/{ns}/{path}"
+        # Horizon reads noise settings only from its prepared set (vanilla's): with the terrain the
+        # mod's own, it needs them only to run the features, so vanilla's Overworld settings stand
+        # in, and the level's real sea level and build range go with the dimension.
+        settings_name = settings if isinstance(settings, str) and namespace(settings) == "minecraft" \
+            else "minecraft:overworld"
+        # The level's shape and rules, from the mod's own dimension type.
+        kind = stem.get("type")
+        dimension_type = kind if isinstance(kind, dict) else None
+        if isinstance(kind, str):
+            tns, tpath = kind.split(":", 1) if ":" in kind else ("minecraft", kind)
+            dimension_type = data.read(f"data/{tns}/dimension_type/{tpath}.json")
+        dimension_type = dimension_type or {}
+        attributes = dimension_type.get("attributes", {})
+        shape = {k: dimension_type[k] for k in (
+            "min_y", "height", "logical_height", "has_skylight", "has_ceiling", "has_fixed_time",
+            "has_ender_dragon_fight", "coordinate_scale", "ambient_light", "infiniburn",
+            "monster_spawn_block_light_limit") if k in dimension_type}
+        light = dimension_type.get("monster_spawn_light_level")
+        if isinstance(light, int):
+            shape["monster_spawn_light_level"] = [light, light]
+        elif isinstance(light, dict) and "min_inclusive" in light:
+            shape["monster_spawn_light_level"] = [light["min_inclusive"], light["max_inclusive"]]
+        for attribute, key in (("minecraft:gameplay/sky_light_level", "sky_light_level"),
+                               ("minecraft:gameplay/can_start_raid", "can_start_raid"),
+                               ("minecraft:gameplay/piglins_zombify", "piglins_zombify"),
+                               ("minecraft:gameplay/water_evaporates", "water_evaporates"),
+                               ("minecraft:gameplay/fast_lava", "fast_lava"),
+                               ("minecraft:gameplay/respawn_anchor_works", "respawn_anchor_works"),
+                               ("minecraft:visual/cloud_height", "cloud_height")):
+            if attribute in attributes:
+                shape[key] = attributes[attribute]
+        bed = attributes.get("minecraft:gameplay/bed_rule", {})
+        for field, key in (("can_sleep", "bed_can_sleep"), ("can_set_spawn", "bed_can_set_spawn")):
+            if isinstance(bed.get(field), str):
+                shape[key] = bed[field]
+        if isinstance(settings, dict) and "sea_level" in settings:
+            shape["sea_level"] = settings["sea_level"]
+        out.append({"id": d["id"], "biome_source": source, "possible_biomes": d.get("possible_biomes", []),
+                    "noise_settings": settings_name, "shape": shape})
+    return out
 
 
 def write_json(path, value):
@@ -123,12 +343,17 @@ def enable(home, mod_id, on=True):
 BRIDGE_SOURCE = Path(__file__).resolve().parent.parent / "horizon-bridge"
 
 
-def install_bridge(home, export, command):
-    """Copies the native bridge mod into the instance with its bridge_config.rs, and turns it on."""
+def copy_bridge(home):
+    """Copies the native bridge mod's source into the instance, answering its folder."""
     target = home / "horizon-native-mods" / "copperbrew_bridge"
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(BRIDGE_SOURCE, target, ignore=shutil.ignore_patterns(".horizon", "target", "bridge_config.rs"))
+    return target
+
+
+def install_bridge(home, target, export, command):  # noqa: C901
+    """Writes the bridge's bridge_config.rs for this instance, and turns it on."""
     work = home / "copperbrew"
     work.mkdir(exist_ok=True)
     block_items = sorted([b["id"] for b in export.get("blocks", []) if b.get("item")]
@@ -145,6 +370,7 @@ def install_bridge(home, export, command):
     (work / "block_tints.json").write_text(json.dumps(export.get("block_tints", {})), encoding="utf-8")
     config = json.dumps({"command": command, "dir": str(work), "placed_by": block_items, "blocks": blocks,
                          "own_behaviour": own_behaviour,
+                         "java_dimensions": export.get("bridge_dimensions", []),
                          "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
                          "block_tints": "block_tints.json"},
                         indent=2)
@@ -174,10 +400,16 @@ def main():
     export = json.loads(Path(args.export).read_text(encoding="utf-8"))
     properties = None if args.properties == "all" else set(args.properties.split(","))
     home = Path(args.instance)
-    mod = home / "horizon-mods" / args.id
-    if mod.exists():
-        shutil.rmtree(mod)
-    mod.mkdir(parents=True)
+    content = home / "horizon-mods" / args.id
+    if content.exists():
+        shutil.rmtree(content)
+    if args.bridge:
+        # One Horizon mod: the bridge carries the content too, as Horizon lets one mod only own a
+        # namespace, and the bridge's code (dimensions, load conditions) must be in the mods' ones.
+        mod = copy_bridge(home)
+    else:
+        mod = content
+        mod.mkdir(parents=True)
 
     counts = {}
     for kind, folder in (("blocks", "block"), ("items", "item"), ("creative_tabs", "creative_tab")):
@@ -214,7 +446,27 @@ def main():
                     write_json(mod / path, data)
                     counts["conditions"] = counts.get("conditions", 0) + 1
 
-    namespaces = [ns for ns in export.get("namespaces", []) if ns != args.id]
+    counts["biomes"] = biomes_without_mod_carvers(args.jar, mod)
+    counts["damage_types"] = damage_types_with_vanilla_effects(args.jar, mod)
+    if args.bridge:
+        export["bridge_dimensions"] = java_dimensions(export, args.jar, mod)
+        counts["dimensions"] = len(export["bridge_dimensions"])
+
+    namespaces = [ns for ns in export.get("namespaces", []) if ns != args.id and ns != "copperbrew_bridge"]
+    jar_lines = []
+    for jar_id, version, digest in jars:
+        jar_lines += ["", "[[jar]]", f"id = {toml_string(jar_id)}", f"version = {toml_string(version)}",
+                      f"sha512 = {toml_string(digest)}"]
+    namespace_line = "namespaces = [" + ", ".join(toml_string(ns) for ns in namespaces) + "]"
+    if args.bridge:
+        manifest = (mod / "horizon-mod.toml").read_text(encoding="utf-8").splitlines()
+        at = next(i for i, line in enumerate(manifest) if line.startswith("["))
+        manifest = manifest[:at] + [namespace_line, ""] + manifest[at:] + jar_lines
+        (mod / "horizon-mod.toml").write_text("\n".join(manifest) + "\n", encoding="utf-8", newline="\n")
+        enable(home, args.id, on=False)
+        for other in args.disable:
+            enable(home, other, on=False)
+        install_bridge(home, mod, export, json.loads(args.bridge))
     lines = [
         f"id = {toml_string(args.id)}",
         'name = "Mods through Copperbrew"',
@@ -224,23 +476,20 @@ def main():
         'api = "0.2"',
         'side = "both"',
         'capabilities = ["registries"]',
-        "namespaces = [" + ", ".join(toml_string(ns) for ns in namespaces) + "]",
-    ]
-    for jar_id, version, digest in jars:
-        lines += ["", "[[jar]]", f"id = {toml_string(jar_id)}", f"version = {toml_string(version)}",
-                  f"sha512 = {toml_string(digest)}"]
-    (mod / "horizon-mod.toml").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-
-    enable(home, args.id)
-    for other in args.disable:
-        enable(home, other, on=False)
-    if args.bridge:
-        install_bridge(home, export, json.loads(args.bridge))
+        namespace_line,
+    ] + jar_lines
+    if not args.bridge:
+        (mod / "horizon-mod.toml").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        enable(home, args.id)
+        for other in args.disable:
+            enable(home, other, on=False)
 
     print(f"{mod}: {counts.get('blocks', 0)} blocks, {counts.get('items', 0)} items, "
           f"{counts.get('creative_tabs', 0)} creative tabs, {len(jars)} jar layers, "
           f"{counts.get('java_features', 0)} features placed by the mods' own code, "
-          f"{counts.get('conditions', 0)} conditional data files answered by the mods")
+          f"{counts.get('conditions', 0)} conditional data files answered by the mods, "
+          f"{counts.get('dimensions', 0)} dimensions generated by the mods' own code, "
+          f"{counts.get('biomes', 0)} biomes without carvers of the mods' own kinds")
     left = export.get("mod_component_types_left_out", [])
     if left:
         print("component types the mods registered, left out until the behaviour bridge: " + ", ".join(left))
