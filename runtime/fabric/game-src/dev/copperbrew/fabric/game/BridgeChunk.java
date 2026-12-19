@@ -84,6 +84,15 @@ final class BridgeChunk extends LevelChunk {
         return bridgeLevel.getHeight(type, (getPos().x() << 4) + (x & 15), (getPos().z() << 4) + (z & 15)) - 1;
     }
 
+    /** Forgets the copy of the section at section Y {@code sectionY}: Horizon changed it. */
+    void forgetSection(int sectionY) {
+        LevelChunkSection[] sections = super.getSections();
+        int index = sectionY - bridgeLevel.getMinSectionY();
+        if (index >= 0 && index < sections.length) {
+            sections[index] = null;
+        }
+    }
+
     /** Keeps a copied section current after a write: {@code state} null forgets it. */
     void written(BlockPos pos, BlockState state) {
         LevelChunkSection[] sections = super.getSections();

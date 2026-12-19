@@ -106,6 +106,7 @@ public final class Bridge {
                 case "chunk" -> BridgeDimensions.chunk(request, done);
                 case "structure" -> BridgeDimensions.structure(request, done);
                 case "piece" -> piece(request, done);
+                case "creatures" -> creatures(request, done);
                 case "biomes" -> BridgeDimensions.biomes(request, done);
                 case "world" -> {
                     // A world opened: the mods' data and block entities follow its folder.
@@ -352,8 +353,46 @@ public final class Bridge {
         }
     }
 
+    /**
+     * A server tick of the mods' creatures in one dimension ({@link BridgeCreatures#tick}), with
+     * the dimension's players ({@code "players"}, as {@link #player} reads one).
+     */
+    private void creatures(JsonObject request, JsonObject done) {
+        String dim = request.get("dim").getAsString();
+        BridgeDimensions.enter(dim, request.has("world_seed") ? request.get("world_seed").getAsLong() : BridgeLevel.seed);
+        java.util.List<BridgePlayer> here = new java.util.ArrayList<>();
+        if (request.has("players")) {
+            for (JsonElement p : request.getAsJsonArray("players")) {
+                JsonObject wrapper = new JsonObject();
+                wrapper.add("player", p);
+                BridgePlayer player = player(wrapper, false);
+                if (player != null) {
+                    here.add(player);
+                }
+            }
+        }
+        if (request.has("difficulty")) {
+            BridgeLevel.difficulty = net.minecraft.world.Difficulty.byId(request.get("difficulty").getAsInt());
+        }
+        quiet = true;
+        long started = System.nanoTime();
+        level.bridgeChunks().keep(dim, request.getAsJsonArray("changed"), request.getAsJsonArray("unloaded"));
+        try {
+            BridgeCreatures.tick(this, level, request, done, here);
+        } finally {
+            level.bridgeChunks().release();
+            quiet = false;
+            done.addProperty("java_us", (System.nanoTime() - started) / 1000);
+        }
+    }
+
     /** The player a request names ({@code "player":{"uuid","name","pos","sneaking","creative"}}), or null. */
     private BridgePlayer player(JsonObject request) {
+        return player(request, true);
+    }
+
+    /** The player a request names; {@code withClient} also has the mods' client side follow them. */
+    private BridgePlayer player(JsonObject request, boolean withClient) {
         JsonElement p = request.get("player");
         if (p == null || !p.isJsonObject()) {
             return null;
@@ -364,9 +403,10 @@ public final class Bridge {
             BridgePlayer made = BridgePlayer.create(this, server, level, u,
                     o.has("name") ? o.get("name").getAsString() : "Player");
             server.getPlayerList().add(made);
+            made.setId(level.getNextEntityId());
             return made;
         });
-        if (client == null || client.serverPlayer() == null) {
+        if (withClient && (client == null || client.serverPlayer() == null)) {
             try {
                 if (client == null) {
                     client = BridgeClient.create(this);
@@ -443,7 +483,8 @@ public final class Bridge {
         }
         var key = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
         String kind = key.toString();
-        if (!"minecraft".equals(key.getNamespace())) {
+        boolean twin = BridgeCreatures.adopt(entity);
+        if (!twin && !"minecraft".equals(key.getNamespace())) {
             var vanilla = BridgeEntities.vanillaOf(entity, level);
             if (vanilla == null) {
                 note("the mods added " + key + ", left out: its own kind of entity is not bridged yet");
@@ -456,10 +497,16 @@ public final class Bridge {
                 net.minecraft.util.ProblemReporter.DISCARDING, HorizonExport.registries());
         entity.saveWithoutId(out);
         var tag = out.buildResult();
-        tag.remove("UUID");
+        if (!twin) {
+            tag.remove("UUID");
+        }
         tag.remove("Pos");
         JsonObject m = object("kind", "entity");
         m.addProperty("type", kind);
+        String dim = BridgeDimensions.currentDimension();
+        if (dim != null) {
+            m.addProperty("dim", dim);
+        }
         JsonArray at = new JsonArray();
         at.add(entity.getX());
         at.add(entity.getY());
@@ -504,6 +551,75 @@ public final class Bridge {
         m.add("at", at);
         m.addProperty("volume", volume);
         m.addProperty("pitch", pitch);
+        inDimension(m);
+        toPlayers.add(m);
+    }
+
+    /** A message about the world names the mod dimension it happens in, if it is in one. */
+    private static void inDimension(JsonObject m) {
+        String dim = BridgeDimensions.currentDimension();
+        if (dim != null) {
+            m.addProperty("dim", dim);
+        }
+    }
+
+    /** A level event (a block's break particles and sound, a door's creak): Horizon plays it. */
+    void levelEvent(int type, net.minecraft.core.BlockPos pos, int data) {
+        JsonObject m = object("kind", "level_event");
+        m.addProperty("id", type);
+        JsonArray at = new JsonArray();
+        at.add(pos.getX());
+        at.add(pos.getY());
+        at.add(pos.getZ());
+        m.add("at", at);
+        m.addProperty("data", data);
+        inDimension(m);
+        toPlayers.add(m);
+    }
+
+    /**
+     * Particles: their type and options as {@code /particle} writes them ({@code minecraft:dust}
+     * then its options, {@code {color:[1.0,0.0,0.0],scale:1.0}}).
+     */
+    void particles(net.minecraft.core.particles.ParticleOptions particle, boolean force, double x, double y, double z,
+            int count, double dx, double dy, double dz, double speed) {
+        String name = BuiltInRegistries.PARTICLE_TYPE.getKey(particle.getType()).toString();
+        try {
+            var encoded = net.minecraft.core.particles.ParticleTypes.CODEC.encodeStart(
+                    level.registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE), particle).result();
+            if (encoded.isPresent() && encoded.get() instanceof net.minecraft.nbt.CompoundTag tag) {
+                tag.remove("type");
+                if (!tag.isEmpty()) {
+                    name += tag.toString();
+                }
+            }
+        } catch (RuntimeException e) {
+            // Its type alone.
+        }
+        JsonObject m = object("kind", "particle");
+        m.addProperty("particle", name);
+        JsonArray at = new JsonArray();
+        at.add(x);
+        at.add(y);
+        at.add(z);
+        m.add("at", at);
+        JsonArray spread = new JsonArray();
+        spread.add(dx);
+        spread.add(dy);
+        spread.add(dz);
+        m.add("spread", spread);
+        m.addProperty("speed", speed);
+        m.addProperty("count", count);
+        m.addProperty("force", force);
+        inDimension(m);
+        toPlayers.add(m);
+    }
+
+    /** An entity event (a mob's attack swing, its hurt flash, its death smoke) on the entity's body. */
+    void entityEvent(net.minecraft.world.entity.Entity entity, byte event) {
+        JsonObject m = object("kind", "entity_event");
+        m.addProperty("uuid", entity.getUUID().toString());
+        m.addProperty("id", event & 0xFF);
         toPlayers.add(m);
     }
 
@@ -624,6 +740,10 @@ public final class Bridge {
     }
 
     /** An exception the mods' code threw that the call went on past: its trace goes back with the answer. */
+    void problem(String what) {
+        problems.add(what);
+    }
+
     void problem(Throwable e) {
         problems.add(trace(e));
     }

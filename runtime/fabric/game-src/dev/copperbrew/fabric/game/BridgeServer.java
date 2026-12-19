@@ -106,6 +106,17 @@ public class BridgeServer extends DedicatedServer {
      * A world opened in Horizon: the mods' saved data now lives in its folder
      * ({@code <world>/copperbrew/data}), so it travels with the world and its backups.
      */
+    private net.minecraft.util.debug.ServerDebugSubscribers debug;
+
+    /** Who watches the game's debug views: nobody, on the bridge's server. */
+    @Override
+    public net.minecraft.util.debug.ServerDebugSubscribers debugSubscribers() {
+        if (debug == null) {
+            debug = new net.minecraft.util.debug.ServerDebugSubscribers(this);
+        }
+        return debug;
+    }
+
     void openWorld(Path folder) throws Exception {
         storage.scheduleSave().join();
         Path data = folder.resolve("data");
@@ -115,6 +126,39 @@ public class BridgeServer extends DedicatedServer {
         sequences = null;
         this.folder = folder;
         templates = null;
+        loadServerConfigs(folder);
+    }
+
+    /**
+     * On NeoForge, the world's own settings files ({@code serverconfig}: NeoForge's and every
+     * mod's), which a server loads as a world opens; the mods' code reads them (a mob's climbing
+     * reads NeoForge's). Values not in the files are their defaults.
+     */
+    private static void loadServerConfigs(Path folder) {
+        try {
+            Class<?> tracker = Class.forName("net.neoforged.fml.config.ConfigTracker");
+            Class<?> type = Class.forName("net.neoforged.fml.config.ModConfig$Type");
+            Object instance = tracker.getField("INSTANCE").get(null);
+            // Called SERVER in older NeoForge, SYNCED (sent to players as they join) since.
+            Object server = null;
+            for (Object constant : type.getEnumConstants()) {
+                String name = ((Enum<?>) constant).name();
+                if (name.equals("SERVER") || name.equals("SYNCED")) {
+                    server = constant;
+                }
+            }
+            if (server == null) {
+                return;
+            }
+            tracker.getMethod("unloadConfigs", type).invoke(instance, server);
+            Path configs = folder.resolve("serverconfig");
+            Files.createDirectories(configs);
+            tracker.getMethod("loadConfigs", type, Path.class).invoke(instance, server, configs);
+        } catch (ClassNotFoundException notNeoForge) {
+            // Fabric keeps no such settings.
+        } catch (ReflectiveOperationException | java.io.IOException e) {
+            System.err.println("Copperbrew: the world's settings files were not loaded: " + e);
+        }
     }
 
     /**
@@ -130,6 +174,11 @@ public class BridgeServer extends DedicatedServer {
     }
 
     private net.minecraft.world.RandomSequences sequences;
+
+    @Override
+    public net.minecraft.server.MinecraftServer.ReloadableResources getServerResources() {
+        return HorizonExport.serverResources();
+    }
 
     @Override
     public net.minecraft.server.ReloadableServerRegistries.Holder reloadableRegistries() {

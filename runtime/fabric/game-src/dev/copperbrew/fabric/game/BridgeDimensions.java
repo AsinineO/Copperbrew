@@ -353,6 +353,11 @@ public final class BridgeDimensions {
         currentBiomes = new BiomeManager(current.biomes::getNoiseBiome, BiomeManager.obfuscateSeed(seed));
     }
 
+    /** The current mod dimension's id, or null. */
+    static synchronized String currentDimension() {
+        return current == null ? null : current.id;
+    }
+
     /** The current mod dimension's biomes, or null. */
     static synchronized BiomeManager currentBiomes() {
         return currentBiomes;

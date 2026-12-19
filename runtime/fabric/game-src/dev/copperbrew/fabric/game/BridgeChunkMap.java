@@ -1,0 +1,34 @@
+package dev.copperbrew.fabric.game;
+
+import java.util.List;
+import net.minecraft.server.level.ChunkMap;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.ChunkPos;
+
+/**
+ * The bridge level's chunk map: which players watch an entity or a chunk, which mods ask before
+ * sending them something. Horizon's players watch Horizon's bodies, so none watch from here: what
+ * the mods send them that way is not sent.
+ */
+public class BridgeChunkMap extends ChunkMap {
+    @SuppressWarnings("unused")
+    private BridgeChunkMap() {
+        super(null, null, null, null, null, null, null, null, null, null, 0, false);
+        throw new AssertionError("allocated, never constructed");
+    }
+
+    static BridgeChunkMap create() throws ReflectiveOperationException {
+        return Allocate.instance(BridgeChunkMap.class);
+    }
+
+    @Override
+    public List<ServerPlayer> getPlayersWatching(Entity entity) {
+        return List.of();
+    }
+
+    @Override
+    public List<ServerPlayer> getPlayers(ChunkPos pos, boolean edgeOnly) {
+        return List.of();
+    }
+}

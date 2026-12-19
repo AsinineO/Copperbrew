@@ -6,6 +6,7 @@ import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.MenuProvider;
 import net.minecraft.world.phys.Vec3;
@@ -50,6 +51,8 @@ public class BridgePlayer extends ServerPlayer {
         this.sneaking = sneaking;
         this.creative = creative;
         setPosRaw(position.x, position.y, position.z);
+        // Its box follows (mobs' reach and searches test it), as Entity.setPos does.
+        setBoundingBox(makeBoundingBox());
         blockPos = BlockPos.containing(position);
         getAbilities().instabuild = creative;
         getAbilities().mayfly = creative;
@@ -110,6 +113,27 @@ public class BridgePlayer extends ServerPlayer {
         experienceLevel = level;
         experienceProgress = progress;
         totalExperience = total;
+    }
+
+    /**
+     * A mod's creature (or the mods' code) hurts the player: Horizon hurts its player, by the
+     * damage type and the attacker's body, and the player's armour and effects work as they do.
+     */
+    @Override
+    public boolean hurtServer(ServerLevel level, net.minecraft.world.damagesource.DamageSource source, float amount) {
+        var key = source.typeHolder().unwrapKey();
+        Entity attacker = source.getEntity();
+        if (Boolean.getBoolean("copperbrew.debug.creatures")) {
+            bridge.problem("debug player hurt by " + attacker + " for " + amount);
+        }
+        bridge.toPlayer(this, "hurt", o -> {
+            o.addProperty("type", key.map(k -> k.identifier().toString()).orElse("minecraft:generic"));
+            o.addProperty("amount", amount);
+            if (attacker != null) {
+                o.addProperty("attacker", attacker.getUUID().toString());
+            }
+        });
+        return true;
     }
 
     @Override

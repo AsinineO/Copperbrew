@@ -83,12 +83,22 @@ Bugs found while testing, with what is known about each. Newest first.
 
 ## Twilight Forest (NeoForge front end, 19 December 2026)
 
-- **No landmarks yet**: structures (hollow hills, towers, mazes, the Naga courtyard...) are mod
-  code and are not bridged. The terrain is not shaped around them, and features that avoid
-  landmarks see none.
-- **Twilight Forest's creatures do not spawn**: its 96 entity types are mod code. Horizon copies
-  only a few vanilla mob types, so a creatures design (Java runs them, Horizon shows them) is still
-  to do.
+- **Landmarks generate** (hollow hills, Lich Towers, labyrinths, Naga courtyards...), each
+  piece placed by the mod's own code. Not bridged yet: a structure's `afterPlace` (none of Twilight
+  Forest's has one) and its spawn overrides (the mobs a landmark spawns in its bounds).
+- **Creatures run by their own code**: each creature type gets a Horizon body (a copy of a zombie
+  for monsters, a wolf for animals, with no AI of its own); a twin of the mod's class in Java ticks
+  each server tick and moves the body. They spawn by the mod's own spawn rules, walk, target,
+  attack (a Redcap hits for 2), take hits by their own code and drop their own loot. Still to do:
+  - their own models and animation (they show as zombies and wolves);
+  - their state is not saved: a creature loaded with its chunk starts a fresh twin;
+  - entity events (a swing, a mod's own effects) reach the body only for spawn smoke, teleport
+    sparkles and the death poof, since the body's vanilla template reads the numbers its own way;
+  - vibrations (sculk) do not hear them; packets a mod sends the players watching a creature are
+    not sent; a twin's dimension type is the overworld's (floor and ceiling).
+  - Cost: about 1 ms of Java a creature a tick, 60 to 80 ms a server tick in all with 50 to 60
+    creatures (Java keeps its copy of the world around them between ticks, refreshed by Horizon's
+    block changes).
 - **The way in**: no portal yet. The test enters with
   `/execute in twilightforest:twilight_forest run tp @s 0 120 0`.
 - **The sky and weather are vanilla's dusk**: Twilight Forest draws its own sky

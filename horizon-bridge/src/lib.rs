@@ -29,6 +29,7 @@ const MARK: &str = "\u{1}cb ";
 /// whose code it runs.
 mod bridge_config;
 use bridge_config::CONFIG;
+mod creatures;
 mod dimensions;
 
 struct Link {
@@ -123,13 +124,18 @@ impl Link {
 
 /// Sends `request` and answers Copperbrew's questions about the world until it is done.
 fn call(host: &mut dyn ServerHost, request: Value) -> Option<Value> {
+    call_in(host, "minecraft:overworld", request)
+}
+
+/// [`call`], about the level of `dimension`: Copperbrew's questions are answered from it.
+fn call_in(host: &mut dyn ServerHost, dimension: &str, request: Value) -> Option<Value> {
     let answer = match nested_link() {
-        Some(link) => exchange(link, Some(&mut ServerBlocks(&mut *host)), &request)?,
+        Some(link) => exchange(link, Some(&mut ServerBlocks(&mut *host, dimension)), &request)?,
         None => {
             let mut guard = LINK.get()?.lock().ok()?;
             let link = guard.as_mut()?;
             link.wait_ready()?;
-            exchange(link, Some(&mut ServerBlocks(&mut *host)), &request)?
+            exchange(link, Some(&mut ServerBlocks(&mut *host, dimension)), &request)?
         }
     };
     let mut items: Vec<Value> = std::mem::take(&mut *UNDELIVERED.lock().ok()?);
@@ -285,18 +291,25 @@ trait Blocks {
     }
 }
 
-struct ServerBlocks<'a>(&'a mut dyn ServerHost);
+/// The open world's level of a dimension (the second field), by Horizon's server.
+struct ServerBlocks<'a>(&'a mut dyn ServerHost, &'a str);
 
 impl Blocks for ServerBlocks<'_> {
     fn get(&mut self, pos: [i32; 3]) -> Option<String> {
         let host = &mut *self.0;
-        let level = host.level("minecraft:overworld")?;
+        let level = host.level(self.1)?;
         level.block_state(host, pos).and_then(|s| host.block_state_string(s))
+    }
+
+    fn light(&mut self, pos: [i32; 3]) -> Option<(i32, i32)> {
+        let host = &mut *self.0;
+        let level = host.level(self.1)?;
+        Some((level.brightness(host, mod_api::LightLayer::Block, pos)?, level.brightness(host, mod_api::LightLayer::Sky, pos)?))
     }
 
     fn set(&mut self, pos: [i32; 3], name: &str, flags: mod_api::BlockUpdateFlags) -> bool {
         let host = &mut *self.0;
-        let Some(level) = host.level("minecraft:overworld") else {
+        let Some(level) = host.level(self.1) else {
             return false;
         };
         match host.block_state_id(name) {
@@ -670,10 +683,45 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
         if kind == "sound" {
             let at = &item["at"];
             let pos = [at[0].as_f64().unwrap_or(0.0), at[1].as_f64().unwrap_or(0.0), at[2].as_f64().unwrap_or(0.0)];
-            if let Some(level) = host.level("minecraft:overworld") {
+            if let Some(level) = host.level(item["dim"].as_str().unwrap_or("minecraft:overworld")) {
                 level.play_sound(host, item["sound"].as_str().unwrap_or_default(), pos,
                     sound_source(item["source"].as_str().unwrap_or_default()),
                     item["volume"].as_f64().unwrap_or(1.0) as f32, item["pitch"].as_f64().unwrap_or(1.0) as f32);
+            }
+            continue;
+        }
+        if kind == "level_event" {
+            // A block's break particles and sound, a door's creak: vanilla's level event.
+            let at = &item["at"];
+            let pos = [at[0].as_i64().unwrap_or(0) as i32, at[1].as_i64().unwrap_or(0) as i32, at[2].as_i64().unwrap_or(0) as i32];
+            if let Some(level) = host.level(item["dim"].as_str().unwrap_or("minecraft:overworld")) {
+                level.level_event(host, item["id"].as_i64().unwrap_or(0) as i32, pos, item["data"].as_i64().unwrap_or(0) as i32);
+            }
+            continue;
+        }
+        if kind == "particle" {
+            // Particles the mods' code sent (a creature's dust, a boss's smoke), as `/particle`.
+            let line = format!(
+                "execute in {} run particle {} {} {} {} {} {} {} {} {} {}",
+                item["dim"].as_str().unwrap_or("minecraft:overworld"),
+                item["particle"].as_str().unwrap_or("minecraft:poof"),
+                num(&item["at"][0]), num(&item["at"][1]), num(&item["at"][2]),
+                num(&item["spread"][0]), num(&item["spread"][1]), num(&item["spread"][2]),
+                num(&item["speed"]), item["count"].as_i64().unwrap_or(1),
+                if item["force"].as_bool() == Some(true) { "force" } else { "normal" }
+            );
+            host.commands().run_command(&line);
+            continue;
+        }
+        if kind == "entity_event" {
+            // A creature's spawn smoke, teleport sparkles or death poof, shown on its body. Other
+            // events mean other things to the body's vanilla template (3 would lay it down dead,
+            // a mod's own numbers anything) until the creatures are drawn by their own models.
+            if !matches!(item["id"].as_u64(), Some(20 | 46 | 60)) {
+                continue;
+            }
+            if let Some(entity) = item["uuid"].as_str().and_then(parse_uuid).and_then(|u| host.entity_by_uuid(mod_api::EntityUuid(u))) {
+                entity.broadcast_event(host, item["id"].as_u64().unwrap_or(0) as u8);
             }
             continue;
         }
@@ -686,7 +734,10 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
                 "item" | "entity" => {
                     let (x, y, z) = (at[0].as_f64().unwrap_or(0.0), at[1].as_f64().unwrap_or(0.0), at[2].as_f64().unwrap_or(0.0));
                     let kind = if kind == "item" { "minecraft:item" } else { item["type"].as_str().unwrap_or_default() };
-                    format!("summon {kind} {x} {y} {z} {nbt}")
+                    match item["dim"].as_str() {
+                        Some(dim) => format!("execute in {dim} run summon {kind} {x} {y} {z} {nbt}"),
+                        None => format!("summon {kind} {x} {y} {z} {nbt}"),
+                    }
                 }
                 _ => format!("data merge block {} {} {} {nbt}", at[0], at[1], at[2]),
             };
@@ -742,6 +793,12 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
                 if !moved {
                     log(&format!("Horizon refused to teleport the player to {pos:?}"));
                 }
+                continue;
+            }
+            "hurt" => {
+                // A mod's creature (or the mods' code) hurts the player, as its body.
+                let attacker = item["attacker"].as_str().and_then(parse_uuid).and_then(|u| host.entity_by_uuid(mod_api::EntityUuid(u)));
+                player.entity().hurt(host, item["type"].as_str().unwrap_or("minecraft:generic"), num(&item["amount"]), attacker, attacker);
                 continue;
             }
             "xp" => {
@@ -1189,9 +1246,10 @@ impl Hooks for Mod {
         if matches!(event.phase, mod_api::ServerTickPhase::ServerTickStart { .. }) {
             return;
         }
+        creatures::server_tick(host);
         let writes = DEFERRED.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default();
         for (pos, name, flags) in writes {
-            ServerBlocks(host).set(pos, &name, flags);
+            ServerBlocks(host, "minecraft:overworld").set(pos, &name, flags);
         }
         if PENDING.swap(false, Ordering::Relaxed) {
             call(host, json!({ "op": "tick" }));
@@ -1202,6 +1260,60 @@ impl Hooks for Mod {
                 deliver(host, &Value::Array(waiting));
             }
         }
+    }
+
+    fn entity_join_level(&self, _host: &mut dyn ServerHost, event: &mut mod_api::EntityJoinLevelEvent<'_>) -> Flow {
+        creatures::joined(event.dimension, event.entity, event.kind, event.loaded_from_disk);
+        Flow::Continue
+    }
+
+    fn block_changed(&self, _level: &dyn mod_api::LevelHost, event: &mut mod_api::BlockChangedEvent) {
+        creatures::block_changed(&event.dimension.key().to_string(), [event.pos.x, event.pos.y, event.pos.z]);
+    }
+
+    fn chunk_unload(&self, _host: &mut dyn ServerHost, event: &mut mod_api::ChunkUnloadEvent<'_>) {
+        creatures::chunk_unloaded(event.dimension, event.chunk);
+    }
+
+    fn entity_leave_level(&self, _host: &mut dyn ServerHost, event: &mut mod_api::EntityLeaveLevelEvent<'_>) {
+        if creatures::is_creature(event.kind) {
+            creatures::left(event.entity);
+        }
+    }
+
+    /// The bodies of the mods' creatures: Horizon tells their ticks, so their own can be off.
+    fn entity_tick_listened(&self, _host: &mut dyn ServerHost, event: &mut mod_api::EntityTickListenedEvent) {
+        if creatures::any() {
+            event.listened = true;
+        }
+    }
+
+    /// A creature's body does not tick by its template's code: its twin ticks in Copperbrew.
+    fn entity_tick_pre(&self, _host: &mut dyn ServerHost, event: &mut mod_api::EntityTickPreEvent<'_>) -> Flow {
+        if creatures::tick_instead(event.entity, event.kind) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+
+    /// A hit on a creature's body: the body shows it (its red flash) but loses no health; the twin
+    /// takes the hit by its own code.
+    fn living_incoming_damage(&self, _level: &mut dyn mod_api::LevelRandomHost, event: &mut mod_api::LivingIncomingDamageEvent<'_>) -> Flow {
+        if creatures::is_creature(event.kind) && event.source.damage_type != "minecraft:generic_kill" {
+            creatures::hurt(event.entity as u32, event.source.damage_type, event.container.new_damage(), event.source.causing);
+            event.container.set_new_damage(0.0);
+        }
+        Flow::Continue
+    }
+
+    /// A creature's body drops nothing: its twin dropped the mod's own loot.
+    fn living_drops(&self, _host: &mut dyn ServerHost, event: &mut mod_api::LivingDropsEvent<'_>) -> Flow {
+        if creatures::is_creature(event.kind) { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn living_experience_drop(&self, _host: &mut dyn ServerHost, event: &mut mod_api::LivingExperienceDropEvent<'_>) -> Flow {
+        if creatures::is_creature(event.kind) { Flow::Cancel } else { Flow::Continue }
     }
 
     /// A game rule changed (`/gamerule`): the mods' code reads Horizon's value.
@@ -1427,6 +1539,7 @@ impl Hooks for Mod {
         declare_biome_regions(r, &config);
         learn_block_names(r, &config);
         dimensions::register(r, &config);
+        creatures::register(&config);
         r.register_feature_type(
             "java",
             vec![mod_api::DatapackField::required("feature", mod_api::DatapackFieldKind::Identifier)],

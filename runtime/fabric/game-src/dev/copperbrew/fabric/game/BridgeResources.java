@@ -20,7 +20,7 @@ import net.minecraft.server.packs.resources.ResourceManager;
  * order (a mod's file over Minecraft's). {@code assets} for the client, {@code data} for the server
  * (tags). Listing reads the jars' entries once.
  */
-public final class BridgeResources implements ResourceManager {
+public final class BridgeResources implements net.minecraft.server.packs.resources.CloseableResourceManager {
     private final ClassLoader loader = BridgeResources.class.getClassLoader();
 
     /**
@@ -191,5 +191,10 @@ public final class BridgeResources implements ResourceManager {
     @Override
     public Stream<PackResources> listPacks() {
         return Stream.empty();
+    }
+
+    /** Nothing to close: the data is read from the loaded jars. */
+    @Override
+    public void close() {
     }
 }

@@ -1,0 +1,263 @@
+package dev.copperbrew.fabric.game;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
+
+/**
+ * The mods' creatures (their living entity types). Horizon has a body for each one, a copy of a
+ * vanilla mob with its own AI switched off; the creature's own code runs here, on a twin of the
+ * mod's class, and decides where the body goes, what it does and when it dies.
+ */
+public final class BridgeCreatures {
+    private BridgeCreatures() {
+    }
+
+    private static final boolean DEBUG = Boolean.getBoolean("copperbrew.debug.creatures");
+    private static int debugged;
+
+    /** The twins, by UUID (the body's in Horizon), and the Horizon entity id each body has. */
+    private static final Map<UUID, LivingEntity> TWINS = new HashMap<>();
+    private static final Map<UUID, Integer> BODIES = new HashMap<>();
+    private static final Map<UUID, String> DIMENSION = new HashMap<>();
+
+    /** The players of the dimension being ticked, as the twins see them. */
+    private static List<BridgePlayer> players = List.of();
+
+    static List<BridgePlayer> players() {
+        return players;
+    }
+
+    /** Every twin and player, as the mods' searches for entities see them. */
+    static List<Entity> all() {
+        List<Entity> out = new ArrayList<>(TWINS.values());
+        out.addAll(players);
+        return out;
+    }
+
+    static Entity byUuid(UUID uuid) {
+        Entity twin = TWINS.get(uuid);
+        if (twin != null) {
+            return twin;
+        }
+        for (BridgePlayer p : players) {
+            if (p.getUUID().equals(uuid)) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    static Entity byId(int id) {
+        for (Entity e : all()) {
+            if (e.getId() == id) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    static void forEachIn(AABB box, java.util.function.Consumer<Entity> consumer) {
+        for (Entity e : all()) {
+            if (e.getBoundingBox().intersects(box)) {
+                consumer.accept(e);
+            }
+        }
+    }
+
+    /**
+     * An entity of a creature type Horizon has a body for, added by the mods' code (a spawner, a
+     * boss's minions): it is the twin of the body Horizon summons with its UUID.
+     */
+    static boolean adopt(Entity entity) {
+        if (entity instanceof LivingEntity living && !"minecraft".equals(
+                BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getNamespace())
+                && DefaultAttributes.hasSupplier(entity.getType())) {
+            if (!hasId(entity)) {
+                entity.setId(entity.level().getNextEntityId());
+            }
+            TWINS.put(entity.getUUID(), living);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * One server tick of the creatures of one dimension: {@code creatures} are the bodies Horizon
+     * ticked ({@code id}, {@code uuid}, {@code type}, {@code pos}, {@code rot}, {@code fresh}),
+     * {@code hurts} the hits their bodies took, {@code gone} the bodies that left the world. Each
+     * twin ticks by its own code; the answer says where each body goes and how it looks.
+     */
+    static void tick(Bridge bridge, BridgeLevel level, JsonObject request, JsonObject done, List<BridgePlayer> inDimension) {
+        players = inDimension;
+        level.ticked();
+        String dim = request.get("dim").getAsString();
+        for (JsonElement g : request.getAsJsonArray("gone")) {
+            UUID uuid = UUID.fromString(g.getAsString());
+            TWINS.remove(uuid);
+            BODIES.remove(uuid);
+            DIMENSION.remove(uuid);
+        }
+        List<LivingEntity> ticking = new ArrayList<>();
+        for (JsonElement e : request.getAsJsonArray("creatures")) {
+            JsonObject c = e.getAsJsonObject();
+            UUID uuid = UUID.fromString(c.get("uuid").getAsString());
+            LivingEntity twin = TWINS.get(uuid);
+            JsonArray pos = c.getAsJsonArray("pos");
+            double x = pos.get(0).getAsDouble(), y = pos.get(1).getAsDouble(), z = pos.get(2).getAsDouble();
+            if (twin == null) {
+                var type = BuiltInRegistries.ENTITY_TYPE.getValue(net.minecraft.resources.Identifier.parse(c.get("type").getAsString()));
+                boolean fresh = c.get("fresh").getAsBoolean();
+                Entity made = type.create(level, fresh ? EntitySpawnReason.NATURAL : EntitySpawnReason.LOAD);
+                if (!(made instanceof LivingEntity living)) {
+                    bridge.problem("creature " + c.get("type").getAsString() + " could not be made");
+                    continue;
+                }
+                twin = living;
+                twin.setUUID(uuid);
+                // Its number is its body's: the mods' code and Horizon name it alike.
+                twin.setId(c.get("id").getAsInt());
+                JsonArray rot = c.getAsJsonArray("rot");
+                twin.snapTo(x, y, z, rot.get(0).getAsFloat(), rot.get(1).getAsFloat());
+                if (fresh && twin instanceof Mob mob) {
+                    try {
+                        mob.finalizeSpawn(level, level.getCurrentDifficultyAt(twin.blockPosition()), EntitySpawnReason.NATURAL, null);
+                    } catch (RuntimeException ex) {
+                        bridge.problem(ex);
+                    }
+                }
+                TWINS.put(uuid, twin);
+            }
+            BODIES.put(uuid, c.get("id").getAsInt());
+            DIMENSION.put(uuid, dim);
+            ticking.add(twin);
+        }
+        for (JsonElement h : request.getAsJsonArray("hurts")) {
+            JsonObject hit = h.getAsJsonObject();
+            LivingEntity twin = TWINS.get(UUID.fromString(hit.get("uuid").getAsString()));
+            if (twin == null || twin.isDeadOrDying()) {
+                continue;
+            }
+            Entity attacker = hit.has("attacker") && !hit.get("attacker").isJsonNull()
+                    ? byUuid(UUID.fromString(hit.get("attacker").getAsString())) : null;
+            try {
+                twin.hurtServer(level, damage(level, hit.get("type").getAsString(), attacker), hit.get("amount").getAsFloat());
+            } catch (RuntimeException ex) {
+                bridge.problem(ex);
+            }
+        }
+        JsonArray out = new JsonArray();
+        for (LivingEntity twin : ticking) {
+            if (!twin.isRemoved()) {
+                try {
+                    twin.setOldPosAndRot();
+                    twin.tickCount++;
+                    twin.tick();
+                } catch (RuntimeException | LinkageError ex) {
+                    bridge.problem(ex);
+                }
+            }
+            if (DEBUG && twin instanceof Mob mob && twin.tickCount % 100 == 0 && !players.isEmpty()) {
+                BridgePlayer p = players.get(0);
+                StringBuilder goals = new StringBuilder();
+                mob.goalSelector.getAvailableGoals().forEach(g -> { if (g.isRunning()) goals.append(g.getGoal().getClass().getSimpleName()).append(' '); });
+                mob.targetSelector.getAvailableGoals().forEach(g -> { if (g.isRunning()) goals.append('*').append(g.getGoal().getClass().getSimpleName()).append(' '); });
+                bridge.problem("debug creature " + twin.getType().builtInRegistryHolder().key().identifier() + " target=" + mob.getTarget()
+                        + " dist=" + twin.distanceTo(p) + " creative=" + p.isCreative() + " goals=" + goals);
+            }
+            JsonObject r = new JsonObject();
+            r.addProperty("id", BODIES.get(twin.getUUID()));
+            JsonArray at = new JsonArray();
+            at.add(twin.getX());
+            at.add(twin.getY());
+            at.add(twin.getZ());
+            r.add("pos", at);
+            r.addProperty("yaw", twin.getYRot());
+            r.addProperty("pitch", twin.getXRot());
+            r.addProperty("head", twin.getYHeadRot());
+            r.addProperty("health", twin.getHealth());
+            if (twin.isDeadOrDying()) {
+                r.addProperty("dead", true);
+            } else if (twin.isRemoved()) {
+                r.addProperty("gone", true);
+            }
+            if (twin.isRemoved() || twin.isDeadOrDying()) {
+                TWINS.remove(twin.getUUID());
+                BODIES.remove(twin.getUUID());
+                DIMENSION.remove(twin.getUUID());
+            }
+            out.add(r);
+        }
+        done.add("creatures", out);
+        players = List.of();
+    }
+
+    private static boolean hasId(Entity entity) {
+        try {
+            entity.getId();
+            return true;
+        } catch (IllegalStateException unassigned) {
+            return false;
+        }
+    }
+
+    /** A hit of damage type {@code type} ({@code minecraft:player_attack}) from {@code attacker}. */
+    private static net.minecraft.world.damagesource.DamageSource damage(BridgeLevel level, String type, Entity attacker) {
+        var types = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.DAMAGE_TYPE);
+        var key = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DAMAGE_TYPE,
+                net.minecraft.resources.Identifier.parse(type));
+        var holder = types.get(key).orElseGet(() -> types.getOrThrow(net.minecraft.world.damagesource.DamageTypes.GENERIC));
+        return new net.minecraft.world.damagesource.DamageSource(holder, attacker);
+    }
+
+    /** The mods' living entity types, for the export: size, category and base attributes. */
+    public static JsonArray describe(List<String> warnings) {
+        JsonArray out = new JsonArray();
+        for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
+            var id = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+            if (id.getNamespace().equals("minecraft") || !DefaultAttributes.hasSupplier(type)) {
+                continue;
+            }
+            try {
+                JsonObject d = new JsonObject();
+                d.addProperty("id", id.toString());
+                d.addProperty("category", type.getCategory().getName());
+                d.addProperty("width", type.getWidth());
+                d.addProperty("height", type.getHeight());
+                d.addProperty("fire_immune", type.fireImmune());
+                d.addProperty("summonable", type.canSummon());
+                @SuppressWarnings("unchecked")
+                AttributeSupplier attributes = DefaultAttributes.getSupplier((EntityType<? extends LivingEntity>) type);
+                JsonObject values = new JsonObject();
+                for (var attribute : List.of(Attributes.MAX_HEALTH, Attributes.MOVEMENT_SPEED, Attributes.ATTACK_DAMAGE,
+                        Attributes.ARMOR, Attributes.ARMOR_TOUGHNESS, Attributes.KNOCKBACK_RESISTANCE,
+                        Attributes.FOLLOW_RANGE, Attributes.FLYING_SPEED)) {
+                    if (attributes.hasAttribute(attribute)) {
+                        values.addProperty(attribute.unwrapKey().orElseThrow().identifier().toString(),
+                                attributes.getBaseValue(attribute));
+                    }
+                }
+                d.add("attributes", values);
+                out.add(d);
+            } catch (RuntimeException | LinkageError e) {
+                warnings.add("creature " + id + " left out: " + e);
+            }
+        }
+        return out;
+    }
+}

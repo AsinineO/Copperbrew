@@ -33,6 +33,12 @@ public class BridgeLevel extends ServerLevel {
     private Map<BlockPos, BlockEntity> blockEntities;
     private RandomSource random;
     private BridgeChunks chunks;
+    private net.minecraft.world.level.storage.PrimaryLevelData data;
+
+    /** A server tick of the mods' creatures: the world's clock moves on. */
+    void ticked() {
+        data.setGameTime(data.getGameTime() + 1);
+    }
 
     @SuppressWarnings("unused")
     private BridgeLevel() {
@@ -62,7 +68,111 @@ public class BridgeLevel extends ServerLevel {
         if (dimension.get(level) == null) {
             dimension.set(level, Level.OVERWORLD);
         }
+        // The world's data (its time, difficulty, weather), which mobs' goals read, and the map of
+        // multi-part mobs' parts: the level was never constructed, so both are made here.
+        var settings = new net.minecraft.world.level.LevelSettings("copperbrew", net.minecraft.world.level.GameType.SURVIVAL,
+                net.minecraft.world.level.LevelSettings.DifficultySettings.DEFAULT, true,
+                net.minecraft.world.level.WorldDataConfiguration.DEFAULT);
+        level.data = new net.minecraft.world.level.storage.PrimaryLevelData(settings,
+                net.minecraft.world.level.storage.PrimaryLevelData.SpecialWorldProperty.NONE,
+                com.mojang.serialization.Lifecycle.stable());
+        var levelData = Level.class.getDeclaredField("levelData");
+        levelData.setAccessible(true);
+        levelData.set(level, level.data);
+        var serverData = ServerLevel.class.getDeclaredField("serverLevelData");
+        serverData.setAccessible(true);
+        serverData.set(level, level.data);
+        var damage = Level.class.getDeclaredField("damageSources");
+        damage.setAccessible(true);
+        damage.set(level, new net.minecraft.world.damagesource.DamageSources(HorizonExport.registries()));
+        try {
+            var parts = ServerLevel.class.getDeclaredField("dragonParts");
+            parts.setAccessible(true);
+            parts.set(level, new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
+        } catch (NoSuchFieldException absent) {
+            // A loader whose levels keep no such map.
+        }
         return level;
+    }
+
+    /** The world's difficulty, as Horizon's last creature tick named it. */
+    static volatile net.minecraft.world.Difficulty difficulty = net.minecraft.world.Difficulty.NORMAL;
+
+    @Override
+    public long getGameTime() {
+        return data.getGameTime();
+    }
+
+    @Override
+    public net.minecraft.world.Difficulty getDifficulty() {
+        return difficulty;
+    }
+
+    @Override
+    public net.minecraft.world.DifficultyInstance getCurrentDifficultyAt(BlockPos pos) {
+        // The world's age and the chunk's time lived in are Horizon's: a new world's, half a moon.
+        return new net.minecraft.world.DifficultyInstance(difficulty, 0L, 0L, 0.5f);
+    }
+
+    /** The players of the dimension whose creatures tick (the mods' creatures look for them). */
+    @Override
+    public java.util.List<net.minecraft.server.level.ServerPlayer> players() {
+        return java.util.List.copyOf(BridgeCreatures.players());
+    }
+
+    /**
+     * A game event (a step, a hit) the mods' creatures make: vibration listeners such as sculk are
+     * Horizon's, which does not hear them yet.
+     */
+    @Override
+    public void gameEvent(net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> event,
+            net.minecraft.world.phys.Vec3 pos, net.minecraft.world.level.gameevent.GameEvent.Context context) {
+    }
+
+    /** Particles the mods' code sends to the players near them: Horizon shows them. */
+    @Override
+    public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(T particle, boolean overrideLimiter,
+            boolean alwaysShow, double x, double y, double z, int count, double dx, double dy, double dz, double speed,
+            double ignoredX, double ignoredY,
+            net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket.RandomizationType randomization) {
+        bridge.particles(particle, overrideLimiter || alwaysShow, x, y, z, count, dx, dy, dz, speed);
+        return 1;
+    }
+
+    @Override
+    public <T extends net.minecraft.core.particles.ParticleOptions> boolean sendParticles(net.minecraft.server.level.ServerPlayer player,
+            T particle, boolean overrideLimiter, boolean alwaysShow, double x, double y, double z, int count,
+            double dx, double dy, double dz, double speed) {
+        bridge.particles(particle, overrideLimiter || alwaysShow, x, y, z, count, dx, dy, dz, speed);
+        return true;
+    }
+
+    @Override
+    public void levelEvent(net.minecraft.world.entity.Entity except, int type, BlockPos pos, int data) {
+        bridge.levelEvent(type, pos, data);
+    }
+
+    @Override
+    public void broadcastEntityEvent(net.minecraft.world.entity.Entity entity, byte event) {
+        bridge.entityEvent(entity, event);
+    }
+
+    /** The hurt animation's packet: the body's own hurt shows it in Horizon. */
+    @Override
+    public void broadcastDamageEvent(net.minecraft.world.entity.Entity entity, net.minecraft.world.damagesource.DamageSource source) {
+    }
+
+    /** A twin stands where Horizon ticks its body, so where entities tick. */
+    @Override
+    public boolean isPositionEntityTicking(BlockPos pos) {
+        return true;
+    }
+
+    /** In a mod dimension, its biomes; else the level's own. */
+    @Override
+    public net.minecraft.world.level.biome.BiomeManager getBiomeManager() {
+        var biomes = BridgeDimensions.currentBiomes();
+        return biomes != null ? biomes : super.getBiomeManager();
     }
 
     /** The world's seed, as Horizon's requests name it (world generation asks with it). */
@@ -194,6 +304,10 @@ public class BridgeLevel extends ServerLevel {
     }
 
     /** Forgets every copied section: called as each request starts. */
+    BridgeChunks bridgeChunks() {
+        return chunks;
+    }
+
     void forgetSections() {
         chunks.forgetSections();
     }
@@ -371,41 +485,54 @@ public class BridgeLevel extends ServerLevel {
     }
 
     /**
-     * The level's entities, as mods' searches see them: none yet. Entities live in Horizon; until
-     * the bridge carries them, a search (Waystones' for leashed animals to bring along) finds none.
+     * The level's entities, as mods' searches see them: the twins of the mods' creatures and the
+     * players of the dimension whose creatures tick. Horizon's own entities are not here.
      */
     @Override
     public net.minecraft.world.level.entity.LevelEntityGetter<net.minecraft.world.entity.Entity> getEntities() {
         return new net.minecraft.world.level.entity.LevelEntityGetter<>() {
             @Override
             public net.minecraft.world.entity.Entity get(int id) {
-                return null;
+                return BridgeCreatures.byId(id);
             }
 
             @Override
             public net.minecraft.world.entity.Entity get(java.util.UUID uuid) {
-                return null;
+                return BridgeCreatures.byUuid(uuid);
             }
 
             @Override
             public Iterable<net.minecraft.world.entity.Entity> getAll() {
-                return java.util.List.of();
+                return BridgeCreatures.all();
             }
 
             @Override
             public <U extends net.minecraft.world.entity.Entity> void get(
                     net.minecraft.world.level.entity.EntityTypeTest<net.minecraft.world.entity.Entity, U> test,
                     net.minecraft.util.AbortableIterationConsumer<U> consumer) {
+                for (var e : BridgeCreatures.all()) {
+                    U u = test.tryCast(e);
+                    if (u != null && consumer.accept(u).shouldAbort()) {
+                        return;
+                    }
+                }
             }
 
             @Override
             public void get(net.minecraft.world.phys.AABB box, java.util.function.Consumer<net.minecraft.world.entity.Entity> consumer) {
+                BridgeCreatures.forEachIn(box, consumer);
             }
 
             @Override
             public <U extends net.minecraft.world.entity.Entity> void get(
                     net.minecraft.world.level.entity.EntityTypeTest<net.minecraft.world.entity.Entity, U> test,
                     net.minecraft.world.phys.AABB box, net.minecraft.util.AbortableIterationConsumer<U> consumer) {
+                for (var e : BridgeCreatures.all()) {
+                    U u = test.tryCast(e);
+                    if (u != null && e.getBoundingBox().intersects(box) && consumer.accept(u).shouldAbort()) {
+                        return;
+                    }
+                }
             }
         };
     }

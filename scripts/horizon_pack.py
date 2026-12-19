@@ -403,6 +403,39 @@ def java_structures(jars, mod, dimensions):
     return out
 
 
+# The vanilla mobs Horizon lets a mod's living type copy, by the creature's category: a monster's
+# body counts with the monsters (spawning cap, despawning far from players), an animal's with the
+# creatures. The body's own tick is off, so only these show: its box, health and category.
+BODY_TEMPLATES = {"monster": "minecraft:zombie", "creature": "minecraft:wolf", "ambient": "minecraft:wolf",
+                  "water_creature": "minecraft:wolf", "water_ambient": "minecraft:wolf",
+                  "underground_water_creature": "minecraft:wolf", "axolotls": "minecraft:wolf",
+                  "misc": "minecraft:villager"}
+
+
+def creature_bodies(export, mod):
+    """Declares a Horizon body for each of the mods' creatures (`creatures` of the export): a copy
+    of a vanilla mob with the creature's box and health, silent (the creature's own code, in
+    Copperbrew, plays its sounds). Answers how many."""
+    n = 0
+    for c in export.get("creatures", []):
+        ns, path = c["id"].split(":", 1)
+        template = BODY_TEMPLATES.get(c.get("category", "misc"), "minecraft:villager")
+        body = {"template": template, "width": max(0.1, c["width"]), "height": max(0.1, c["height"]),
+                "sounds": {"ambient": "none", "hurt": "none", "death": "none", "step": "none"}}
+        health = c.get("attributes", {}).get("minecraft:max_health")
+        attributes = {}
+        if health:
+            attributes["minecraft:max_health"] = health
+        if template == "minecraft:zombie":
+            # No reinforcements from the body: the creature's own code calls for help, if at all.
+            attributes["minecraft:spawn_reinforcements"] = 0.0
+        if attributes:
+            body["attributes"] = attributes
+        write_json(mod / "data" / ns / "horizon" / "entity_type" / f"{path}.json", body)
+        n += 1
+    return n
+
+
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -452,6 +485,7 @@ def install_bridge(home, target, export, command):  # noqa: C901
                          "own_behaviour": own_behaviour,
                          "java_dimensions": export.get("bridge_dimensions", []),
                          "java_structures": export.get("bridge_structures", []),
+                         "creatures": sorted(c["id"] for c in export.get("creatures", [])),
                          "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
                          "block_tints": "block_tints.json"},
                         indent=2)
@@ -498,6 +532,9 @@ def main():
             ns, path = entry["id"].split(":", 1)
             write_json(mod / "data" / ns / "horizon" / folder / f"{path}.json", declaration(entry, properties))
             counts[kind] = counts.get(kind, 0) + 1
+
+    if args.bridge:
+        counts["creatures"] = creature_bodies(export, mod)
 
     jars = []
     store = home / "jars"

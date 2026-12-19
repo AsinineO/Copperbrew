@@ -20,6 +20,9 @@ public class BridgeChunks extends ServerChunkCache {
 
     static BridgeChunks create(BridgeLevel level) throws ReflectiveOperationException {
         BridgeChunks chunks = Allocate.instance(BridgeChunks.class);
+        var map = ServerChunkCache.class.getDeclaredField("chunkMap");
+        map.setAccessible(true);
+        map.set(chunks, BridgeChunkMap.create());
         chunks.level = level;
         return chunks;
     }
@@ -110,6 +113,44 @@ public class BridgeChunks extends ServerChunkCache {
         }
     }
 
+    /** Copies kept between creature ticks, per dimension. */
+    private java.util.Map<String, java.util.Map<Long, BridgeChunk>> kept;
+
+    /**
+     * A creature tick in {@code dimension}: its copies are kept from the last one but for the
+     * sections Horizon changed ({@code changed}, {@code [x, y, z]}) and the chunks it unloaded.
+     */
+    void keep(String dimension, com.google.gson.JsonArray changed, com.google.gson.JsonArray unloaded) {
+        if (kept == null) {
+            kept = new java.util.HashMap<>();
+        }
+        java.util.Map<Long, BridgeChunk> chunks = kept.computeIfAbsent(dimension, d -> new java.util.HashMap<>());
+        if (chunks.size() > 4096) {
+            chunks.clear();
+        }
+        if (changed != null) {
+            for (var c : changed) {
+                var at = c.getAsJsonArray();
+                BridgeChunk chunk = chunks.get(net.minecraft.world.level.ChunkPos.pack(at.get(0).getAsInt(), at.get(2).getAsInt()));
+                if (chunk != null) {
+                    chunk.forgetSection(at.get(1).getAsInt());
+                }
+            }
+        }
+        if (unloaded != null) {
+            for (var c : unloaded) {
+                var at = c.getAsJsonArray();
+                chunks.remove(net.minecraft.world.level.ChunkPos.pack(at.get(0).getAsInt(), at.get(1).getAsInt()));
+            }
+        }
+        copies = chunks;
+    }
+
+    /** The creature tick is over: the next request copies afresh, keeping the kept copies apart. */
+    void release() {
+        copies = null;
+    }
+
     /** Copied sections are stale once Horizon has run (each request starts afresh). */
     void forgetSections() {
         chunks().clear();
@@ -124,4 +165,24 @@ public class BridgeChunks extends ServerChunkCache {
     }
 
     private java.util.Map<Long, BridgeChunk> copies;
+
+    /**
+     * What a vanilla server sends the players watching an entity (its new equipment, an animation):
+     * Horizon's body shows the entity to them, so nothing is sent from here.
+     */
+    @Override
+    public void sendToTrackingPlayers(net.minecraft.world.entity.Entity entity,
+            net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
+    }
+
+    @Override
+    public void sendToTrackingPlayersAndSelf(net.minecraft.world.entity.Entity entity,
+            net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
+    }
+
+    @Override
+    public void sendToTrackingPlayersFiltered(net.minecraft.world.entity.Entity entity,
+            net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet,
+            java.util.function.Predicate<net.minecraft.server.level.ServerPlayer> filter) {
+    }
 }

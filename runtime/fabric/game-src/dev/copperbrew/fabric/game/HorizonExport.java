@@ -437,6 +437,36 @@ public final class HorizonExport {
     }
     private static RegistryAccess.Frozen registries;
 
+    private static net.minecraft.server.MinecraftServer.ReloadableResources serverResources;
+
+    /**
+     * The world's data as a server loads it ({@code ReloadableServerResources}: loot tables,
+     * recipes, advancements, functions, and the loaders' own, such as NeoForge's loot modifiers);
+     * null if it could not be loaded.
+     */
+    static synchronized net.minecraft.server.MinecraftServer.ReloadableResources serverResources() {
+        if (serverResources == null) {
+            try {
+                bindComponents(new ArrayList<>());
+                var layers = net.minecraft.server.RegistryLayer.createRegistryAccess();
+                if (worldRegistries != null) {
+                    layers = layers.replaceFrom(net.minecraft.server.RegistryLayer.WORLD, worldRegistries);
+                }
+                BridgeResources data = new BridgeResources("data");
+                var managers = net.minecraft.server.ReloadableServerResources.loadResources(data, layers, List.of(),
+                        net.minecraft.world.flag.FeatureFlags.REGISTRY.allFlags(),
+                        net.minecraft.commands.Commands.CommandSelection.DEDICATED,
+                        net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER,
+                        Runnable::run, Runnable::run).join();
+                serverResources = new net.minecraft.server.MinecraftServer.ReloadableResources(data, managers);
+            } catch (RuntimeException | LinkageError e) {
+                System.err.println("Copperbrew: the world's data did not load as a server's: " + e);
+                return null;
+            }
+        }
+        return serverResources;
+    }
+
     /**
      * The game's registries as a world sees them: the built-in ones and those loaded from the data
      * (configured features, biomes, trim materials...); the built-in ones alone if those failed.
@@ -521,6 +551,11 @@ public final class HorizonExport {
         }
         root.add("block_properties", properties);
         root.add("block_tints", blockTints());
+        try {
+            root.add("creatures", BridgeCreatures.describe(warnings));
+        } catch (RuntimeException | LinkageError e) {
+            warnings.add("the mods' creatures not read: " + e);
+        }
         try {
             root.add("java_dimensions", BridgeDimensions.describe(warnings));
         } catch (RuntimeException | LinkageError e) {
