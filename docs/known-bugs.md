@@ -112,9 +112,12 @@ Bugs found while testing, with what is known about each. Newest first.
     sparkles and the death poof, since the body's vanilla template reads the numbers its own way;
   - vibrations (sculk) do not hear them; packets a mod sends the players watching a creature are
     not sent; a twin's dimension type is the overworld's (floor and ceiling).
-  - Cost: about 1 ms of Java a creature a tick, 60 to 80 ms a server tick in all with 50 to 60
-    creatures (Java keeps its copy of the world around them between ticks, refreshed by Horizon's
-    block changes).
+  - Cost: about 0.1 ms a creature a tick since 19 December 2026: 108 creatures take 9.6 ms a server
+    tick (28.8 ms before; 60 to 80 ms for 50 to 60 on 18 December). Java keeps its copy of the
+    world around them between ticks, refreshed by Horizon's block changes. Found by profiling with
+    the JDK's flight recorder: each height check looked the dimension's type up by name, and
+    chunk and structure caches keyed by a boxed `Long` (whose hash collides along diagonals) made
+    lookups tree searches.
 - **The portal works as on Java**: a diamond thrown into a flower-ringed pool lights it (with its
   lightning), and standing in it sends the player to the Twilight Forest and back, where Twilight
   Forest's own code finds or builds the far side's portal (the dimension's scale of 8 applies).

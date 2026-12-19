@@ -521,6 +521,30 @@ public class BridgeLevel extends ServerLevel {
 
     /** A dimension's type: a mod's own, or vanilla's. */
     private static net.minecraft.core.Holder<net.minecraft.world.level.dimension.DimensionType> typeFor(String d) {
+        String key = d == null ? "" : d;
+        Object[] last = lastType;
+        if (last != null && key.equals(last[0])) {
+            @SuppressWarnings("unchecked")
+            var type = (net.minecraft.core.Holder<net.minecraft.world.level.dimension.DimensionType>) last[1];
+            return type;
+        }
+        var known = TYPES.get(key);
+        if (known == null) {
+            known = findType(d);
+            TYPES.put(key, known);
+        }
+        lastType = new Object[] {key, known};
+        return known;
+    }
+
+    /** The dimension and type last asked for: nearly every ask is the same as the one before. */
+    private static volatile Object[] lastType;
+
+    /** Each dimension's type, by name (asked by every height check). */
+    private static final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.dimension.DimensionType>> TYPES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static net.minecraft.core.Holder<net.minecraft.world.level.dimension.DimensionType> findType(String d) {
         var type = BridgeDimensions.typeOf(d);
         if (type != null) {
             return type;

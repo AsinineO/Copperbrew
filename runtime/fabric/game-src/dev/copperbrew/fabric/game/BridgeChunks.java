@@ -130,7 +130,7 @@ public class BridgeChunks extends ServerChunkCache {
         if (kept == null) {
             kept = new java.util.HashMap<>();
         }
-        java.util.Map<Long, BridgeChunk> chunks = kept.computeIfAbsent(dimension, d -> new java.util.HashMap<>());
+        java.util.Map<Long, BridgeChunk> chunks = kept.computeIfAbsent(dimension, d -> new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>());
         if (chunks.size() > 4096) {
             chunks.clear();
         }
@@ -165,7 +165,8 @@ public class BridgeChunks extends ServerChunkCache {
     private java.util.Map<Long, BridgeChunk> chunks() {
         // Allocated without its constructor: the map is made on first use.
         if (copies == null) {
-            copies = new java.util.HashMap<>();
+            // Keyed by the packed position with a mixing hash: a boxed Long's (x ^ z) collides on diagonals.
+            copies = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
         }
         return copies;
     }
