@@ -370,6 +370,32 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
         o.addProperty("c", color);
     }
 
+    /**
+     * A sprite of a texture atlas (a stand-in of {@link BridgeAtlas}): the GUI atlas's by its sprite
+     * name; any other's as a plain draw of its texture, first frame.
+     */
+    private void atlasSprite(net.minecraft.client.renderer.texture.TextureAtlasSprite sprite, int x, int y, int w, int h, int color) {
+        Identifier name = sprite.contents().name();
+        if (sprite.atlasLocation().getPath().contains("atlas/gui")) {
+            spriteOp(name, x, y, w, h, color);
+            return;
+        }
+        int[] size = BridgeAtlas.size(name);
+        blit(null, Identifier.fromNamespaceAndPath(name.getNamespace(), "textures/" + name.getPath() + ".png"),
+                x, y, 0, 0, w, h, size[0], size[1], size[0], size[2], color);
+    }
+
+    @Override
+    public void blitSprite(RenderPipeline pipeline, net.minecraft.client.renderer.texture.TextureAtlasSprite sprite, int x, int y, int w, int h) {
+        atlasSprite(sprite, x, y, w, h, 0xFFFFFFFF);
+    }
+
+    @Override
+    public void blitSprite(RenderPipeline pipeline, net.minecraft.client.renderer.texture.TextureAtlasSprite sprite, int x, int y, int w, int h,
+            int color) {
+        atlasSprite(sprite, x, y, w, h, color);
+    }
+
     @Override
     public void blitSprite(RenderPipeline pipeline, Identifier sprite, int x, int y, int w, int h) {
         spriteOp(sprite, x, y, w, h, 0xFFFFFFFF);

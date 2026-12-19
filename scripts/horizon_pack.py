@@ -232,6 +232,47 @@ def biomes_without_mod_carvers(jars, mod):
     return changed
 
 
+def spawn_count(count):
+    """A spawner's `count` (an int or an int provider) as (min, max), or None if not plain."""
+    if isinstance(count, int):
+        return count, count
+    if isinstance(count, dict):
+        kind = count.get("type", "").removeprefix("minecraft:")
+        if kind == "constant" and isinstance(count.get("value"), int):
+            return count["value"], count["value"]
+        if kind in ("uniform", "biased_to_bottom", "clamped") and "min_inclusive" in count:
+            return count["min_inclusive"], count["max_inclusive"]
+    return None
+
+
+def spawners_with_counts(jars, mod):
+    """Copies of the mods' NeoForge biome modifiers whose spawners give their group size as `count`
+    (an int provider, the newer form) instead of `minCount` and `maxCount`, which Horizon reads."""
+    data = JarData(jars)
+    changed = 0
+    for z in data.jars:
+        for name in z.namelist():
+            parts = name.split("/")
+            if len(parts) < 5 or parts[0] != "data" or parts[2:4] != ["neoforge", "biome_modifier"] or not name.endswith(".json"):
+                continue
+            copy = mod / name
+            modifier = json.loads(copy.read_text(encoding="utf-8")) if copy.exists() else data.read(name)
+            spawners = modifier.get("spawners") if isinstance(modifier, dict) else None
+            listed = spawners if isinstance(spawners, list) else [spawners] if isinstance(spawners, dict) else []
+            touched = False
+            for spawner in listed:
+                if isinstance(spawner, dict) and "minCount" not in spawner and "count" in spawner:
+                    counts = spawn_count(spawner["count"])
+                    if counts:
+                        del spawner["count"]
+                        spawner["minCount"], spawner["maxCount"] = counts
+                        touched = True
+            if touched:
+                write_json(copy, modifier)
+                changed += 1
+    return changed
+
+
 def damage_types_with_vanilla_effects(jars, mod):
     """Copies of the mods' damage types whose `effects` is a value their mod added to Minecraft's
     list (NeoForge's enum extensions), which Horizon refuses, with vanilla's default (hurt)."""
@@ -550,19 +591,8 @@ def main():
     if args.bridge:
         counts["creatures"] = creature_bodies(export, mod)
 
-    jars = []
-    store = home / "jars"
-    store.mkdir(parents=True, exist_ok=True)
-    for jar in args.jar:
-        jar_id, version, has_layers = mod_identity(jar)
-        if not has_layers:
-            continue
-        digest = sha512(jar)
-        target = store / f"{digest}.jar"
-        if not target.exists():
-            shutil.copyfile(jar, target)
-        jars.append((jar_id, version, digest))
-        if args.bridge:
+    if args.bridge:
+        for jar in args.jar:
             counts["java_features"] = counts.get("java_features", 0) + java_features(jar, mod)
 
     # The mods' conditional data files whose conditions Horizon cannot answer (a mod's own
@@ -580,11 +610,44 @@ def main():
 
     counts["biomes"] = biomes_without_mod_carvers(args.jar, mod)
     counts["damage_types"] = damage_types_with_vanilla_effects(args.jar, mod)
+    counts["spawners"] = spawners_with_counts(args.jar, mod)
     if args.bridge:
         export["bridge_dimensions"] = java_dimensions(export, args.jar, mod)
         counts["dimensions"] = len(export["bridge_dimensions"])
         export["bridge_structures"] = java_structures(args.jar, mod, export["bridge_dimensions"])
         counts["structures"] = len(export["bridge_structures"])
+
+    # Horizon's copy of each jar. Horizon reads some files from every layer (biome and structure
+    # modifiers add up rather than replace), so a file this script rewrote above is left out of the
+    # jar's copy: only the rewritten one is read. The player's jar itself is never changed.
+    jars = []
+    store = home / "jars"
+    store.mkdir(parents=True, exist_ok=True)
+    for jar in args.jar:
+        jar_id, version, has_layers = mod_identity(jar)
+        if not has_layers:
+            continue
+        with zipfile.ZipFile(jar) as z:
+            replaced = {n for n in z.namelist() if n.startswith(("data/", "assets/")) and (mod / n).is_file()}
+        if replaced:
+            staging = store / "staging.jar"
+            with zipfile.ZipFile(jar) as z, zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED) as out:
+                for info in z.infolist():
+                    if info.filename not in replaced:
+                        out.writestr(info, z.read(info.filename))
+            digest = sha512(staging)
+            target = store / f"{digest}.jar"
+            if target.exists():
+                staging.unlink()
+            else:
+                staging.replace(target)
+            counts["replaced"] = counts.get("replaced", 0) + len(replaced)
+        else:
+            digest = sha512(jar)
+            target = store / f"{digest}.jar"
+            if not target.exists():
+                shutil.copyfile(jar, target)
+        jars.append((jar_id, version, digest))
 
     namespaces = [ns for ns in export.get("namespaces", []) if ns != args.id and ns != "copperbrew_bridge"]
     jar_lines = []

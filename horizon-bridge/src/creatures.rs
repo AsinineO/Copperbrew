@@ -73,6 +73,11 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 /// Every dimension: vanilla's and the mods'.
 static DIMENSIONS: OnceLock<Vec<String>> = OnceLock::new();
 
+/// Every dimension, vanilla's and the mods'.
+pub(crate) fn dimensions() -> &'static [String] {
+    DIMENSIONS.get().map(Vec::as_slice).unwrap_or(&[])
+}
+
 /// How far from a player Horizon's own entities are shown to the mods' code (blocks).
 const NEAR: f64 = 16.0;
 /// At most this many of them for each dimension a tick.

@@ -44,11 +44,18 @@ final class ClassCache {
         this.saved = complete ? new HashSet<>(classNames()) : null;
     }
 
+    /**
+     * World generation helpers (started beside the bridge's main process, at the same moment) only
+     * read a finished cache: the main process fills it, and two processes clearing and writing one
+     * folder would delete each other's files.
+     */
+    private static final boolean READ_ONLY = Boolean.getBoolean("copperbrew.bridge.helper");
+
     /** The cache for this start's inputs, under {@code dir}; a cache left unfinished is cleared. */
     static ClassCache open(Path dir, List<String> inputs) {
         Path root = dir.resolve(key(inputs));
         ClassCache cache = new ClassCache(root);
-        if (!cache.complete) {
+        if (!cache.complete && !READ_ONLY) {
             delete(root);
         }
         return cache;
@@ -125,6 +132,9 @@ final class ClassCache {
     }
 
     private static void write(Path file, byte[] bytes) {
+        if (READ_ONLY) {
+            return;
+        }
         try {
             Files.createDirectories(file.getParent());
             Path tmp = file.resolveSibling(file.getFileName() + "." + Thread.currentThread().threadId() + ".tmp");

@@ -29,10 +29,16 @@ public interface BridgeNetworking {
         }
 
         private static BridgeNetworking find() {
-            try {
-                return (BridgeNetworking) Class.forName("dev.copperbrew.fabric.game.FabricBridgeNetworking")
-                        .getDeclaredConstructor().newInstance();
-            } catch (ReflectiveOperationException | LinkageError e) {
+            // The front end's own: Fabric API's, or NeoForge's (each built only into its front end).
+            for (String name : new String[] {"dev.copperbrew.fabric.game.FabricBridgeNetworking",
+                    "dev.copperbrew.fabric.game.NeoBridgeNetworking"}) {
+                try {
+                    return (BridgeNetworking) Class.forName(name).getDeclaredConstructor().newInstance();
+                } catch (ReflectiveOperationException | LinkageError e) {
+                    // Not this front end.
+                }
+            }
+            {
                 return new BridgeNetworking() {
                     @Override
                     public boolean receiveOnClient(CustomPacketPayload payload, BridgeClient client) {

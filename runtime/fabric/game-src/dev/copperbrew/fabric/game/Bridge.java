@@ -103,6 +103,11 @@ public final class Bridge {
         }
         try {
             String op = request.get("op").getAsString();
+            if (PLAYER_BLOCK_OPS.contains(op)) {
+                // A player's action on a block: in the player's dimension (the Overworld if unsaid).
+                BridgeDimensions.enter(request.has("dim") && !request.get("dim").isJsonNull() ? request.get("dim").getAsString() : null,
+                        BridgeLevel.seed);
+            }
             switch (op) {
                 case "placed" -> placed(request, done);
                 case "use" -> use(request, done);
@@ -265,7 +270,16 @@ public final class Bridge {
         done.addProperty("result", result instanceof InteractionResult.Success ? "success"
                 : result instanceof InteractionResult.Fail ? "fail"
                 : result instanceof InteractionResult.Pass ? "pass" : "try_empty_hand");
+        if (DEBUG_USE) {
+            note("use " + state + " at " + pos.toShortString() + ": " + done.get("result").getAsString()
+                    + "; block entity " + level.getBlockEntity(pos) + "; menu " + player(request).containerMenu);
+        }
     }
+
+    /** Requests about a block a player acts on, which carry the player's dimension. */
+    private static final java.util.Set<String> PLAYER_BLOCK_OPS = java.util.Set.of("placed", "use", "will_destroy");
+
+    private static final boolean DEBUG_USE = Boolean.getBoolean("copperbrew.debug.use");
 
     /** Bone meal on a bridged block: may it grow ({@code BonemealableBlock.isValidBonemealTarget})? */
     private void bonemealTarget(JsonObject request, JsonObject done) {

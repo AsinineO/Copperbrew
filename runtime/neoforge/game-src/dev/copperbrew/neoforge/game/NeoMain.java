@@ -20,7 +20,24 @@ public final class NeoMain {
         long started = System.nanoTime();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        // Client set-up events fire while mods load (the loader runs as a client): mods find
+        // Minecraft's client there, so its stand-ins come first.
+        dev.copperbrew.fabric.game.BridgeClient.installEarly();
         ServerModLoader.load(false);
+        // The client's payload handlers (NeoForge's own, such as opening a menu's screen, and the
+        // mods' client-only ones), which a client registers when it starts.
+        try {
+            net.neoforged.neoforge.client.network.registration.ClientNetworkRegistry.setup();
+        } catch (RuntimeException | LinkageError e) {
+            System.out.println("Copperbrew: client payload handlers not registered: " + e);
+        }
+        // The mods' screens for their menus (NeoForge's RegisterMenuScreensEvent, which a client
+        // fires as it starts): opening a menu makes its screen from them.
+        try {
+            net.minecraft.client.gui.screens.MenuScreens.init();
+        } catch (RuntimeException | LinkageError e) {
+            System.out.println("Copperbrew: the mods' menu screens not registered: " + e);
+        }
         System.out.println("NeoForge loaded the mods in " + (System.nanoTime() - started) / 1_000_000 + " ms; errors: "
                 + ServerModLoader.hasErrors());
         count("blocks", BuiltInRegistries.BLOCK);

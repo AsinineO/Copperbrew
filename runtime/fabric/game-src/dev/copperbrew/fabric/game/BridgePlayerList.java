@@ -88,7 +88,25 @@ public class BridgePlayerList extends DedicatedPlayerList {
     public PlayerAdvancements getPlayerAdvancements(ServerPlayer player) {
         return advancements.computeIfAbsent(player.getUUID(), u -> {
             try {
-                return Allocate.instance(PlayerAdvancements.class);
+                // Empty: no criteria listened for, nothing earned (Horizon keeps the real ones). Its
+                // collections are made empty and its player set, so mods' triggers find nothing to do.
+                PlayerAdvancements record = Allocate.instance(PlayerAdvancements.class);
+                for (java.lang.reflect.Field f : PlayerAdvancements.class.getDeclaredFields()) {
+                    if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        continue;
+                    }
+                    Class<?> type = f.getType();
+                    Object value = type == Map.class ? new HashMap<>()
+                            : type == java.util.Set.class ? new java.util.HashSet<>()
+                            : type == java.util.List.class ? new java.util.ArrayList<>()
+                            : type == ServerPlayer.class ? player
+                            : null;
+                    if (value != null) {
+                        f.setAccessible(true);
+                        f.set(record, value);
+                    }
+                }
+                return record;
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(e);
             }

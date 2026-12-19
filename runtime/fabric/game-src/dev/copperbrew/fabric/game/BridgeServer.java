@@ -84,14 +84,19 @@ public class BridgeServer extends DedicatedServer {
     public synchronized net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager getStructureTemplateManager() {
         if (templates == null) {
             try {
-                Path base = folder.resolve("structures");
+                // Minecraft locks a storage folder for one process: world generation helpers each
+                // keep their own (they read the mods' templates; the world's saved ones are the
+                // main process's).
+                Path base = Bridge.HELPER
+                        ? folder.resolve("structures-helpers").resolve(Long.toString(ProcessHandle.current().pid()))
+                        : folder.resolve("structures");
                 Files.createDirectories(base);
                 var access = net.minecraft.world.level.storage.LevelStorageSource.createDefault(base).createAccess("world");
                 templates = new net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager(
                         new BridgeResources("data"), access, DataFixers.getDataFixer(),
                         net.minecraft.core.registries.BuiltInRegistries.BLOCK);
             } catch (Exception e) {
-                throw new IllegalStateException("structure templates not set up", e);
+                throw new IllegalStateException("structure templates not set up: " + e, e);
             }
         }
         return templates;

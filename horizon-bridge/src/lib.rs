@@ -740,6 +740,19 @@ fn parse_uuid(text: &str) -> Option<u128> {
 }
 
 /// What the mods' code needs to know of a player: Copperbrew keeps one stand-in per player.
+/// The dimension `player` is in: the level whose online players include them (the Overworld if
+/// none does, as while changing dimension).
+fn player_dimension(host: &dyn ServerHost, player: PlayerRef) -> String {
+    let uuid = uuid_string(player.uuid());
+    for dimension in creatures::dimensions() {
+        let here = host.level(dimension).and_then(|level| level.online_players(host)).unwrap_or_default();
+        if here.iter().any(|p| uuid_string(p.uuid()) == uuid) {
+            return dimension.clone();
+        }
+    }
+    "minecraft:overworld".to_owned()
+}
+
 fn player_json(host: &dyn ServerHost, player: PlayerRef) -> Value {
     json!({
         "uuid": uuid_string(player.uuid()),
@@ -1213,13 +1226,15 @@ impl BlockPart for Clicked {
 
     fn use_without_item(&self, host: &mut dyn ServerHost, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
         let player = host.player(event.click.player)?;
+        let dimension = player_dimension(host, player);
         let request = json!({
             "op": "use",
+            "dim": dimension,
             "pos": event.click.pos,
             "state": host.block_state_string(event.state),
             "player": player_json(host, player),
         });
-        let answer = call(host, request)?;
+        let answer = call_in(host, &dimension, request)?;
         match answer["result"].as_str() {
             Some("success") => Some(InteractionResult::Success),
             Some("fail") => Some(InteractionResult::Fail),
@@ -1450,15 +1465,17 @@ impl ItemPart for Placer {
     fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
         let item = event.stack.item().id(host);
         let state = host.block_state_string(event.state);
+        let dimension = event.placer.map(|p| player_dimension(host, p)).unwrap_or_else(|| "minecraft:overworld".to_owned());
         let request = json!({
             "op": "placed",
+            "dim": dimension,
             "pos": event.pos,
             "state": state,
             "item": item,
             "count": event.stack.count(),
             "player": event.placer.map(|p| player_json(host, p)),
         });
-        call(host, request);
+        call_in(host, &dimension, request);
     }
 }
 
@@ -1786,8 +1803,9 @@ impl Hooks for Mod {
         let Some(player) = host.players().acting_player() else {
             return Flow::Continue;
         };
-        let request = json!({ "op": "will_destroy", "pos": event.pos, "state": state, "player": player_json(host, player) });
-        call(host, request);
+        let dimension = player_dimension(host, player);
+        let request = json!({ "op": "will_destroy", "dim": dimension, "pos": event.pos, "state": state, "player": player_json(host, player) });
+        call_in(host, &dimension, request);
         Flow::Continue
     }
 

@@ -50,8 +50,10 @@ import net.minecraft.world.level.entity.EntityInLevelCallback;
  * the fields mods read filled in; the player mirrors the {@link BridgePlayer} the server side has
  * for the local player.
  */
-final class BridgeClient {
-    private final Bridge bridge;
+public final class BridgeClient {
+    private Bridge bridge;
+    /** The client made before any bridge, for loaders whose client set-up runs while mods load. */
+    private static BridgeClient early;
     final StandInMinecraft minecraft;
     final Font font;
     private final StandInGui gui;
@@ -88,10 +90,21 @@ final class BridgeClient {
         set(Gui.class, gui, "hud", hud);
         com.mojang.blaze3d.platform.Window window = Allocate.instance(com.mojang.blaze3d.platform.Window.class);
         set(Minecraft.class, minecraft, "window", window);
+        set(Minecraft.class, minecraft, "atlasManager", BridgeAtlas.manager());
         set(Level.class, clientLevel, "isClientSide", true);
         set(Level.class, clientLevel, "dimension", Level.OVERWORLD);
         minecraft.level = clientLevel;
         setStatic(Minecraft.class, "instance", minecraft);
+        if (bridge != null) {
+            finish();
+        }
+    }
+
+    /**
+     * What needs the mods loaded: the options (NeoForge's key mappings come from every mod), the
+     * Fabric networking hook-up and Fabric's client-started event.
+     */
+    private void finish() throws ReflectiveOperationException {
         java.io.File optionsFolder = new java.io.File(System.getProperty("copperbrew.bridge.data", "."));
         set(Minecraft.class, minecraft, "options", new net.minecraft.client.Options(minecraft, optionsFolder));
         setFabricAddon(listener);
@@ -116,15 +129,42 @@ final class BridgeClient {
         } catch (ClassNotFoundException e) {
             // No Fabric API.
         } catch (java.lang.reflect.InvocationTargetException e) {
-            bridge.note("a mod failed when told the client started: " + e.getCause());
-            bridge.problem(e.getCause());
+            if (bridge == null) {
+                System.err.println("Copperbrew: a mod failed when told the client started: " + e.getCause());
+            } else {
+                bridge.note("a mod failed when told the client started: " + e.getCause());
+                bridge.problem(e.getCause());
+            }
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
     }
 
     static BridgeClient create(Bridge bridge) throws ReflectiveOperationException, IOException {
+        if (early != null && early.bridge == null) {
+            early.bridge = bridge;
+            injectLanguage(); // again: made before the mods loaded, it lacked their translations
+            early.finish();
+            return early;
+        }
         return new BridgeClient(bridge);
+    }
+
+    /**
+     * The client's stand-ins ({@code Minecraft.getInstance()} with its font, window, options and
+     * screen manager) before mods load: NeoForge fires its client set-up events while mods load,
+     * where mods read them (Tinkers' Construct reads the font). The bridge takes this client over
+     * when the first player joins.
+     */
+    public static void installEarly() {
+        if (early != null) {
+            return;
+        }
+        try {
+            early = new BridgeClient(null);
+        } catch (ReflectiveOperationException | IOException | RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: the client's stand-ins could not be made before mods load: " + e);
+        }
     }
 
     // --- the local player ---
@@ -184,7 +224,17 @@ final class BridgeClient {
 
     /** The server sent the local player a packet: it reaches the client side after the call. */
     void fromServer(Packet<?> packet) {
+        if (DEBUG_PACKETS) {
+            System.err.println("Copperbrew packet to client: " + describe(packet));
+        }
         toClient.add(packet);
+    }
+
+    private static final boolean DEBUG_PACKETS = Boolean.getBoolean("copperbrew.debug.packets");
+
+    private static String describe(Packet<?> packet) {
+        return packet instanceof ClientboundCustomPayloadPacket custom ? "payload " + custom.payload().type().id()
+                : packet.type().toString();
     }
 
     boolean pendingForServer() {
@@ -208,14 +258,43 @@ final class BridgeClient {
     private void receive(Packet<?> packet) {
         if (packet instanceof ClientboundCustomPayloadPacket custom) {
             CustomPacketPayload payload = custom.payload();
-            if (!BridgeNetworking.get().receiveOnClient(payload, this)) {
+            boolean handled = BridgeNetworking.get().receiveOnClient(payload, this);
+            if (DEBUG_PACKETS) {
+                System.err.println("Copperbrew payload " + payload.type().id() + " on the client: " + (handled ? "handled" : "no handler")
+                        + "; screen " + (screen() == null ? "none" : screen().getClass().getName()));
+            }
+            if (!handled) {
                 bridge.note("no client-side receiver for " + payload.type().id());
             }
         } else if (packet instanceof ClientboundOpenScreenPacket open) {
             MenuScreens.create(open.getType(), minecraft, open.getContainerId(), open.getTitle());
         } else if (packet instanceof ClientboundContainerClosePacket) {
             gui.setScreen(null);
+        } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket content) {
+            // The open menu's slots, as the client's handleContainerContent fills them.
+            var menu = openMenu(content.containerId());
+            if (menu != null) {
+                menu.initializeContents(content.stateId(), content.items(), content.carriedItem());
+            }
+        } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket slot) {
+            var menu = openMenu(slot.getContainerId());
+            if (menu != null && slot.getSlot() >= 0 && slot.getSlot() < menu.slots.size()) {
+                menu.setItem(slot.getSlot(), slot.getStateId(), slot.getItem());
+            }
+        } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundContainerSetDataPacket data) {
+            var menu = openMenu(data.getContainerId());
+            if (menu != null) {
+                menu.setData(data.getId(), data.getValue());
+            }
         }
+    }
+
+    /** The client's open menu if it has this id. */
+    private net.minecraft.world.inventory.AbstractContainerMenu openMenu(int id) {
+        if (player == null || player.containerMenu == null) {
+            return null;
+        }
+        return player.containerMenu.containerId == id ? player.containerMenu : null;
     }
 
     /** Runs the server side's handling of what the client side sent: on Horizon's server thread. */
@@ -248,6 +327,11 @@ final class BridgeClient {
     /** The client side's {@code Minecraft}, its player, and the server side's player. */
     Object minecraft() {
         return minecraft;
+    }
+
+    /** The client side's connection to the server (the stand-in packet listener). */
+    Object listener() {
+        return listener;
     }
 
     StandInPlayer clientPlayer() {
@@ -421,8 +505,13 @@ final class BridgeClient {
     }
 
     private static void setFabricAddon(ClientPacketListener listener) throws ReflectiveOperationException {
-        Class<?> addonType = Class.forName("net.fabricmc.fabric.impl.networking.client.ClientPlayNetworkAddon", false,
-                BridgeClient.class.getClassLoader());
+        Class<?> addonType;
+        try {
+            addonType = Class.forName("net.fabricmc.fabric.impl.networking.client.ClientPlayNetworkAddon", false,
+                    BridgeClient.class.getClassLoader());
+        } catch (ClassNotFoundException e) {
+            return; // No Fabric API (a NeoForge game).
+        }
         Object addon = Allocate.instance(addonType);
         for (Class<?> c = addonType; c != null; c = c.getSuperclass()) {
             for (Field f : c.getDeclaredFields()) {
@@ -682,9 +771,49 @@ final class BridgeClient {
                     ? m.client.bridge.server().registryAccess() : null;
         }
 
+        /**
+         * The server side's world where the local player is: in singleplayer the client's world
+         * mirrors it, so what client code reads (a menu's block entity, the blocks around) is read
+         * from it.
+         */
+        private static Level server() {
+            return net.minecraft.client.Minecraft.getInstance() instanceof StandInMinecraft m && m.client.serverPlayer != null
+                    ? m.client.serverPlayer.level() : null;
+        }
+
         @Override
         public ResourceKey<Level> dimension() {
-            return Level.OVERWORLD;
+            Level server = server();
+            return server == null ? Level.OVERWORLD : server.dimension();
+        }
+
+        @Override
+        public net.minecraft.core.Holder<net.minecraft.world.level.dimension.DimensionType> dimensionTypeRegistration() {
+            Level server = server();
+            return server == null ? null : server.dimensionTypeRegistration();
+        }
+
+        @Override
+        public net.minecraft.world.level.dimension.DimensionType dimensionType() {
+            Level server = server();
+            return server == null ? null : server.dimensionType();
+        }
+
+        @Override
+        public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+            Level server = server();
+            return server == null ? net.minecraft.world.level.block.Blocks.AIR.defaultBlockState() : server.getBlockState(pos);
+        }
+
+        @Override
+        public net.minecraft.world.level.material.FluidState getFluidState(net.minecraft.core.BlockPos pos) {
+            return getBlockState(pos).getFluidState();
+        }
+
+        @Override
+        public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(net.minecraft.core.BlockPos pos) {
+            Level server = server();
+            return server == null ? null : server.getBlockEntity(pos);
         }
     }
 

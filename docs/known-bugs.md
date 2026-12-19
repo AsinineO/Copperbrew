@@ -161,6 +161,44 @@ Bugs found while testing, with what is known about each. Newest first.
 - **The feature placed in a chunk finds its dimension through the chunk the bridge built**: this
   Horizon build does not tell features their dimension. A placed feature of a mod's own placement in
   an ordinary level at the same chunk position as a built Twilight chunk would see Twilight biomes.
+- **Fixed: helpers clashed with the main process on start** (19 December 2026): they opened the
+  same structure template folder (Minecraft locks it for one process: Twilight Forest structures
+  failed with "structure templates not set up"), and on the Fabric side cleared and rewrote the
+  patched-class cache while the main process wrote it (classes failed to load after a front end
+  rebuild). Helpers now keep their own structure folder and only read a finished class cache.
+
+## Tinkers' Construct (NeoForge port for 26.3, 19 December 2026)
+
+The owner's jar is an unofficial port ("3.11.2.166-port26.3-alpha1", Mantle bundled inside). It
+loads beside Twilight Forest: 984 blocks and 613 items, its guidebook given on joining, its blocks
+drawn with their own models, the part builder's screen opened with its own code.
+
+- **Fixed (general, NeoForge): client set-up events read `Minecraft.getInstance()`**: the client's
+  stand-ins are now made before mods load (Tinkers reads the font there).
+- **Fixed (general): spawn rules in the newer form** (`count` as an int provider instead of
+  `minCount`/`maxCount`, which Horizon reads) are rewritten by the packer. Horizon reads biome and
+  structure modifiers from every layer, so a file the packer rewrites is left out of Horizon's copy
+  of the jar (`HOME/jars/<sha512>.jar`); the player's jar is unchanged.
+- **Fixed (general): a player's click, block placing and block breaking ran in the Overworld**
+  whatever the player's dimension: they now run in the player's dimension (a block entity in the
+  Twilight Forest was not found).
+- **Fixed (general, NeoForge): the client side had no NeoForge networking**: mods' and NeoForge's
+  payloads now reach their handlers (`NeoBridgeNetworking`), NeoForge's client payload handlers and
+  the mods' menu screens are registered as a client does at start.
+- **Fixed (general): menus' slot contents** (`container_set_content`, `container_set_slot`,
+  `container_set_data`) now reach the client's open menu; the client's world reads blocks and block
+  entities from the server side's world, as singleplayer's mirrors it.
+- **Fixed (general): screens drawing texture atlas sprites** (`Minecraft.getAtlasManager()`):
+  stand-in atlases whose sprites draw as their texture.
+- **Fixed: empty advancement records** (`PlayerAdvancements` allocated with null collections) made
+  any mod that triggers an advancement fail, opening Tinkers' menus among them.
+- **Open: the player's inventory in mods' menus.** Horizon keeps the real inventory; the Java side's
+  player has an empty one, so a mod's menu shows no items in the player's slots and cannot take
+  items from them. Needs the inventory synced both ways while a mod menu is open.
+- **Open: Mantle's model loaders** (`mantle:connected`, retextured tables): Horizon draws only their
+  plain elements; some item icons show the missing texture.
+- **Open: recipes of Tinkers' own kinds** (casting, melting, part building, alloying) are skipped
+  by Horizon, which reads only recipe kinds it knows; the Java side has them all.
 
 ## Ristretto
 
