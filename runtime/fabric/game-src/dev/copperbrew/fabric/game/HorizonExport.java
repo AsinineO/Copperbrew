@@ -556,6 +556,13 @@ public final class HorizonExport {
         }
         root.add("block_properties", properties);
         root.add("block_tints", blockTints());
+        // The loader's shared tags and the mods' own ingredient kinds, which Horizon has no loader for.
+        try {
+            root.add("common_tags", BridgeRecipeData.commonTags(dataLookups, warnings));
+            root.add("custom_ingredients", BridgeRecipeData.customIngredients(registries(), warnings));
+        } catch (RuntimeException | LinkageError e) {
+            warnings.add("the loader's tags and the mods' ingredients not read: " + e);
+        }
         try {
             root.add("creatures", BridgeCreatures.describe(warnings));
         root.add("creature_models", BridgeModels.describe(warnings));

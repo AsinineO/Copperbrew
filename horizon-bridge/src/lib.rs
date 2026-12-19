@@ -31,6 +31,7 @@ mod bridge_config;
 use bridge_config::CONFIG;
 mod creatures;
 mod models;
+mod recipes;
 mod portals;
 mod dimensions;
 
@@ -1637,6 +1638,12 @@ struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
+    fn ingredient(&self, _context: &dyn mod_api::DataLoadContext, event: &mut mod_api::IngredientEvent<'_>) {
+        if let Some(items) = recipes::items(event.kind, event.data) {
+            event.items.extend(items.iter().cloned());
+        }
+    }
+
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
         if matches!(event.phase, mod_api::ServerTickPhase::ServerTickStart { .. }) {
             return;

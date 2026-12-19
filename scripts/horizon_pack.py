@@ -515,6 +515,23 @@ def copy_bridge(home):
     return target
 
 
+def common_tags(export, mod):
+    """The loader's shared c: tags (sticks are #c:rods/wooden), as Java resolved them.
+
+    On Java NeoForge and Fabric API ship these tags; Horizon has no loader, so a recipe naming one
+    would be refused. Each is written with every element optional; tag files from several packs add
+    up, so a mod's own copy of a c: tag still counts.
+    """
+    count = 0
+    for path, values in export.get("common_tags", {}).items():
+        if not values:
+            continue
+        write_json(mod / "data" / "c" / "tags" / f"{path}.json",
+                   {"replace": False, "values": [{"id": v, "required": False} for v in values]})
+        count += 1
+    return count
+
+
 def install_bridge(home, target, export, command):  # noqa: C901
     """Writes the bridge's bridge_config.rs for this instance, and turns it on."""
     work = home / "copperbrew"
@@ -534,6 +551,8 @@ def install_bridge(home, target, export, command):  # noqa: C901
     (work / "block_tints.json").write_text(json.dumps(export.get("block_tints", {})), encoding="utf-8")
     # The mods' creatures' models (their own renderers' baked parts), drawn by the bridge.
     (work / "creature_models.json").write_text(json.dumps(export.get("creature_models", {})), encoding="utf-8")
+    # The mods' own ingredient kinds, with the items each matches (Horizon asks the bridge).
+    (work / "custom_ingredients.json").write_text(json.dumps(export.get("custom_ingredients", [])), encoding="utf-8")
     config = json.dumps({"command": command, "dir": str(work), "placed_by": block_items, "blocks": blocks,
                          "own_behaviour": own_behaviour,
                          "portal_blocks": portal_blocks,
@@ -542,7 +561,8 @@ def install_bridge(home, target, export, command):  # noqa: C901
                          "creatures": sorted(c["id"] for c in export.get("creatures", [])),
                          "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
                          "block_tints": "block_tints.json",
-                         "creature_models": "creature_models.json"},
+                         "creature_models": "creature_models.json",
+                         "custom_ingredients": "custom_ingredients.json"},
                         indent=2)
     (target / "src" / "bridge_config.rs").write_text(
         "// Written by scripts/horizon_pack.py for this instance.\npub const CONFIG: &str = r####\"" + config
@@ -590,6 +610,8 @@ def main():
 
     if args.bridge:
         counts["creatures"] = creature_bodies(export, mod)
+
+    counts["common_tags"] = common_tags(export, mod)
 
     if args.bridge:
         for jar in args.jar:
