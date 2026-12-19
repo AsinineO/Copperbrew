@@ -80,10 +80,11 @@ def kinds(value, out):
     return out
 
 
-def java_features(jar, mod):
+def java_features(jar, mod, ids=None):
     """Points each worldgen feature of the jar that uses a kind of its own anywhere (a tree or a
     decoration Horizon has no code for) at the bridge's feature kind, which runs the feature from
-    the jar's own file through the mod's own code. Returns how many."""
+    the jar's own file through the mod's own code. Returns how many; adds to `ids` the vanilla
+    features the jar replaced, which are named outside its namespace."""
     count = 0
     with zipfile.ZipFile(jar) as z:
         for name in z.namelist():
@@ -122,6 +123,8 @@ def java_features(jar, mod):
                     write_json(mod / "data" / "copperbrew_bridge" / "worldgen" / "placed_feature" / "java"
                                / parts[1] / f"{path}.json", java)
                     PLACED_REDIRECTS[f"{parts[1]}:{path}"] = f"copperbrew_bridge:java/{parts[1]}/{path}"
+                    if ids is not None:
+                        ids.append(f"{parts[1]}:{path}")
                 else:
                     write_json(mod / "data" / parts[1] / "worldgen" / "placed_feature" / f"{path}.json", java)
                 count += 1
@@ -633,7 +636,7 @@ def loader_models(export, jars, mod):
     return count
 
 
-def install_bridge(home, target, export, command):  # noqa: C901
+def install_bridge(home, target, export, groups):  # noqa: C901
     """Writes the bridge's bridge_config.rs for this instance, and turns it on."""
     work = home / "copperbrew"
     work.mkdir(exist_ok=True)
@@ -654,7 +657,9 @@ def install_bridge(home, target, export, command):  # noqa: C901
     (work / "creature_models.json").write_text(json.dumps(export.get("creature_models", {})), encoding="utf-8")
     # The mods' own ingredient kinds, with the items each matches (Horizon asks the bridge).
     (work / "custom_ingredients.json").write_text(json.dumps(export.get("custom_ingredients", [])), encoding="utf-8")
-    config = json.dumps({"command": command, "dir": str(work), "placed_by": block_items, "blocks": blocks,
+    config = json.dumps({"command": groups[0]["command"], "dir": str(work), "placed_by": block_items, "blocks": blocks,
+                         # Several loaders: one Java process group each, and what each one's mods own.
+                         "groups": groups if len(groups) > 1 else [],
                          "own_behaviour": own_behaviour,
                          "portal_blocks": portal_blocks,
                          "java_dimensions": export.get("bridge_dimensions", []),
@@ -672,9 +677,35 @@ def install_bridge(home, target, export, command):  # noqa: C901
     print(f"{target}: native bridge, {len(block_items)} block items run their block's own placement code")
 
 
+def merge_exports(exports):
+    """One export from several (one per loader: Fabric's mods and NeoForge's run in two
+    processes): their lists side by side, their tables together, the first export's value for
+    anything else."""
+    if len(exports) == 1:
+        return exports[0]
+    merged = {}
+    for export in exports:
+        for key, value in export.items():
+            if key not in merged:
+                merged[key] = json.loads(json.dumps(value))
+            elif isinstance(value, list) and isinstance(merged[key], list):
+                if key == "namespaces":
+                    merged[key] += [v for v in value if v not in merged[key]]
+                else:
+                    merged[key] += value
+            elif isinstance(value, dict) and isinstance(merged[key], dict):
+                for k, v in value.items():
+                    if isinstance(v, list) and isinstance(merged[key].get(k), list):
+                        merged[key][k] += [x for x in v if x not in merged[key][k]]
+                    else:
+                        merged[key].setdefault(k, v)
+    return merged
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("export")
+    ap.add_argument("export", nargs="+",
+                    help="the export of each Java process: one, or one per loader (with --loader and --bridge each)")
     ap.add_argument("--jar", action="append", default=[], help="a mod jar whose assets and data to layer")
     ap.add_argument("--instance", required=True, help="the Horizon instance's game folder")
     ap.add_argument("--id", default="copperbrew_fabric")
@@ -682,13 +713,28 @@ def main():
                     help="a Horizon mod of the instance to turn off (another Copperbrew set), keeping its files")
     ap.add_argument("--properties", default=",".join(NIGHTLY_2026_12_13),
                     help="block properties the target Horizon build accepts, comma-separated ('all' for every one)")
-    ap.add_argument("--bridge", metavar="JAVA_COMMAND_JSON",
+    ap.add_argument("--bridge", metavar="JAVA_COMMAND_JSON", action="append", default=[],
                     help="also install the native bridge mod (horizon-bridge/), which starts Copperbrew with this "
                          "command (a JSON list, run in the instance's copperbrew/ folder) and runs the mods' own "
-                         "code for their blocks")
+                         "code for their blocks; one per export")
+    ap.add_argument("--loader", action="append", default=[],
+                    help="the loader of each export (fabric, neoforge), when there are several")
     args = ap.parse_args()
 
-    export = json.loads(Path(args.export).read_text(encoding="utf-8"))
+    exports = [json.loads(Path(e).read_text(encoding="utf-8")) for e in args.export]
+    if len(exports) > 1 and (len(args.bridge) != len(exports) or len(args.loader) != len(exports)):
+        ap.error("several exports need one --bridge and one --loader each, in the same order")
+    export = merge_exports(exports)
+    # Each process's group: the loader, its command, the namespaces its mods own, and the vanilla
+    # ids its mods replaced (filled as the jars are read).
+    groups = [{"name": (args.loader[i] if i < len(args.loader) else "java"),
+               "command": json.loads(args.bridge[i]) if i < len(args.bridge) else [],
+               "namespaces": [ns for ns in e.get("namespaces", []) if ns not in ("minecraft", "c")],
+               "ids": []} for i, e in enumerate(exports)]
+
+    def group_of(jar):
+        jar_id = mod_identity(jar)[0]
+        return next((g for g in groups if jar_id in g["namespaces"]), groups[0])
     properties = None if args.properties == "all" else set(args.properties.split(","))
     home = Path(args.instance)
     content = home / "horizon-mods" / args.id
@@ -716,7 +762,7 @@ def main():
 
     if args.bridge:
         for jar in args.jar:
-            counts["java_features"] = counts.get("java_features", 0) + java_features(jar, mod)
+            counts["java_features"] = counts.get("java_features", 0) + java_features(jar, mod, group_of(jar)["ids"])
 
     # The mods' conditional data files whose conditions Horizon cannot answer (a mod's own
     # condition, a Java mod being loaded), answered by the mods in Java at export: a copy saying only
@@ -788,7 +834,7 @@ def main():
         enable(home, args.id, on=False)
         for other in args.disable:
             enable(home, other, on=False)
-        install_bridge(home, mod, export, json.loads(args.bridge))
+        install_bridge(home, mod, export, groups)
     lines = [
         f"id = {toml_string(args.id)}",
         'name = "Mods through Copperbrew"',

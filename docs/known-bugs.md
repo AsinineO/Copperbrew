@@ -192,13 +192,54 @@ drawn with their own models, the part builder's screen opened with its own code.
   stand-in atlases whose sprites draw as their texture.
 - **Fixed: empty advancement records** (`PlayerAdvancements` allocated with null collections) made
   any mod that triggers an advancement fail, opening Tinkers' menus among them.
-- **Open: the player's inventory in mods' menus.** Horizon keeps the real inventory; the Java side's
-  player has an empty one, so a mod's menu shows no items in the player's slots and cannot take
-  items from them. Needs the inventory synced both ways while a mod menu is open.
-- **Open: Mantle's model loaders** (`mantle:connected`, retextured tables): Horizon draws only their
-  plain elements; some item icons show the missing texture.
-- **Open: recipes of Tinkers' own kinds** (casting, melting, part building, alloying) are skipped
-  by Horizon, which reads only recipe kinds it knows; the Java side has them all.
+- **Fixed (general): the player's inventory in mods' menus.** Horizon's inventory goes to the Java
+  player as item text when it changes; slots the mods' code changes come back and are written into
+  Horizon's player. Clicks and buttons in a mod's menu run on the server side's menu (a stand-in
+  game mode). Part Builder tested: planks and a pattern in, a part chosen and taken out, the part
+  in the real inventory.
+- **Fixed (general): the loader's shared tags and the mods' own ingredient kinds.** The `c:` tags
+  (`#c:rods/wooden`...) come with NeoForge and Fabric API on Java; the export now writes them as
+  Java resolved them, and resolves each custom ingredient (`neoforge:ingredient_type`,
+  `fabric:type`) to its items for Horizon's ingredient hook. About 100 refused recipes now load.
+- **Better: items whose models are of a mod's own kind** (`tconstruct:material`,
+  `mantle:retextured_item`) are drawn from their plain model file, with the loader's own model
+  files (`neoforge:item/default`) under the bridge's namespace. Tables, stations, parts and tools
+  draw; parts and tools are not tinted by material (Tinkers' code makes those textures), and
+  retextured tables show their default wood.
+- **Open: crafting-grid recipes of a mod's own kind** (about 35: Twilight Forest's traveller's gear
+  and repairs, `tconstruct:legacy_conditional`). Horizon's `prepare_item_craft` hook gives no grid
+  contents, and a grid with no Horizon recipe hands its ingredients back when taken, so these need
+  a Horizon change. The mods' machines (casting, melting, drying, part building) use Java's own
+  recipes and work.
+- **Open: Mantle's block model loaders** (`mantle:connected` glass): only their plain elements are
+  drawn.
+- **Quirk: the first click in a mod's screen right after it opens is lost.**
+
+## Fabric and NeoForge mods together (19 December 2026)
+
+One game runs both loaders' mods (`docs/design/mixed-loaders.md`): Waystones and Biomes O' Plenty
+(Fabric) with Twilight Forest and Tinkers (NeoForge), 1507 blocks and 667 items. Tested in a new
+world: Biomes O' Plenty's trees generate, a waystone placed opens its own screen, a part builder
+next to it opens its menu, the Twilight Forest generates.
+
+- **How:** one Java process group per loader, each with its own world generation helpers; the
+  bridge sends each question to the group owning the block, feature, structure, dimension or
+  creature it names, and ticks, rules, saving and the world opening to all. The first group keeps
+  `<world>/copperbrew`; others keep `<world>/copperbrew-<loader>`.
+- **Another loader's block** reads as bedrock in a process (solid and never replaced, so its world
+  generation neither builds into nor over it).
+- **Another loader's item** in a player's inventory is a placeholder (a barrier carrying the item)
+  in a process's menus: moving it moves the real item; it goes back to Horizon as it came.
+- **Fixed: inventory echoes.** Horizon's item text and Java's differ in quoting, so every slot read
+  as changed and was written back; with two processes these echoes could overwrite each other (a
+  waystone was lost in testing). Slots are now compared in Java's own text, and each group is sent
+  an inventory only when its own copy is out of date.
+- **Open: a placeholder dropped on the ground** (a menu closed with it on the cursor and a full
+  inventory) would drop as a barrier.
+- **Open: stand-in blocks with the other loader's shapes and tags** (the design's step 4) instead
+  of bedrock; a call from one loader's mod into another loader's mod's classes cannot cross
+  processes.
+- **Cost:** six Java processes (two main, four helpers), about 1 GB each.
 
 ## Ristretto
 

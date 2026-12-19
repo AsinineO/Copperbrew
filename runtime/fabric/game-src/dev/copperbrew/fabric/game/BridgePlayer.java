@@ -60,8 +60,10 @@ public class BridgePlayer extends ServerPlayer {
 
     // --- the inventory, kept the same as Horizon's ---
 
-    /** Each slot as Horizon last had it (SNBT, null for empty), by Inventory's numbers. */
+    /** Each slot as last agreed with Horizon (SNBT as Java writes it, null for empty), by Inventory's numbers. */
     private final String[] known = new String[64];
+    /** Each slot as Horizon last sent it, in Horizon's text. */
+    private final String[] fromHorizon = new String[64];
     /** Whether Horizon's inventory has been received: before that nothing is reported back. */
     private boolean inventorySynced;
 
@@ -79,11 +81,17 @@ public class BridgePlayer extends ServerPlayer {
                 incoming[slot] = pair.get(1).getAsString();
             }
         }
+        if (Boolean.getBoolean("copperbrew.debug.use")) {
+            System.err.println("Copperbrew inventory: from Horizon " + slots);
+        }
         for (int i = 0; i < Math.min(inventory.getContainerSize(), known.length); i++) {
-            if (!java.util.Objects.equals(incoming[i], known[i]) || !java.util.Objects.equals(incoming[i], encode(inventory.getItem(i)))) {
+            if (!inventorySynced || !java.util.Objects.equals(incoming[i], fromHorizon[i])) {
                 inventory.setItem(i, decode(incoming[i]));
             }
-            known[i] = incoming[i];
+            fromHorizon[i] = incoming[i];
+            // Kept as Java writes it (Horizon's text quotes keys, Java's does not), so only a real
+            // change by the mods is reported back.
+            known[i] = encode(inventory.getItem(i));
         }
         inventorySynced = true;
     }
@@ -106,6 +114,9 @@ public class BridgePlayer extends ServerPlayer {
                     change.add(now);
                 }
                 changes.add(change);
+                if (Boolean.getBoolean("copperbrew.debug.use")) {
+                    System.err.println("Copperbrew inventory: slot " + i + " was " + known[i] + ", now " + now);
+                }
                 known[i] = now;
             }
         }
@@ -116,9 +127,16 @@ public class BridgePlayer extends ServerPlayer {
         return bridge.server().registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
     }
 
+    /** Where a placeholder keeps the item it stands for. */
+    private static final String FOREIGN = "copperbrew_foreign_item";
+
     String encode(net.minecraft.world.item.ItemStack stack) {
         if (stack == null || stack.isEmpty()) {
             return null;
+        }
+        var data = stack.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
+        if (data != null && data.copyTag().contains(FOREIGN)) {
+            return data.copyTag().getStringOr(FOREIGN, null);
         }
         return net.minecraft.world.item.ItemStack.CODEC.encodeStart(ops(), stack).result().map(Object::toString).orElse(null);
     }
@@ -128,11 +146,21 @@ public class BridgePlayer extends ServerPlayer {
             return net.minecraft.world.item.ItemStack.EMPTY;
         }
         try {
-            return net.minecraft.world.item.ItemStack.CODEC.parse(ops(), net.minecraft.nbt.TagParser.parseCompoundFully(snbt))
-                    .result().orElse(net.minecraft.world.item.ItemStack.EMPTY);
+            var stack = net.minecraft.world.item.ItemStack.CODEC.parse(ops(), net.minecraft.nbt.TagParser.parseCompoundFully(snbt)).result();
+            if (stack.isPresent()) {
+                return stack.get();
+            }
         } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
-            return net.minecraft.world.item.ItemStack.EMPTY;
+            // Below: kept as a placeholder.
         }
+        // An item this process's mods do not have (another loader's mods' item): a placeholder
+        // the mods' code sees as an occupied slot, carrying the item, which goes back to Horizon
+        // as it came.
+        var placeholder = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.BARRIER);
+        var tag = new net.minecraft.nbt.CompoundTag();
+        tag.putString(FOREIGN, snbt);
+        placeholder.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tag));
+        return placeholder;
     }
 
     @Override

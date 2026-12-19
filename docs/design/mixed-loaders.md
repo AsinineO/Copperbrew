@@ -47,3 +47,17 @@ rule: mods run as their original bytecode on their real loader.
 2. Packer: merge several exports; write the owner table and the stand-in lists.
 3. Java (shared game-src): register stand-ins from a list at start-up.
 4. Test: Waystones and Biomes O' Plenty (Fabric) with Twilight Forest and Tinkers (NeoForge).
+
+## Status (19 December 2026)
+
+Steps 1, 2 and 4 are done and tested (`docs/known-bugs.md`, "Fabric and NeoForge mods together").
+Step 3 is done in its simplest form: another loader's block reads as bedrock and another loader's
+item as a placeholder carrying it, rather than stand-ins with the real shapes and tags. Run the
+packer with one export, `--loader` and `--bridge` per loader:
+
+```
+python scripts/horizon_pack.py fabric-export.json neoforge-export.json \
+  --loader fabric --bridge "$(cat fabric-command.json)" --loader neoforge --bridge "$(cat neoforge-command.json)" \
+  --jar ... --id copperbrew_mixed --disable copperbrew_fabric --disable copperbrew_neoforge --instance ...
+```
+

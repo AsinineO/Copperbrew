@@ -972,9 +972,23 @@ public final class Bridge {
         try {
             return BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, state, false).blockState();
         } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
+            String block = state.split("\\[", 2)[0];
+            var id = net.minecraft.resources.Identifier.tryParse(block);
+            if (id != null && !BuiltInRegistries.BLOCK.containsKey(id)) {
+                // Another loader's mods' block (Fabric's and NeoForge's mods run in two processes):
+                // a stand-in this process's mods' code can read, solid and never replaced, so
+                // their world generation does not build into it or over it.
+                if (FOREIGN.add(block)) {
+                    System.err.println("Copperbrew: " + block + " belongs to the other loader's mods; read here as bedrock");
+                }
+                return net.minecraft.world.level.block.Blocks.BEDROCK.defaultBlockState();
+            }
             throw new IllegalArgumentException("not a block state Minecraft knows: " + state, e);
         }
     }
+
+    /** The other loader's blocks met so far (each named once in the log). */
+    private static final java.util.Set<String> FOREIGN = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private static ItemStack stack(JsonObject request) {
         JsonElement item = request.get("item");
