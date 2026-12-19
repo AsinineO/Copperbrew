@@ -144,8 +144,17 @@ Bugs found while testing, with what is known about each. Newest first.
   because a mod may not write in Minecraft's namespace.
 - **Damage types with a mod's own hurt effect** (`twilightforest:pinch`) use vanilla's default
   effect. **Item rarities a mod added** use the template's rarity.
-- **Mod features in the Twilight Forest take about 65 ms each** on average, mostly waiting for the
-  single link to Java while chunks are built. That is the world-generation speed work, next.
+- **World generation runs in three helper processes beside the main one** (19 December 2026): mod
+  features, mod terrain, structures and biomes no longer queue for the one link the game's ticks
+  use. Twilight Forest land: 34,000 mod features in 90 seconds, against 9,000 with one link (3.8
+  times faster); a feature now takes 23 ms with its wait (44 ms before), 4 ms of it in Java.
+  `COPPERBREW_HELPERS` sets how many (0 turns them off). Each helper is a Java process of about
+  1 GB. Helpers save nothing: block entities their world generation makes (a spawner, a mod's
+  chest) are handed to the main process, which keeps them. Limits: a feature that reads a block
+  entity already in the world from a helper finds none; mods' saved data that world generation
+  changes in a helper is not kept.
+- **Fixed: a world-generation tree next to lava failed** ("EnvironmentAttributeReader" was null):
+  the bridge's world now builds the dimension's environment settings, as vanilla's does.
 - **The feature placed in a chunk finds its dimension through the chunk the bridge built**: this
   Horizon build does not tell features their dimension. A placed feature of a mod's own placement in
   an ordinary level at the same chunk position as a built Twilight chunk would see Twilight biomes.

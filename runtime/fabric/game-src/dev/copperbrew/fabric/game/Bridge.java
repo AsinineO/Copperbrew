@@ -43,6 +43,12 @@ public final class Bridge {
     public static final String MARK = "\u0001cb ";
     private static final Gson GSON = new Gson();
 
+    /**
+     * A helper process: it serves only world generation (features, mod terrain, structures,
+     * biomes) beside the main one, saves nothing, and hands the block entities it made back.
+     */
+    static final boolean HELPER = Boolean.getBoolean("copperbrew.bridge.helper");
+
     private final BufferedReader in;
     private final PrintStream out;
     private final BridgeLevel level;
@@ -114,7 +120,9 @@ public final class Bridge {
                     // A world opened: the mods' data and block entities follow its folder.
                     java.nio.file.Path folder = java.nio.file.Path.of(request.get("dir").getAsString());
                     server.openWorld(folder);
-                    level.openWorld(folder);
+                    if (!HELPER) {
+                        level.openWorld(folder);
+                    }
                     notes.add("mods' data kept in " + folder);
                 }
                 case "will_destroy" -> {
@@ -161,6 +169,7 @@ public final class Bridge {
                     }
                 }
                 case "ping" -> done.addProperty("pong", true);
+                case "adopt" -> level.adoptBlockEntities(request.getAsJsonArray("block_entities"));
                 case "save" -> { }
                 case "tick" -> {
                     if (client != null) {
@@ -198,6 +207,12 @@ public final class Bridge {
             JsonArray p = new JsonArray();
             problems.forEach(p::add);
             done.add("problems", p);
+        }
+        if (HELPER) {
+            var made = level.takeBlockEntities();
+            if (!made.isEmpty()) {
+                done.add("adopt", made);
+            }
         }
         try {
             server.save();

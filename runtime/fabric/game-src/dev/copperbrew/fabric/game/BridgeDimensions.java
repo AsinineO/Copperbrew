@@ -221,11 +221,21 @@ public final class BridgeDimensions {
                 new BridgeResources("data"), HorizonExport.dataRegistries(), server.getStructureTemplateManager());
     }
 
-    private static String encode(net.minecraft.nbt.CompoundTag tag) {
+    static String encode(net.minecraft.nbt.CompoundTag tag) {
         try {
             var bytes = new java.io.ByteArrayOutputStream();
             net.minecraft.nbt.NbtIo.write(tag, new java.io.DataOutputStream(bytes));
             return Base64.getEncoder().encodeToString(bytes.toByteArray());
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** A tag {@link #encode} wrote. */
+    static net.minecraft.nbt.CompoundTag decode(String data) {
+        try {
+            return net.minecraft.nbt.NbtIo.read(new java.io.DataInputStream(
+                    new java.io.ByteArrayInputStream(Base64.getDecoder().decode(data))));
         } catch (java.io.IOException e) {
             throw new java.io.UncheckedIOException(e);
         }

@@ -105,6 +105,9 @@ public class BridgeServer extends DedicatedServer {
 
     /** Writes the saved data that changed, as the server does when it saves the world. */
     void save() {
+        if (Bridge.HELPER) {
+            return; // A helper's data is the main process's to keep.
+        }
         storage.scheduleSave().join();
         for (SavedDataStorage other : dimensionStorage().values()) {
             other.scheduleSave().join();

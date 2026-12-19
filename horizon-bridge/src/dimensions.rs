@@ -3,7 +3,7 @@
 //! dimension (`copperbrew_bridge:java/<namespace>/<path>`) for the biomes of quart cells, fetched
 //! an area at a time. Horizon places the features over that terrain, as it does for any level.
 
-use super::{BLOCK_NAMES, Blocks, LINK, call_level, exchange, heightmap, log, nested_link, state_name, state_of};
+use super::{BLOCK_NAMES, Blocks, call_generation, heightmap, log, state_name, state_of};
 use mod_api::Registrar;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -12,15 +12,7 @@ use std::sync::{Arc, Mutex};
 /// One request on the link from world generation, which has no level to answer Copperbrew's
 /// questions from (terrain and biomes ask none).
 fn call_worldgen(request: Value) -> Option<Value> {
-    match nested_link() {
-        Some(link) => exchange(link, None, &request),
-        None => {
-            let mut guard = LINK.get()?.lock().ok()?;
-            let link = guard.as_mut()?;
-            link.wait_ready()?;
-            exchange(link, None, &request)
-        }
-    }
+    call_generation(None, &request)
 }
 
 /// Standard base64, as Java's `Base64.getEncoder()` writes it.
@@ -284,7 +276,7 @@ impl mod_api::StructurePiece for JavaPiece {
         let chunk = context.chunk();
         let b = context.chunk_box();
         let mut blocks = PieceBlocks(context);
-        let answer = call_level(&mut blocks, json!({
+        let answer = call_generation(Some(&mut blocks), &json!({
             "op": "piece", "dim": self.dimension, "world_seed": self.seed, "data": &*self.data, "seed": random,
             "pivot": self.pivot, "chunk": [chunk.x, chunk.z],
             "box": [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]],

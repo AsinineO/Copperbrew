@@ -42,6 +42,97 @@ struct Link {
 }
 
 static LINK: OnceLock<Mutex<Option<Link>>> = OnceLock::new();
+
+/// Helper Copperbrew processes (the same command, `-Dcopperbrew.bridge.helper=true`): they serve
+/// only world generation (mod features, terrain, structures, biomes), whose requests carry all they
+/// need, so Horizon's world generation threads place mods' features side by side instead of
+/// queueing for the one link the game's ticks also use. Each keeps the setup it was last sent.
+static HELPERS: OnceLock<Vec<Mutex<(Option<Link>, usize)>>> = OnceLock::new();
+/// The requests that set up a world (its folder, its rules), sent again to each helper; with how
+/// many times the world changed, so a helper knows when it is behind.
+static SETUP: Mutex<(Vec<Value>, usize)> = Mutex::new((Vec::new(), 0));
+/// Block entities helpers made, for the main process to keep (next server tick).
+static ADOPT: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+/// How many helpers: `COPPERBREW_HELPERS` (0 turns them off), else 3.
+fn helper_count() -> usize {
+    std::env::var("COPPERBREW_HELPERS").ok().and_then(|v| v.parse().ok()).unwrap_or(3).min(16)
+}
+
+/// Starts the helpers, each readying itself on a thread of its own.
+fn start_helpers(config: &Value) {
+    let mut helper = config.clone();
+    if let Some(command) = helper["command"].as_array_mut() {
+        if command.is_empty() {
+            return;
+        }
+        command.insert(1, json!("-Dcopperbrew.bridge.helper=true"));
+    }
+    let helpers: Vec<_> = (0..helper_count()).map(|_| Mutex::new((start(&helper), 0))).collect();
+    if HELPERS.set(helpers).is_err() {
+        return;
+    }
+    for i in 0..helper_count() {
+        std::thread::spawn(move || {
+            if let Some(slot) = HELPERS.get().and_then(|h| h.get(i)) {
+                if let Ok(mut slot) = slot.lock() {
+                    if let Some(link) = slot.0.as_mut() {
+                        if link.wait_ready().is_some() {
+                            log(&format!("world generation helper {} ready", i + 1));
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// A world generation request: on a free helper (brought up to date with the world's setup),
+/// else the main link if it is free, else the next helper as it frees up.
+fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<Value> {
+    if let Some(link) = nested_link() {
+        return exchange(link, blocks, request);
+    }
+    let answer = match HELPERS.get().filter(|h| !h.is_empty()) {
+        Some(helpers) => {
+            let mut chosen = helpers.iter().find_map(|h| h.try_lock().ok().filter(|s| s.0.as_ref().is_some_and(|l| l.ready)));
+            if chosen.is_none() {
+                if let Ok(mut guard) = LINK.get()?.try_lock() {
+                    if let Some(link) = guard.as_mut().filter(|l| l.ready) {
+                        return exchange(link, blocks, request);
+                    }
+                }
+                static NEXT: AtomicU64 = AtomicU64::new(0);
+                let i = NEXT.fetch_add(1, Ordering::Relaxed) as usize % helpers.len();
+                chosen = helpers[i].lock().ok();
+            }
+            let mut slot = chosen?;
+            let (link, seen) = &mut *slot;
+            let link = link.as_mut()?;
+            link.wait_ready()?;
+            let (setup, version) = SETUP.lock().map(|s| (s.0.clone(), s.1)).unwrap_or_default();
+            if *seen != version {
+                for request in &setup {
+                    exchange(link, None, request);
+                }
+                *seen = version;
+            }
+            exchange(link, blocks, request)?
+        }
+        None => {
+            let mut guard = LINK.get()?.lock().ok()?;
+            let link = guard.as_mut()?;
+            link.wait_ready()?;
+            return exchange(link, blocks, request);
+        }
+    };
+    if let Some(made) = answer["adopt"].as_array().filter(|m| !m.is_empty()) {
+        if let Ok(mut adopt) = ADOPT.lock() {
+            adopt.extend(made.iter().cloned());
+        }
+    }
+    Some(answer)
+}
 /// Every block's key and property names, by name (from the export), for naming the states world
 /// generation hands the bridge.
 /// The mods' blocks the bridge runs code for, by name.
@@ -1237,10 +1328,17 @@ impl mod_api::FeatureType for JavaFeature {
         let world_seed = context.seed();
         let started = std::time::Instant::now();
         let mut blocks = FeatureBlocks(context);
-        let answer = call_level(&mut blocks, json!({
+        let answer = call_generation(Some(&mut blocks), &json!({
             "op": "feature", "feature": feature, "at": origin, "seed": seed, "placed": self.placed,
             "dim": dimension, "world_seed": world_seed,
         }));
+        // What the mods' code did to players (an advancement...) waits for the next server tick.
+        if let Some(items) = answer.as_ref().and_then(|a| a["players"].as_array()).filter(|i| !i.is_empty()) {
+            if let Ok(mut undelivered) = UNDELIVERED.lock() {
+                undelivered.extend(items.iter().cloned());
+            }
+            PENDING.store(true, Ordering::Relaxed);
+        }
         // The feature's writes come back together with its answer: made here, in its order.
         if let Some(writes) = answer.as_ref().and_then(|a| a["writes"].as_array()) {
             for w in writes {
@@ -1392,6 +1490,10 @@ impl Hooks for Mod {
         portals::server_tick(host);
         load_wanted(host);
         write_parked(host);
+        let adopt = ADOPT.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
+        if !adopt.is_empty() {
+            call(host, json!({ "op": "adopt", "block_entities": adopt }));
+        }
         let writes = DEFERRED.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default();
         for (pos, name, flags) in writes {
             ServerBlocks(host, "minecraft:overworld").set(pos, &name, flags);
@@ -1640,7 +1742,8 @@ impl Hooks for Mod {
             return;
         };
         let dir = dir.join("copperbrew");
-        call(host, json!({ "op": "world", "dir": dir.to_string_lossy() }));
+        let world = json!({ "op": "world", "dir": dir.to_string_lossy() });
+        call(host, world.clone());
         // The mods' code reads the world's game rules, as Horizon has them.
         let rules: serde_json::Map<String, Value> = host
             .game_rules()
@@ -1651,7 +1754,12 @@ impl Hooks for Mod {
                 _ => None,
             })
             .collect();
-        call(host, json!({ "op": "rules", "rules": rules }));
+        let rules = json!({ "op": "rules", "rules": rules });
+        call(host, rules.clone());
+        if let Ok(mut setup) = SETUP.lock() {
+            setup.0 = vec![world, rules];
+            setup.1 += 1;
+        }
     }
 
     /// The world closes: the mods' data and block entities are written now.
@@ -1733,5 +1841,6 @@ impl Hooks for Mod {
             JavaFeature { placed: true },
         );
         let _ = LINK.set(Mutex::new(start(&config)));
+        start_helpers(&config);
     }
 }

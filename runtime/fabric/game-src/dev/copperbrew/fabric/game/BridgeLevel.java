@@ -395,6 +395,33 @@ public class BridgeLevel extends ServerLevel {
         }
     }
 
+    /**
+     * A helper's block entities (made by the world generation it ran), handed to the main process,
+     * which keeps them: each its saved data, encoded. The helper forgets them.
+     */
+    com.google.gson.JsonArray takeBlockEntities() {
+        com.google.gson.JsonArray all = new com.google.gson.JsonArray();
+        for (BlockEntity entity : blockEntities.values()) {
+            try {
+                all.add(BridgeDimensions.encode(entity.saveWithFullMetadata(registryAccess())));
+            } catch (RuntimeException e) {
+                System.err.println("Copperbrew: a block entity made by world generation was not kept: " + e);
+            }
+        }
+        blockEntities.clear();
+        return all;
+    }
+
+    /** Block entities a helper made: kept as saved data, loaded when first asked for. */
+    void adoptBlockEntities(com.google.gson.JsonArray all) {
+        for (var e : all) {
+            var tag = BridgeDimensions.decode(e.getAsString());
+            BlockPos pos = new BlockPos(tag.getIntOr("x", 0), tag.getIntOr("y", 0), tag.getIntOr("z", 0));
+            blockEntities.remove(pos);
+            savedBlockEntities.put(pos, tag);
+        }
+    }
+
     /** Writes the block entities Copperbrew holds, and those not asked for since the world opened. */
     void saveBlockEntities() throws java.io.IOException {
         if (blockEntityFile == null) {
@@ -522,6 +549,25 @@ public class BridgeLevel extends ServerLevel {
     public net.minecraft.world.level.dimension.DimensionType dimensionType() {
         return dimensionTypeRegistration().value();
     }
+
+    /**
+     * The dimension's environment (fast lava, water evaporating, sky light...), as vanilla's level
+     * builds it in its constructor, which the bridge's world skips: one per dimension type.
+     */
+    @Override
+    public net.minecraft.world.attribute.EnvironmentAttributeSystem environmentAttributes() {
+        return ATTRIBUTES.computeIfAbsent(dimensionTypeRegistration(), t -> {
+            try {
+                return net.minecraft.world.attribute.EnvironmentAttributeSystem.builder().addDefaultLayers(this).build();
+            } catch (RuntimeException | LinkageError e) {
+                return net.minecraft.world.attribute.EnvironmentAttributeSystem.builder().build();
+            }
+        });
+    }
+
+    /** By dimension type (the bridge's worlds are allocated: no instance field is initialised). */
+    private static final java.util.Map<Object, net.minecraft.world.attribute.EnvironmentAttributeSystem> ATTRIBUTES =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     static synchronized void forgetOthers() {
         for (BridgeLevel other : OTHERS.values()) {
