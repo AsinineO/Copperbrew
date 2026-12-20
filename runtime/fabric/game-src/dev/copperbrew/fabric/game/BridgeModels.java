@@ -46,10 +46,41 @@ public final class BridgeModels {
                 Class<?> event = Class.forName("net.neoforged.neoforge.client.event.EntityRenderersEvent$" + name);
                 post.invoke(null, event.getConstructor().newInstance());
             }
+            addLayers(post);
         } catch (ClassNotFoundException notNeoForge) {
             // Fabric: already registered.
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             System.err.println("Copperbrew: the mods' renderers were not registered: " + e);
+        }
+    }
+
+    /**
+     * NeoForge's {@code EntityRenderersEvent.AddLayers}, which Minecraft posts once its renderers
+     * are made: mods add layers to renderers there, and bake renderers of their own from its
+     * context (Twilight Forest's for a Naga's segments and a Hydra's heads). Its map holds the mod
+     * creatures' renderers, made now, so the layers added stay on the renderers the bridge poses.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void addLayers(java.lang.reflect.Method post) {
+        try {
+            Field field = net.minecraft.client.renderer.entity.EntityRenderers.class.getDeclaredField("PROVIDERS");
+            field.setAccessible(true);
+            var providers = (Map<EntityType<?>, EntityRendererProvider<?>>) field.get(null);
+            Map<EntityType<?>, net.minecraft.client.renderer.entity.EntityRenderer<?, ?>> made = new HashMap<>();
+            for (EntityType<?> type : List.copyOf(providers.keySet())) {
+                if (!"minecraft".equals(BuiltInRegistries.ENTITY_TYPE.getKey(type).getNamespace())) {
+                    LivingEntityRenderer<?, ?, ?> renderer = renderer(type);
+                    if (renderer != null) {
+                        made.put(type, renderer);
+                    }
+                }
+            }
+            Class<?> event = Class.forName("net.neoforged.neoforge.client.event.EntityRenderersEvent$AddLayers");
+            post.invoke(null, event.getConstructors()[0].newInstance(made, new HashMap<>(), new HashMap<>(), context()));
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            note("adding the mods' render layers stopped: " + e.getCause());
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            note("the mods' render layers were not added: " + e);
         }
     }
 
@@ -272,6 +303,13 @@ public final class BridgeModels {
             out.addProperty("texture", texture(renderer, state));
             out.addProperty("body", state.bodyRot);
             JsonArray layers = layers(twin.getType(), renderer, state);
+            JsonArray parts = parts(twin);
+            if (parts != null) {
+                if (layers == null) {
+                    layers = new JsonArray();
+                }
+                layers.addAll(parts);
+            }
             if (layers != null) {
                 out.add("layers", layers);
             }
@@ -513,15 +551,147 @@ public final class BridgeModels {
             try {
                 layer.submit(new com.mojang.blaze3d.vertex.PoseStack(), collector, 0xF000F0, state, state.yRot, state.xRot);
                 if (LAYERS_SEEN.add(prefix)) {
-                    System.err.println("Copperbrew: layer " + layer.getClass().getName() + " of " + typeId + " drew "
+                    note("layer " + layer.getClass().getName() + " of " + typeId + " drew "
                             + count[0] + " model(s); calls " + LAYER_CALLS.get());
                 }
                 LAYER_CALLS.get().clear();
             } catch (RuntimeException | LinkageError e) {
                 if (LAYERS_FAILED.add(prefix)) {
-                    System.err.println("Copperbrew: layer " + layer.getClass().getName() + " of " + typeId + " not drawn: " + e);
+                    note("layer " + layer.getClass().getName() + " of " + typeId + " not drawn: " + e);
                 }
             }
+        }
+        return out;
+    }
+
+    /**
+     * One-time findings about drawing (a layer's first models, a multi-part creature's parts),
+     * sent to Horizon's log with the creatures' next tick ({@link BridgeCreatures}).
+     */
+    static final java.util.concurrent.ConcurrentLinkedQueue<String> NOTES = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    static void note(String what) {
+        System.err.println("Copperbrew: " + what);
+        NOTES.add(what);
+    }
+
+    private static java.lang.reflect.Method multipart;
+    private static boolean noMultipart;
+    private static final java.util.Set<String> PARTS_FAILED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** NeoForge's {@code isMultipartEntity()} for the twin, false where there is none (Fabric). */
+    private static boolean isMultipart(net.minecraft.world.entity.Entity twin) {
+        if (noMultipart) {
+            return false;
+        }
+        try {
+            if (multipart == null) {
+                multipart = net.minecraft.world.entity.Entity.class.getMethod("isMultipartEntity");
+            }
+            return (boolean) multipart.invoke(twin);
+        } catch (NoSuchMethodException e) {
+            noMultipart = true;
+            return false;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** A frustum that sees everything: the bridge records what a mod draws, Horizon culls. */
+    static final class SeeAll extends net.minecraft.client.renderer.culling.Frustum {
+        @SuppressWarnings("unused")
+        private SeeAll() {
+            super((net.minecraft.client.renderer.culling.Frustum) null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public boolean isVisible(net.minecraft.world.phys.AABB box) {
+            return true;
+        }
+
+        @Override
+        public boolean pointInFrustum(double x, double y, double z) {
+            return true;
+        }
+    }
+
+    /**
+     * What a multi-part creature's mod draws for its parts (a Naga's segments, a Hydra's heads and
+     * necks): NeoForge's level drawing events, {@code ExtractLevelRenderStateEvent} then
+     * {@code SubmitCustomGeometryEvent}, posted with only this twin in the client's entity list and
+     * the camera at the twin, recording the models submitted as {@link #layers} does. Each is
+     * marked {@code world}: its move is from the twin's place, not the body's frame. Null for a
+     * creature that is not multi-part, or with no NeoForge.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static JsonArray parts(LivingEntity twin) {
+        if (!isMultipart(twin)) {
+            return null;
+        }
+        String typeId = BuiltInRegistries.ENTITY_TYPE.getKey(twin.getType()).toString();
+        JsonArray out = new JsonArray();
+        String prefix = typeId + "#parts#";
+        int[] count = {0};
+        var collector = layerCollector((model, modelState, pose, texture, tint) -> {
+            String key = prefix + count[0]++;
+            model.setupAnim(modelState);
+            List<Float> numbers = new ArrayList<>();
+            walk(model.root(), numbers);
+            JsonObject drawn = new JsonObject();
+            drawn.addProperty("key", key);
+            JsonArray poseNumbers = new JsonArray();
+            for (float f : numbers) {
+                poseNumbers.add(Math.round(f * 10000f) / 10000f);
+            }
+            drawn.add("pose", poseNumbers);
+            drawn.addProperty("texture", texture);
+            drawn.addProperty("tint", tint);
+            drawn.add("transform", BridgeBlockRenders.poseParts(pose.last().pose()));
+            drawn.addProperty("world", true);
+            if (SHAPES_SENT.add(key)) {
+                drawn.add("shape", part(model.root()));
+            }
+            out.add(drawn);
+        });
+        var before = BridgeClient.StandInLevel.rendering;
+        try {
+            var at = twin.position();
+            var camera = Allocate.instance(net.minecraft.client.Camera.class);
+            Field position = net.minecraft.client.Camera.class.getDeclaredField("position");
+            position.setAccessible(true);
+            position.set(camera, at);
+            var frustum = Allocate.instance(SeeAll.class);
+            var levelState = new net.minecraft.client.renderer.state.level.LevelRenderState();
+            levelState.cameraRenderState.pos = at;
+            var level = net.minecraft.client.Minecraft.getInstance().level;
+            BridgeClient.StandInLevel.rendering = List.of(twin);
+            Object bus = Class.forName("net.neoforged.neoforge.common.NeoForge").getField("EVENT_BUS").get(null);
+            var post = bus.getClass().getMethod("post", Class.forName("net.neoforged.bus.api.Event"));
+            Class<?> extract = Class.forName("net.neoforged.neoforge.client.event.ExtractLevelRenderStateEvent");
+            post.invoke(bus, extract.getConstructors()[0].newInstance(null, levelState, null, level, camera, frustum,
+                    net.minecraft.client.DeltaTracker.ONE));
+            Class<?> submit = Class.forName("net.neoforged.neoforge.client.event.SubmitCustomGeometryEvent");
+            post.invoke(bus, submit.getConstructors()[0].newInstance(levelState, collector,
+                    new com.mojang.blaze3d.vertex.PoseStack(), List.of()));
+            if (LAYERS_SEEN.add(prefix)) {
+                note("the level events drew " + count[0] + " model(s) for " + typeId + "'s parts");
+            }
+        } catch (ClassNotFoundException notNeoForge) {
+            noMultipart = true;
+            return null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Throwable why = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
+            if (PARTS_FAILED.add(typeId)) {
+                StringBuilder where = new StringBuilder();
+                StackTraceElement[] trace = why.getStackTrace();
+                for (int i = 0; i < Math.min(8, trace.length); i++) {
+                    where.append("\n    at ").append(trace[i]);
+                }
+                note(typeId + "'s parts not drawn: " + why + where);
+            }
+        } finally {
+            BridgeClient.StandInLevel.rendering = before;
         }
         return out;
     }

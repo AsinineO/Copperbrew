@@ -103,10 +103,13 @@ Bugs found while testing, with what is known about each. Newest first.
     made in Java; its baked model goes to Horizon and is posed each server tick by the mod's own
     `setupAnim`). Render layers are drawn since 20 December (a Bighorn Sheep's wool: each layer's
     own code runs into a recording collector each tick and the models it submits are drawn over
-    the body); layers that draw items or need the camera are not yet. Not yet: the parts of
-    multi-part creatures (a Naga's segments, a Hydra's heads and necks: Twilight Forest draws them
-    from NeoForge's world-drawing events `ExtractLevelRenderStateEvent` and
-    `SubmitCustomGeometryEvent` over the client's entity list, which the bridge does not post), renderers that need the client's camera (the Armored Giant and the Giant Miner show as
+    the body); layers that draw items or need the camera are not yet. NeoForge's
+    `EntityRenderersEvent.AddLayers` is posted, so layers mods add to other mods' creatures are
+    drawn too (Twilight Forest's shield and ice layers). Multi-part creatures (a Naga's segments, a
+    Hydra's heads and necks) are drawn since 20 December: for a creature NeoForge calls multi-part,
+    NeoForge's world-drawing events (`ExtractLevelRenderStateEvent`, `SubmitCustomGeometryEvent`)
+    are posted each tick with only that creature in the client's entity list, and the models the
+    mod submits are drawn from the creature's place. Not yet: renderers that need the client's camera (the Armored Giant and the Giant Miner show as
     zombies), the plateau boss and the roving cube (no model renderer), and poses are 20 a second,
     eased between ticks;
   - their state is saved with their body (a Horizon attachment, refreshed every 5 seconds), so a
@@ -353,6 +356,13 @@ next to it opens its menu, the Twilight Forest generates.
   Java, an entity a portal sent must step out of the portal it arrives in before it can go back.
 - **Open: lighting a Twilight Forest portal inside the Twilight Forest** did nothing in testing
   (lighting one in the Overworld works); not looked into yet.
+
+## Creatures in the Twilight Forest do not move (found 20 December 2026)
+
+- **Open:** in the Twilight Forest dimension the mods' creatures stand still (deer, Bighorn Sheep,
+  a summoned Naga): their twins are not ticked there, while the same creatures summoned in the
+  overworld walk and are posed. Horizon may not be ticking the bodies in that dimension; to look
+  into next.
 
 ## JEI (Fabric, added to the mixed test game 20 December 2026)
 

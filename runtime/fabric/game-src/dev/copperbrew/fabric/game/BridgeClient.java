@@ -878,6 +878,27 @@ public final class BridgeClient {
             throw new AssertionError("allocated, never constructed");
         }
 
+        /**
+         * The creatures whose world drawing is being recorded ({@link BridgeModels}), as the
+         * client's entity list: mods that draw from the level's render events walk it.
+         */
+        static volatile Iterable<net.minecraft.world.entity.Entity> rendering = java.util.List.of();
+
+        @Override
+        public Iterable<net.minecraft.world.entity.Entity> entitiesForRendering() {
+            return rendering;
+        }
+
+        private static final net.minecraft.world.TickRateManager NORMAL_TICKS = new net.minecraft.world.TickRateManager();
+
+        /** The server world's tick rate (frozen or not), or the normal one where it keeps none. */
+        @Override
+        public net.minecraft.world.TickRateManager tickRateManager() {
+            Level server = server();
+            var ticks = server == null ? null : server.tickRateManager();
+            return ticks == null ? NORMAL_TICKS : ticks;
+        }
+
         @Override
         public RegistryAccess registryAccess() {
             return net.minecraft.client.Minecraft.getInstance() instanceof StandInMinecraft m

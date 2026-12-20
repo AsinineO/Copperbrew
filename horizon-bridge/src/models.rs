@@ -37,6 +37,9 @@ struct Layer {
     texture: String,
     tint: u32,
     transform: Option<[f32; 10]>,
+    /// Drawn from the creature's place with no turn of its body: a part of a multi-part creature
+    /// (a Naga's segment, a Hydra's head), which its mod places in the world itself.
+    world: bool,
 }
 
 /// The layers' models, as the Java side sent each the first time it drew it.
@@ -181,6 +184,7 @@ pub(super) fn posed(entity: u32, twin: &Value) {
                         texture: l["texture"].as_str()?.to_owned(),
                         tint: l["tint"].as_i64().unwrap_or(-1) as u32,
                         transform,
+                        world: l["world"].as_bool().unwrap_or(false),
                     })
                 })
                 .collect::<Vec<_>>(),
@@ -261,6 +265,35 @@ fn apply(part: &mut ModelPart, previous: &[f32], current: &[f32], t: f32, at: &m
     }
 }
 
+/// Draws the layers in the body's frame (`world` false) or the creature's place (`world` true).
+fn draw_layers(
+    draw: &mut dyn BlockEntityDrawContext,
+    layers: &[Layer],
+    shapes: &[Option<Arc<ModelPart>>],
+    t: f32,
+    hurt: bool,
+    world: bool,
+) {
+    for (layer, shape) in layers.iter().zip(shapes) {
+        if layer.world != world {
+            continue;
+        }
+        let Some(shape) = shape else { continue };
+        let mut model = (**shape).clone();
+        apply(&mut model, &layer.previous, &layer.current, t, &mut 0);
+        draw.push();
+        if let Some(x) = layer.transform {
+            draw.translate([x[0], x[1], x[2]]);
+            if x[6].abs() > 0.001 {
+                draw.rotate_about([x[3], x[4], x[5]], x[6], [0.0; 3]);
+            }
+            draw.scale([x[7], x[8], x[9]]);
+        }
+        draw.model_part(&model, &layer.texture, tinted(layer.tint, hurt));
+        draw.pop();
+    }
+}
+
 impl mod_api::EntityRenderer for JavaModel {
     fn submit(&self, entity: &EntityRenderState, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
         let Some((base, default_texture)) = models().get(&self.0) else {
@@ -301,23 +334,16 @@ impl mod_api::EntityRenderer for JavaModel {
                 Ok(g) => posed.layers.iter().map(|l| g.as_ref().and_then(|m| m.get(&l.key).cloned())).collect(),
                 Err(_) => Vec::new(),
             };
-            for (layer, shape) in posed.layers.iter().zip(shapes) {
-                let Some(shape) = shape else { continue };
-                let mut model = (*shape).clone();
-                apply(&mut model, &layer.previous, &layer.current, t, &mut 0);
-                draw.push();
-                if let Some(x) = layer.transform {
-                    draw.translate([x[0], x[1], x[2]]);
-                    if x[6].abs() > 0.001 {
-                        draw.rotate_about([x[3], x[4], x[5]], x[6], [0.0; 3]);
-                    }
-                    draw.scale([x[7], x[8], x[9]]);
-                }
-                draw.model_part(&model, &layer.texture, tinted(layer.tint, hurt));
-                draw.pop();
-            }
+            draw_layers(draw, &posed.layers, &shapes, t, hurt, false);
         }
         draw.pop();
+        if let Some(posed) = &posed {
+            let shapes: Vec<Option<Arc<ModelPart>>> = match LAYER_SHAPES.lock() {
+                Ok(g) => posed.layers.iter().map(|l| g.as_ref().and_then(|m| m.get(&l.key).cloned())).collect(),
+                Err(_) => Vec::new(),
+            };
+            draw_layers(draw, &posed.layers, &shapes, t, hurt, true);
+        }
         if !drawn {
             static WARNED: OnceLock<()> = OnceLock::new();
             if WARNED.set(()).is_ok() {
