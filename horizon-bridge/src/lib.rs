@@ -34,6 +34,8 @@ mod models;
 mod recipes;
 mod portals;
 mod dimensions;
+mod drawn;
+mod items;
 
 struct Link {
     _child: Child,
@@ -264,7 +266,7 @@ fn route(request: &Value) -> Route {
         }
         _ => {}
     }
-    for field in ["state", "feature", "structure", "dim"] {
+    for field in ["state", "feature", "structure", "dim", "item"] {
         if let Some(g) = request[field].as_str().and_then(owner) {
             return Route::One(g);
         }
@@ -1094,6 +1096,7 @@ fn player_json(host: &dyn ServerHost, player: PlayerRef) -> Value {
         "pos": player.entity().position(host),
         "sneaking": player.entity().is_shift_key_down(host).unwrap_or(false),
         "creative": player.is_creative(host).unwrap_or(false),
+        "selected": player.selected_slot(host),
         "xp": player.experience(host).map(|x| json!({ "level": x.level, "progress": x.progress, "total": x.total })),
     });
     if let Some((inventory, hash)) = inventory(host, player, &uuid) {
@@ -1354,8 +1357,13 @@ fn replay(host: &dyn ClientHost, draw: &mut dyn DrawContext, ops: &[Value]) {
             }
             "item" => {
                 flush(draw, &mut batch);
-                if let Some(key) = op["id"].as_str().and_then(|id| mod_api::Identifier::parse(id).ok()).and_then(|id| host.item_key(&id)) {
-                    draw.item(key, [num(&op["at"][0]), num(&op["at"][1])], 16.0);
+                let at = [num(&op["at"][0]), num(&op["at"][1])];
+                // A stack with data of its own draws whole (its model may read that data).
+                let whole = op["stack"].as_str().and_then(|text| host.item_from_snbt(text)).is_some_and(|stack| draw.item_stack(&stack, at, 16.0));
+                if !whole {
+                    if let Some(key) = op["id"].as_str().and_then(|id| mod_api::Identifier::parse(id).ok()).and_then(|id| host.item_key(&id)) {
+                        draw.item(key, at, 16.0);
+                    }
                 }
                 None
             }
@@ -1711,17 +1719,73 @@ impl BlockPart for Clicked {
             "op": "use",
             "dim": dimension,
             "pos": event.click.pos,
+            "hit": event.click.hit.point,
+            "face": event.click.hit.face,
+            "inside": event.click.hit.inside,
+            "side": if matches!(event.click.side, mod_api::LogicalSide::Client) { "client" } else { "server" },
             "state": host.block_state_string(event.state),
             "player": player_json(host, player),
         });
         let answer = call_in(host, &dimension, request)?;
-        match answer["result"].as_str() {
-            Some("success") => Some(InteractionResult::Success),
-            Some("fail") => Some(InteractionResult::Fail),
-            Some("pass") => Some(InteractionResult::Pass),
-            _ => None,
-        }
+        let result = interaction_result(&answer);
+        used_by_main_hand(event.click.player, event.click.pos, result);
+        result
     }
+
+    /// The block's `useItemOn`: the player right-clicks it holding something (a bucket on a tank,
+    /// an item on a table). The held stack is the Java player's own copy of that slot, so what the
+    /// block does to it comes back as an inventory change.
+    fn use_item_on(&self, host: &mut dyn ServerHost, event: &mut mod_api::UseItemOnEvent<'_>) -> Option<InteractionResult> {
+        let off = matches!(event.click.hand, mod_api::client::first_person::Hand::Off);
+        // Minecraft tries the off hand only when the main hand's click did nothing.
+        if off && main_hand_used(event.click.player, event.click.pos) {
+            return Some(InteractionResult::Pass);
+        }
+        let player = host.player(event.click.player)?;
+        let dimension = player_dimension(host, player);
+        let request = json!({
+            "op": "use_item",
+            "dim": dimension,
+            "pos": event.click.pos,
+            "hit": event.click.hit.point,
+            "face": event.click.hit.face,
+            "inside": event.click.hit.inside,
+            "hand": if off { "off" } else { "main" },
+            "side": if matches!(event.click.side, mod_api::LogicalSide::Client) { "client" } else { "server" },
+            "state": host.block_state_string(event.state),
+            "player": player_json(host, player),
+        });
+        let answer = call_in(host, &dimension, request)?;
+        let result = interaction_result(&answer);
+        if !off {
+            used_by_main_hand(event.click.player, event.click.pos, result);
+        }
+        result
+    }
+}
+
+/// The last block click a player's main hand used up (player, block, when): Horizon asks the off
+/// hand next even then, which Minecraft does not (`MultiPlayerGameMode` stops at the first hand
+/// whose click is used), so that ask is answered `Pass` without reaching the mods.
+static MAIN_HAND_USED: Mutex<Option<(u128, [i32; 3], std::time::Instant)>> = Mutex::new(None);
+
+fn used_by_main_hand(player: u128, pos: [i32; 3], result: Option<InteractionResult>) {
+    let used = matches!(
+        result,
+        Some(InteractionResult::Success | InteractionResult::SuccessServer | InteractionResult::Consume | InteractionResult::Fail)
+    );
+    if let Ok(mut last) = MAIN_HAND_USED.lock() {
+        *last = used.then(|| (player, pos, std::time::Instant::now()));
+    }
+}
+
+fn main_hand_used(player: u128, pos: [i32; 3]) -> bool {
+    let Ok(mut last) = MAIN_HAND_USED.lock() else { return false };
+    let hit = last.is_some_and(|(p, at, when)| p == player && at == pos && when.elapsed() < std::time::Duration::from_millis(500));
+    if hit {
+        *last = None;
+    }
+    hit
 }
 
 /// The mods' biome regions (TerraBlender's, as the export collected them), declared to Horizon:
@@ -1956,6 +2020,19 @@ impl ItemPart for Placer {
             "player": event.placer.map(|p| player_json(host, p)),
         });
         call_in(host, &dimension, request);
+    }
+}
+
+/// A block's answer to a click, as Copperbrew named it.
+fn interaction_result(answer: &Value) -> Option<InteractionResult> {
+    match answer["result"].as_str() {
+        Some("success") => Some(InteractionResult::Success),
+        Some("success_server") => Some(InteractionResult::SuccessServer),
+        Some("consume") => Some(InteractionResult::Consume),
+        Some("fail") => Some(InteractionResult::Fail),
+        Some("pass") => Some(InteractionResult::Pass),
+        Some("try_empty_hand") => Some(InteractionResult::TryWithEmptyHand),
+        _ => None,
     }
 }
 
@@ -2199,7 +2276,8 @@ impl Hooks for Mod {
     }
 
     fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-        if event.screen.id == SCREEN && JAVA_SCREEN.load(Ordering::Relaxed) {
+        // Horizon names any mod's screen "mod" as it closes (its id, not the mod's own name).
+        if (event.screen.id == SCREEN || event.screen.id == "mod") && JAVA_SCREEN.load(Ordering::Relaxed) {
             let _ = host;
             if let Ok(mut queue) = INPUT.lock() {
                 queue.push_back(json!({ "op": "input", "input": "close", "screen_group": SCREEN_GROUP.load(Ordering::Relaxed) }));
@@ -2246,6 +2324,11 @@ impl Hooks for Mod {
     /// The mods' creatures drawn by their own models (see `models`).
     fn register_entity_renderers(&self, _: &RegistrationContext, event: &mut mod_api::RegisterEntityRenderersEvent<'_>) {
         models::register(event.renderers);
+    }
+
+    /// Items whose model the mods' own code decides: drawn as the Java side resolves them (see `items`).
+    fn register_special_model_renderer(&self, _: &RegistrationContext, event: &mut mod_api::RegisterSpecialModelRendererEvent<'_>) {
+        items::register(event);
     }
 
     /// A mod dimension whose time stands still under its mod's own timeline is drawn at the time
@@ -2416,6 +2499,7 @@ impl Hooks for Mod {
         declare_biome_regions(r, &config);
         learn_block_names(r, &config);
         dimensions::register(r, &config);
+        drawn::register(r, &config);
         creatures::register(&config);
         r.register_feature_type(
             "java",

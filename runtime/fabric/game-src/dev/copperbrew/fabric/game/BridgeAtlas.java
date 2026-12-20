@@ -53,18 +53,45 @@ final class BridgeAtlas {
                 set(SpriteContents.class, contents, "name", name);
                 set(SpriteContents.class, contents, "width", size[0]);
                 set(SpriteContents.class, contents, "height", size[1]);
+                // Read when models are baked (fluids' models among them); nothing is measured.
+                set(SpriteContents.class, contents, "transparency", com.mojang.blaze3d.platform.Transparency.TRANSPARENT);
+                set(SpriteContents.class, contents, "additionalMetadata", java.util.List.of());
+                // Its pixels, which models read (an item's sprite layer is extruded where it is
+                // opaque, as ItemModelGenerator and the mods' own layer models do).
+                var image = image(name);
+                if (image != null) {
+                    set(SpriteContents.class, contents, "originalImage", image);
+                }
                 TextureAtlasSprite sprite = Allocate.instance(TextureAtlasSprite.class);
                 set(TextureAtlasSprite.class, sprite, "atlasLocation", atlas);
                 set(TextureAtlasSprite.class, sprite, "contents", contents);
-                set(TextureAtlasSprite.class, sprite, "u0", 0f);
-                set(TextureAtlasSprite.class, sprite, "u1", 1f);
+                // Each sprite its own whole-number range of u (index to index + 1), so texture
+                // coordinates a mod's code computes from it name it again (BridgeBlockRenders);
+                // v covers its first frame.
+                int index;
+                synchronized (BY_INDEX) {
+                    BY_INDEX.add(sprite);
+                    index = BY_INDEX.size();
+                }
+                set(TextureAtlasSprite.class, sprite, "u0", (float) index);
+                set(TextureAtlasSprite.class, sprite, "u1", (float) index + 1f);
                 set(TextureAtlasSprite.class, sprite, "v0", 0f);
-                set(TextureAtlasSprite.class, sprite, "v1", 1f);
+                set(TextureAtlasSprite.class, sprite, "v1", size[2] > 0 ? (float) size[1] / size[2] : 1f);
                 return sprite;
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(e);
             }
         });
+    }
+
+    private static final java.util.List<TextureAtlasSprite> BY_INDEX = new java.util.ArrayList<>();
+
+    /** The stand-in sprite whose range of u holds {@code u}, or null. */
+    static TextureAtlasSprite spriteAt(float u) {
+        int index = (int) Math.floor(u);
+        synchronized (BY_INDEX) {
+            return index >= 1 && index <= BY_INDEX.size() ? BY_INDEX.get(index - 1) : null;
+        }
     }
 
     /** The texture's frame size (width, height) and its whole height, from its PNG header; 16 by 16 if unread. */
@@ -103,6 +130,44 @@ final class BridgeAtlas {
             // Unread: the usual size.
         }
         return new int[] {16, 16, 16};
+    }
+
+    private static boolean imagesFailed;
+
+    /** The texture's pixels as a {@code NativeImage} (decoded in Java, not by the game's native decoder), or null. */
+    private static com.mojang.blaze3d.platform.NativeImage image(Identifier name) {
+        if (imagesFailed) {
+            return null;
+        }
+        Identifier file = Identifier.fromNamespaceAndPath(name.getNamespace(), "textures/" + name.getPath() + ".png");
+        try {
+            var resource = assets().getResource(file);
+            if (resource.isEmpty()) {
+                return null;
+            }
+            java.awt.image.BufferedImage decoded;
+            try (InputStream in = resource.get().open()) {
+                decoded = javax.imageio.ImageIO.read(in);
+            }
+            if (decoded == null) {
+                return null;
+            }
+            int w = decoded.getWidth();
+            int h = decoded.getHeight();
+            var image = new com.mojang.blaze3d.platform.NativeImage(w, h, false);
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    image.setPixel(x, y, decoded.getRGB(x, y));
+                }
+            }
+            return image;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        } catch (LinkageError e) {
+            imagesFailed = true;
+            System.err.println("Copperbrew: sprites have no pixels (no native memory for images): " + e);
+            return null;
+        }
     }
 
     private static void set(Class<?> owner, Object target, String name, Object value) throws ReflectiveOperationException {

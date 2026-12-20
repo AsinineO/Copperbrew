@@ -248,58 +248,68 @@ def spawn_count(count):
     return None
 
 
-def plain_item_models(jars, mod):
-    """Copies of the mods' item definitions (assets/<ns>/items/) whose model nodes are of a mod's
-    own kind (tconstruct:material, mantle:retextured_item): Horizon draws those only when a native
-    mod answers for the kind, and otherwise draws the missing model. Each such node is replaced by
-    the item's plain model file (assets/<ns>/models/item/<path>.json) when the jar has one: the
-    item is drawn as that file describes, without what the mod's own code would add (a material's
-    colours, a table's planks)."""
+def java_item_models(jars, mod, namespaces):
+    """Copies of the mods' item definitions (assets/<ns>/items/) that name anything of a mod's own
+    (a model type such as tconstruct:material, a property such as tconstruct:broken, a tint
+    source): Horizon cannot run the mod's code for those. The whole model becomes a special model
+    of type copperbrew:java, which the bridge draws as the mod's real model resolves in Java (its
+    sprites, tints and offsets for the stack), each sprite as a flat item model this writes for
+    every item texture of the jar (copperbrew_bridge:copperbrew_sprite/<ns>/<texture path>, in the
+    bridge's own namespace). The special model's base
+    (its display transforms and particle) is the item's plain model file when the jar has one.
+    Returns the number of definitions changed and the sprites given a model."""
     data = JarData(jars)
     changed = 0
+    sprites = set()
+
+    def own(node):
+        if isinstance(node, list):
+            return any(own(n) for n in node)
+        if not isinstance(node, dict):
+            return False
+        for key in ("type", "property"):
+            value = node.get(key)
+            if isinstance(value, str) and ":" in value and not value.startswith("minecraft:"):
+                return True
+        return any(own(v) for v in node.values())
+
     for z in data.jars:
         names = set(z.namelist())
+        touched_jar = False
         for name in names:
             parts = name.split("/")
             if len(parts) < 4 or parts[0] != "assets" or parts[2] != "items" or not name.endswith(".json"):
                 continue
             ns, path = parts[1], "/".join(parts[3:])[:-len(".json")]
-            if f"assets/{ns}/models/item/{path}.json" not in names:
-                continue
+            if ns not in namespaces:
+                continue  # Horizon has no item there, and the bridge may only write its own namespaces.
             copy = mod / name
             try:
                 definition = json.loads(copy.read_text(encoding="utf-8")) if copy.exists() else data.read(name)
             except ValueError:
                 continue
-            plain = {"type": "minecraft:model", "model": f"{ns}:item/{path}"}
-            touched = False
-
-            def replace(node):
-                nonlocal touched
-                if isinstance(node, list):
-                    return [replace(n) for n in node]
-                if not isinstance(node, dict):
-                    return node
-                kind = node.get("type")
-                if kind == "minecraft:special":
-                    # Its "model" is a special renderer (a mod's own kind is drawn by the mod's
-                    # code), not an item model node: the whole node is replaced or kept.
-                    inner = node.get("model", {}).get("type") if isinstance(node.get("model"), dict) else None
-                    if isinstance(inner, str) and ":" in inner and not inner.startswith("minecraft:"):
-                        touched = True
-                        return dict(plain)
-                    return node
-                if isinstance(kind, str) and ":" in kind and not kind.startswith("minecraft:"):
-                    touched = True
-                    return dict(plain)
-                return {k: replace(v) for k, v in node.items()}
-
-            if isinstance(definition, dict) and "model" in definition:
-                definition["model"] = replace(definition["model"])
-            if touched:
-                write_json(copy, definition)
-                changed += 1
-    return changed
+            if not isinstance(definition, dict) or not own(definition.get("model")):
+                continue
+            base = f"{ns}:item/{path}" if f"assets/{ns}/models/item/{path}.json" in names else "minecraft:item/generated"
+            definition["model"] = {"type": "minecraft:special", "base": base,
+                                   "model": {"type": "copperbrew:java", "fallback": base}}
+            write_json(copy, definition)
+            changed += 1
+            touched_jar = True
+        if not touched_jar:
+            continue
+        for name in names:
+            parts = name.split("/")
+            if len(parts) < 5 or parts[0] != "assets" or parts[2] != "textures" or parts[3] != "item" or not name.endswith(".png"):
+                continue
+            ns, texture = parts[1], "/".join(parts[3:])[:-len(".png")]
+            sprite = f"{ns}:{texture}"
+            if sprite in sprites:
+                continue
+            sprites.add(sprite)
+            write_json(mod / "assets" / "copperbrew_bridge" / "models" / "copperbrew_sprite" / ns / f"{texture}.json",
+                       {"parent": "minecraft:item/generated", "textures": {"layer0": sprite}})
+    return changed, sorted(sprites)
 
 
 def spawners_with_counts(jars, mod):
@@ -645,6 +655,7 @@ def install_bridge(home, target, export, groups):  # noqa: C901
     blocks = sorted(b["id"] for b in export.get("blocks", []))
     own_behaviour = sorted(b["id"] for b in export.get("blocks", []) if b.get("java_own_behaviour"))
     portal_blocks = sorted(b["id"] for b in export.get("blocks", []) if b.get("java_portal"))
+    block_entity_blocks = sorted(b["id"] for b in export.get("blocks", []) if b.get("java_block_entity"))
     # The mods' biome regions (TerraBlender's, collected by the export): large, so in a file the
     # bridge reads at startup rather than in the compiled config.
     regions = export.get("biome_regions", [])
@@ -657,18 +668,22 @@ def install_bridge(home, target, export, groups):  # noqa: C901
     (work / "creature_models.json").write_text(json.dumps(export.get("creature_models", {})), encoding="utf-8")
     # The mods' own ingredient kinds, with the items each matches (Horizon asks the bridge).
     (work / "custom_ingredients.json").write_text(json.dumps(export.get("custom_ingredients", [])), encoding="utf-8")
+    # The item textures given a flat model, which the bridge draws the mods' item models with.
+    (work / "item_sprites.json").write_text(json.dumps(export.get("item_sprites", [])), encoding="utf-8")
     config = json.dumps({"command": groups[0]["command"], "dir": str(work), "placed_by": block_items, "blocks": blocks,
                          # Several loaders: one Java process group each, and what each one's mods own.
                          "groups": groups if len(groups) > 1 else [],
                          "own_behaviour": own_behaviour,
                          "portal_blocks": portal_blocks,
+                         "block_entity_blocks": block_entity_blocks,
                          "java_dimensions": export.get("bridge_dimensions", []),
                          "java_structures": export.get("bridge_structures", []),
                          "creatures": sorted(c["id"] for c in export.get("creatures", [])),
                          "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
                          "block_tints": "block_tints.json",
                          "creature_models": "creature_models.json",
-                         "custom_ingredients": "custom_ingredients.json"},
+                         "custom_ingredients": "custom_ingredients.json",
+                         "item_sprites": "item_sprites.json"},
                         indent=2)
     (target / "src" / "bridge_config.rs").write_text(
         "// Written by scripts/horizon_pack.py for this instance.\npub const CONFIG: &str = r####\"" + config
@@ -780,7 +795,7 @@ def main():
     counts["biomes"] = biomes_without_mod_carvers(args.jar, mod)
     counts["damage_types"] = damage_types_with_vanilla_effects(args.jar, mod)
     counts["spawners"] = spawners_with_counts(args.jar, mod)
-    counts["plain_item_models"] = plain_item_models(args.jar, mod)
+    counts["java_item_models"], export["item_sprites"] = java_item_models(args.jar, mod, set(export.get("namespaces", [])))
     counts["loader_models"] = loader_models(export, args.jar, mod)
     if args.bridge:
         export["bridge_dimensions"] = java_dimensions(export, args.jar, mod)

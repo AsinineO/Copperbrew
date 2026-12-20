@@ -119,6 +119,7 @@ public final class Bridge {
             switch (op) {
                 case "placed" -> placed(request, done);
                 case "use" -> use(request, done);
+                case "use_item" -> useItem(request, done);
                 case "bonemeal_target" -> bonemealTarget(request, done);
                 case "bonemeal_success" -> bonemealSuccess(request, done);
                 case "bonemeal" -> bonemeal(request, done);
@@ -136,6 +137,7 @@ public final class Bridge {
                     if (!HELPER) {
                         level.openWorld(folder);
                     }
+                    server.announceStarted();
                     notes.add("mods' data kept in " + folder);
                 }
                 case "will_destroy" -> {
@@ -190,6 +192,7 @@ public final class Bridge {
                     }
                 }
                 case "render" -> render(request, done);
+                case "item_layers" -> itemLayers(request, done);
                 case "input" -> done.addProperty("used", client != null && client.input(request));
                 default -> throw new IllegalArgumentException("unknown op " + op);
             }
@@ -269,6 +272,9 @@ public final class Bridge {
         BlockPos pos = pos(request.getAsJsonArray("pos"));
         BlockState state = parse(request.get("state").getAsString());
         ItemStack stack = stack(request);
+        if (state.hasBlockEntity()) {
+            level.getBlockEntity(pos); // made now, as the chunk makes it when the block is set, so it ticks
+        }
         state.getBlock().setPlacedBy(level, pos, state, player(request), stack);
         done.addProperty("state", BlockStateParser.serialize(level.getBlockState(pos)));
     }
@@ -296,19 +302,86 @@ public final class Bridge {
     private void use(JsonObject request, JsonObject done) {
         BlockPos pos = pos(request.getAsJsonArray("pos"));
         BlockState state = parse(request.get("state").getAsString());
-        BlockHitResult hit = new BlockHitResult(net.minecraft.world.phys.Vec3.atCenterOf(pos), net.minecraft.core.Direction.UP, pos, false);
+        BlockHitResult hit = hit(request, pos);
         InteractionResult result = state.useWithoutItem(level, player(request), hit);
-        done.addProperty("result", result instanceof InteractionResult.Success ? "success"
-                : result instanceof InteractionResult.Fail ? "fail"
-                : result instanceof InteractionResult.Pass ? "pass" : "try_empty_hand");
+        done.addProperty("result", resultName(result));
         if (DEBUG_USE) {
-            note("use " + state + " at " + pos.toShortString() + ": " + done.get("result").getAsString()
-                    + "; block entity " + level.getBlockEntity(pos) + "; menu " + player(request).containerMenu);
+            note("use (" + (request.has("side") ? request.get("side").getAsString() : "?") + ") " + state + " at " + pos.toShortString() + ": " + done.get("result").getAsString()
+                    + "; block entity " + level.getBlockEntity(pos) + savedText(level.getBlockEntity(pos)) + "; menu " + player(request).containerMenu);
         }
     }
 
+    /** A block entity's saved data, shortened, for debug notes. */
+    private String savedText(net.minecraft.world.level.block.entity.BlockEntity entity) {
+        if (entity == null) {
+            return "";
+        }
+        try {
+            String text = entity.saveWithoutMetadata(level.registryAccess()).toString();
+            return " " + (text.length() > 400 ? text.substring(0, 400) + "..." : text);
+        } catch (RuntimeException e) {
+            return " (not saved: " + e + ")";
+        }
+    }
+
+    /**
+     * A player used the block holding an item: the block's {@code useItemOn} with the player's own
+     * stack in that hand, as {@code ServerPlayerGameMode.useItemOn} calls it (with a copy of the
+     * stack and the sneak check before it). What the block does to the stack or the inventory goes
+     * back to Horizon as inventory changes.
+     */
+    private void useItem(JsonObject request, JsonObject done) {
+        BlockPos pos = pos(request.getAsJsonArray("pos"));
+        BlockState state = parse(request.get("state").getAsString());
+        BridgePlayer player = player(request);
+        var hand = request.has("hand") && "off".equals(request.get("hand").getAsString())
+                ? net.minecraft.world.InteractionHand.OFF_HAND : net.minecraft.world.InteractionHand.MAIN_HAND;
+        ItemStack stack = player.getItemInHand(hand);
+        boolean skipBlock = player.isSecondaryUseActive()
+                && !(player.getMainHandItem().isEmpty() && player.getOffhandItem().isEmpty());
+        InteractionResult result = skipBlock ? InteractionResult.PASS
+                : state.useItemOn(stack, level, player, hand, hit(request, pos));
+        done.addProperty("result", resultName(result));
+        if (DEBUG_USE) {
+            note("use " + stack + " (" + hand + ", " + (request.has("side") ? request.get("side").getAsString() : "?") + ") on "
+                    + state + " at " + pos.toShortString() + ": " + done.get("result").getAsString()
+                    + "; now holding " + player.getItemInHand(hand));
+        }
+    }
+
+    /** Where the player clicked ({@code hit}, {@code face}, {@code inside}), or the top's centre. */
+    private static BlockHitResult hit(JsonObject request, BlockPos pos) {
+        var point = net.minecraft.world.phys.Vec3.atCenterOf(pos);
+        var face = net.minecraft.core.Direction.UP;
+        if (request.has("hit") && request.get("hit").isJsonArray()) {
+            JsonArray h = request.getAsJsonArray("hit");
+            point = new net.minecraft.world.phys.Vec3(h.get(0).getAsDouble(), h.get(1).getAsDouble(), h.get(2).getAsDouble());
+        }
+        if (request.has("face") && request.get("face").isJsonArray()) {
+            JsonArray f = request.getAsJsonArray("face");
+            var normal = net.minecraft.core.Direction.getNearest(f.get(0).getAsInt(), f.get(1).getAsInt(), f.get(2).getAsInt(), null);
+            if (normal != null) {
+                face = normal;
+            }
+        }
+        boolean inside = request.has("inside") && request.get("inside").getAsBoolean();
+        return new BlockHitResult(point, face, pos, inside);
+    }
+
+    private static String resultName(InteractionResult result) {
+        if (result instanceof InteractionResult.Success success) {
+            return switch (success.swingSource()) {
+                case SERVER_ONLY -> "success_server";
+                case NONE -> "consume";
+                default -> "success";
+            };
+        }
+        return result instanceof InteractionResult.Fail ? "fail"
+                : result instanceof InteractionResult.Pass ? "pass" : "try_empty_hand";
+    }
+
     /** Requests about a block a player acts on, which carry the player's dimension. */
-    private static final java.util.Set<String> PLAYER_BLOCK_OPS = java.util.Set.of("placed", "use", "will_destroy");
+    private static final java.util.Set<String> PLAYER_BLOCK_OPS = java.util.Set.of("placed", "use", "use_item", "will_destroy");
 
     private static final boolean DEBUG_USE = Boolean.getBoolean("copperbrew.debug.use");
 
@@ -459,6 +532,20 @@ public final class Bridge {
                 BridgeTicks.playerStart(p);
             }
             BridgeCreatures.tick(this, level, request, done, here);
+            var made = request.getAsJsonArray("made_block_entities");
+            if (made != null) {
+                // Horizon made these with their blocks (a command, a chunk loading): so does Minecraft.
+                for (var at : made) {
+                    BlockPos pos = pos(at.getAsJsonArray());
+                    if (level.getBlockState(pos).hasBlockEntity()) {
+                        level.getBlockEntity(pos);
+                    }
+                }
+            }
+            var drawn = level.tickBlockEntities(here);
+            if (!drawn.isEmpty()) {
+                done.add("drawn", drawn);
+            }
             for (BridgePlayer p : here) {
                 BridgeTicks.playerEnd(p);
             }
@@ -540,6 +627,9 @@ public final class Bridge {
         }
     }
 
+    /** Players the mods were told joined. */
+    private final java.util.Set<java.util.UUID> announced = new java.util.HashSet<>();
+
     /** The player a request names ({@code "player":{"uuid","name","pos","sneaking","creative"}}), or null. */
     private BridgePlayer player(JsonObject request) {
         return player(request, true);
@@ -573,6 +663,10 @@ public final class Bridge {
                 throw new IllegalStateException("could not set up the mods' client side", e);
             }
         }
+        if (!HELPER && client != null && client.serverPlayer() == player && announced.add(uuid)) {
+            // Once the client side follows them, so what the mods send on joining reaches it.
+            server.playerJoined(player);
+        }
         JsonArray at = o.has("pos") && o.get("pos").isJsonArray() ? o.getAsJsonArray("pos") : null;
         net.minecraft.world.phys.Vec3 position = at == null ? net.minecraft.world.phys.Vec3.ZERO
                 : new net.minecraft.world.phys.Vec3(at.get(0).getAsDouble(), at.get(1).getAsDouble(), at.get(2).getAsDouble());
@@ -580,6 +674,12 @@ public final class Bridge {
                 o.has("creative") && o.get("creative").getAsBoolean());
         if (o.has("inventory") && o.get("inventory").isJsonArray()) {
             player.applyInventory(o.getAsJsonArray("inventory"));
+        }
+        if (o.has("selected") && o.get("selected").isJsonPrimitive()) {
+            int slot = o.get("selected").getAsInt();
+            if (slot >= 0 && slot < 9) {
+                player.getInventory().setSelectedSlot(slot);
+            }
         }
         if (o.has("xp") && o.get("xp").isJsonObject()) {
             JsonObject xp = o.getAsJsonObject("xp");
@@ -809,6 +909,7 @@ public final class Bridge {
         JsonArray palette = answer.getAsJsonArray("palette");
         JsonArray data = answer.getAsJsonArray("data");
         if (palette == null || data == null || data.size() != 4096) {
+            MISSING_SECTIONS.add(section);
             return section;
         }
         BlockState[] states = new BlockState[palette.size()];
@@ -823,6 +924,14 @@ public final class Bridge {
             }
         }
         return section;
+    }
+
+    /** Sections Horizon could not give (their chunk is not loaded): read as air, but not known to be air. */
+    private static final java.util.Set<net.minecraft.world.level.chunk.LevelChunkSection> MISSING_SECTIONS =
+            java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
+
+    static boolean missing(net.minecraft.world.level.chunk.LevelChunkSection section) {
+        return MISSING_SECTIONS.contains(section);
     }
 
     /** Asks Horizon to update the block or fluid {@code id} at {@code pos} in {@code delay} ticks. */
@@ -1014,6 +1123,21 @@ public final class Bridge {
 
     /** The other loader's blocks met so far (each named once in the log). */
     private static final java.util.Set<String> FOREIGN = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** What a mod item's own model draws for a stack (Horizon draws those sprites): {@link BridgeItemModels#layers}. */
+    private void itemLayers(JsonObject request, JsonObject done) {
+        ItemStack stack = ItemStack.EMPTY;
+        try {
+            var ops = HorizonExport.registries().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
+            stack = ItemStack.CODEC.parse(ops, net.minecraft.nbt.TagParser.parseCompoundFully(request.get("stack").getAsString()))
+                    .result().orElse(ItemStack.EMPTY);
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException | RuntimeException e) {
+            done.addProperty("error", "stack not read: " + e);
+        }
+        if (!stack.isEmpty()) {
+            done.add("layers", BridgeItemModels.layers(stack));
+        }
+    }
 
     private static ItemStack stack(JsonObject request) {
         JsonElement item = request.get("item");

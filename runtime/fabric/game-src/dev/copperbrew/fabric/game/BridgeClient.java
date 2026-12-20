@@ -274,6 +274,7 @@ public final class BridgeClient {
                 bridge.note("no client-side receiver for " + payload.type().id());
             }
         } else if (packet instanceof ClientboundOpenScreenPacket open) {
+            BridgeModels.registerOnce();
             MenuScreens.create(open.getType(), minecraft, open.getContainerId(), open.getTitle());
         } else if (packet instanceof ClientboundContainerClosePacket) {
             gui.setScreen(null);
@@ -322,7 +323,12 @@ public final class BridgeClient {
                 } else if (packet instanceof ServerboundContainerClosePacket close) {
                     // A close for a menu that is no longer open (a newer one replaced it) is old news.
                     if (serverPlayer.containerMenu.containerId == close.getContainerId()) {
+                        if (Boolean.getBoolean("copperbrew.debug.use")) {
+                            System.err.println("Copperbrew close: menu " + serverPlayer.containerMenu + " carrying " + serverPlayer.containerMenu.getCarried());
+                        }
                         serverPlayer.doCloseContainer();
+                    } else if (Boolean.getBoolean("copperbrew.debug.use")) {
+                        System.err.println("Copperbrew close: old menu " + close.getContainerId() + ", open " + serverPlayer.containerMenu.containerId);
                     }
                 } else {
                     bridge.note("packet to the server not handled: " + packet.type());
@@ -614,6 +620,15 @@ public final class BridgeClient {
         }
 
         @Override
+        public net.minecraft.client.resources.model.ModelManager getModelManager() {
+            try {
+                return BridgeModels.modelManager();
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Override
         public void execute(Runnable task) {
             task.run();
         }
@@ -869,10 +884,114 @@ public final class BridgeClient {
             return getBlockState(pos).getFluidState();
         }
 
+        /**
+         * The client's own copy of the server's block entity there, as a client keeps one: made
+         * from the server's {@code getUpdateTag} (what a chunk carries), in this client level, and
+         * refreshed from its update packet when the server announces a block update
+         * ({@link #blockUpdated}). Client code that checks it is on the client (a menu updating
+         * its screen) sees it as on Java; data the mod never sends the client is not there.
+         */
         @Override
         public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(net.minecraft.core.BlockPos pos) {
             Level server = server();
-            return server == null ? null : server.getBlockEntity(pos);
+            if (server == null) {
+                return null;
+            }
+            var real = server.getBlockEntity(pos);
+            synchronized (COPIES) {
+                if (real == null) {
+                    COPIES.remove(pos);
+                    return null;
+                }
+                var entry = COPIES.get(pos);
+                if (entry == null || entry[0] != real) {
+                    var copy = copyOf(real);
+                    if (copy == null) {
+                        return real;
+                    }
+                    entry = new net.minecraft.world.level.block.entity.BlockEntity[] {real, copy};
+                    COPIES.put(pos.immutable(), entry);
+                } else if (entry[1].getBlockState() != real.getBlockState()) {
+                    entry[1].setBlockState(real.getBlockState());
+                }
+                return entry[1];
+            }
+        }
+
+        /** Copies by position: the server's block entity each was made from, and the copy. */
+        private static final java.util.Map<net.minecraft.core.BlockPos, net.minecraft.world.level.block.entity.BlockEntity[]> COPIES =
+                new java.util.HashMap<>();
+
+        private net.minecraft.world.level.block.entity.BlockEntity copyOf(net.minecraft.world.level.block.entity.BlockEntity real) {
+            try {
+                var copy = real.getType().create(real.getBlockPos().immutable(), real.getBlockState());
+                if (copy == null) {
+                    return null;
+                }
+                copy.setLevel(this);
+                load(copy, real.getUpdateTag(registryAccess()));
+                return copy;
+            } catch (RuntimeException | LinkageError e) {
+                System.err.println("Copperbrew: no client copy of " + real + ": " + e);
+                return null;
+            }
+        }
+
+        private void load(net.minecraft.world.level.block.entity.BlockEntity copy, net.minecraft.nbt.CompoundTag tag) {
+            try (var reporter = new net.minecraft.util.ProblemReporter.ScopedCollector(com.mojang.logging.LogUtils.getLogger())) {
+                copy.loadWithComponents(net.minecraft.world.level.storage.TagValueInput.create(reporter, registryAccess(), tag));
+            }
+        }
+
+        /** The server announced a block update there: a copy takes the block entity's update packet, as a client does. */
+        static void blockUpdated(Level level, net.minecraft.core.BlockPos pos) {
+            if (!(net.minecraft.client.Minecraft.getInstance() instanceof StandInMinecraft m) || m.level == null || server() != level) {
+                return;
+            }
+            net.minecraft.world.level.block.entity.BlockEntity[] entry;
+            synchronized (COPIES) {
+                entry = COPIES.get(pos);
+            }
+            if (entry == null) {
+                return;
+            }
+            try {
+                if (level.getBlockEntity(pos) != entry[0]) {
+                    return; // A new block entity: copied afresh when next asked for.
+                }
+                if (entry[0].getUpdatePacket() instanceof net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket packet
+                        && m.level instanceof StandInLevel client) {
+                    client.load(entry[1], packet.getTag());
+                }
+            } catch (RuntimeException | LinkageError e) {
+                System.err.println("Copperbrew: client copy of " + entry[0] + " not updated: " + e);
+            }
+        }
+
+        /**
+         * The recipes a client has (ClientRecipeContainer): only what the server sends a client,
+         * the item property sets and stonecutter recipes, made once from the server's recipes. Mods
+         * that need more on the client send it themselves, as on Java.
+         */
+        @Override
+        public net.minecraft.world.item.crafting.RecipeAccess recipeAccess() {
+            if (recipes == null && net.minecraft.client.Minecraft.getInstance() instanceof StandInMinecraft m) {
+                var manager = m.client.bridge.server().getRecipeManager();
+                recipes = new net.minecraft.client.multiplayer.ClientRecipeContainer(
+                        manager.getSynchronizedItemProperties(), manager.getSynchronizedStonecutterRecipes());
+            }
+            return recipes;
+        }
+
+        private net.minecraft.client.multiplayer.ClientRecipeContainer recipes;
+
+        /** A client copy's changes stay on the client, as a client's do. */
+        @Override
+        public void blockEntityChanged(net.minecraft.core.BlockPos pos) {
+        }
+
+        @Override
+        public void updateNeighbourForOutputSignal(net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.Block block) {
         }
     }
 
@@ -915,6 +1034,9 @@ public final class BridgeClient {
             }
             menu.suppressRemoteUpdates();
             menu.clicked(slot, button, input, server);
+            if (Boolean.getBoolean("copperbrew.debug.use")) {
+                System.err.println("Copperbrew click: now carrying " + menu.getCarried());
+            }
             menu.resumeRemoteUpdates();
             menu.broadcastFullState();
             client.deliverToClient();

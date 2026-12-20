@@ -481,6 +481,24 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
      */
     @Override
     public void blit(Identifier texture, int x0, int y0, int x1, int y1, float u0, float u1, float v0, float v1) {
+        // A sprite's coordinates on an atlas (a fluid in a gauge): drawn from the sprite's own texture.
+        var sprite = u0 >= 1f ? BridgeAtlas.spriteAt((u0 + u1) / 2f) : null;
+        if (sprite != null) {
+            int index = (int) Math.floor((u0 + u1) / 2f);
+            float frame = sprite.getV1() > 0 ? sprite.getV1() : 1f;
+            Identifier name = sprite.contents().name();
+            texture = Identifier.fromNamespaceAndPath(name.getNamespace(), "textures/" + name.getPath() + ".png");
+            u0 -= index;
+            u1 -= index;
+            v0 /= frame;
+            v1 /= frame;
+            int[] size = BridgeAtlas.size(name);
+            int texW = size[0];
+            int texH = size[1];
+            blit(null, texture, x0, y0, u0 * texW, v0 * texH, x1 - x0, y1 - y0,
+                    Math.round((u1 - u0) * texW), Math.round((v1 - v0) * texH), texW, texH, 0xFFFFFFFF);
+            return;
+        }
         String path = texture.getPath();
         if (path.startsWith("textures/")) {
             path = path.substring("textures/".length());
@@ -514,6 +532,18 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
         JsonObject o = op("item");
         o.addProperty("id", BridgePlayer.shownId(stack));
         o.addProperty("count", stack.getCount());
+        // A stack with data of its own (a tool's materials, a dye) is sent whole, so it draws
+        // as the stack does in Horizon's own slots: its model may depend on that data.
+        if (!stack.getComponentsPatch().isEmpty() && BridgePlayer.shownId(stack).equals(
+                net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString())) {
+            try {
+                net.minecraft.world.item.ItemStack.CODEC.encodeStart(
+                        HorizonExport.registries().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE), stack)
+                        .result().ifPresent(tag -> o.addProperty("stack", tag.toString()));
+            } catch (RuntimeException e) {
+                // Drawn by its id.
+            }
+        }
         float[] a = at(x, y);
         o.add("at", array(a[0], a[1]));
     }

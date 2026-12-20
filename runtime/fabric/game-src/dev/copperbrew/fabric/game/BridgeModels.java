@@ -76,6 +76,15 @@ public final class BridgeModels {
         return context;
     }
 
+    /** The mods' renderers (creatures' and block entities'), registered once. */
+    static synchronized void registerOnce() {
+        if (renderers == null) {
+            renderers = new HashMap<>();
+            registerRenderers();
+        }
+        BridgeClientReload.runOnce();
+    }
+
     /** The renderer of a mod creature type, or null if it has none that poses one model. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     static synchronized LivingEntityRenderer<?, ?, ?> renderer(EntityType<?> type) {
@@ -288,6 +297,82 @@ public final class BridgeModels {
             dispatcher = Allocate.instance(Dispatcher.class);
         }
         return dispatcher;
+    }
+
+    private static StandInModels models;
+
+    /**
+     * The client's model manager ({@code Minecraft.getModelManager()}), as far as the mods' code
+     * reads it: the fluids' models (their still and flowing sprites, which tanks and gauges draw),
+     * baked as Minecraft bakes them, with the mods' own (NeoForge's {@code RegisterFluidModelsEvent}).
+     */
+    static synchronized net.minecraft.client.resources.model.ModelManager modelManager() throws ReflectiveOperationException {
+        if (models == null) {
+            models = Allocate.instance(StandInModels.class);
+        }
+        return models;
+    }
+
+    static final class StandInModels extends net.minecraft.client.resources.model.ModelManager {
+        private net.minecraft.client.renderer.block.FluidStateModelSet fluids;
+
+        @SuppressWarnings("unused")
+        private StandInModels() {
+            super(null, null, null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public net.minecraft.client.renderer.item.ItemModel getItemModel(net.minecraft.resources.Identifier id) {
+            return BridgeItemModels.model(id);
+        }
+
+        @Override
+        public net.minecraft.client.renderer.item.ClientItem.Properties getItemProperties(net.minecraft.resources.Identifier id) {
+            return BridgeItemModels.properties(id);
+        }
+
+        @Override
+        public synchronized net.minecraft.client.renderer.block.FluidStateModelSet getFluidStateModelSet() {
+            if (fluids == null) {
+                try {
+                    var baker = Allocate.instance(StandInBaker.class);
+                    var byFluid = net.minecraft.client.renderer.block.FluidStateModelSet.bake(baker);
+                    var missing = byFluid.get(net.minecraft.world.level.material.Fluids.WATER);
+                    fluids = new net.minecraft.client.renderer.block.FluidStateModelSet(byFluid, missing);
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                    System.err.println("Copperbrew: the fluids' models were not baked: " + e);
+                    throw new IllegalStateException(e);
+                }
+            }
+            return fluids;
+        }
+    }
+
+    /** Bakes a material as the stand-in atlas's sprite of its texture (nothing is stitched). */
+    static final class StandInBaker extends net.minecraft.client.resources.model.sprite.MaterialBaker {
+        @SuppressWarnings("unused")
+        private StandInBaker() {
+            super(null, null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public net.minecraft.client.resources.model.sprite.Material.Baked get(
+                net.minecraft.client.resources.model.sprite.Material material, net.minecraft.client.resources.model.ModelDebugName name) {
+            return new net.minecraft.client.resources.model.sprite.Material.Baked(
+                    BridgeAtlas.sprite(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS, material.sprite()),
+                    material.forceTranslucent());
+        }
+
+        /** A texture slot no model fills: the missing sprite, as the game's baker answers (nothing is listed). */
+        @Override
+        public net.minecraft.client.resources.model.sprite.Material.Baked reportMissingReference(String slot,
+                net.minecraft.client.resources.model.ModelDebugName name) {
+            return new net.minecraft.client.resources.model.sprite.Material.Baked(
+                    BridgeAtlas.sprite(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS,
+                            net.minecraft.resources.Identifier.withDefaultNamespace("missingno")), false);
+        }
     }
 
     static final class Dispatcher extends net.minecraft.client.renderer.entity.EntityRenderDispatcher {

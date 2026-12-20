@@ -63,6 +63,7 @@ public class BridgeLevel extends ServerLevel {
         }
         level.blockEntities = new HashMap<>();
         level.savedBlockEntities = new HashMap<>();
+        level.blockEntityDimension = new HashMap<>();
         level.random = RandomSource.create();
         // The overworld's dimension type (its floor, height and light), from the loaded data, and
         // its key: features read the level's height limits.
@@ -349,8 +350,16 @@ public class BridgeLevel extends ServerLevel {
             if (entity.getType().isValid(state)) {
                 return entity;
             }
-            // Horizon replaced the block without Copperbrew seeing it: the old data is gone.
+            // Horizon replaced the block without Copperbrew seeing it: what Minecraft does as the
+            // block goes (a container drops what it holds), then the old data is gone.
             blockEntities.remove(key);
+            blockEntityDimension.remove(key);
+            try {
+                entity.preRemoveSideEffects(key, entity.getBlockState());
+            } catch (RuntimeException | LinkageError e) {
+                System.err.println("Copperbrew: block entity at " + key.toShortString() + " not cleared up: " + e);
+            }
+            entity.setRemoved();
             entity = null;
         }
         Block block = state.getBlock();
@@ -368,10 +377,162 @@ public class BridgeLevel extends ServerLevel {
             if (entity != null) {
                 entity.setLevel(this);
                 blockEntities.put(key, entity);
+                blockEntityDimension.put(key, dimension().identifier().toString());
                 touchedSet().add(key);
             }
         }
         return entity;
+    }
+
+    /** The dimension each held block entity is in (the main world stands in for every dimension). */
+    private Map<BlockPos, String> blockEntityDimension;
+
+    private int adoptCountdown;
+
+    private static final java.util.Set<String> TICK_FAILURES = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * One server tick of the block entities in the dimension the request is about, as Minecraft's
+     * level ticks each loaded block entity through its block's ticker ({@code EntityBlock.getTicker}):
+     * furnaces of mods, smelteries, machines. Saved ones near the players are loaded first (once a
+     * second), as a chunk's block entities are when it loads. One whose block is gone (or whose chunk
+     * is not loaded) goes back to the saved data, so nothing is lost and nothing ticks unseen.
+     */
+    com.google.gson.JsonArray tickBlockEntities(java.util.List<? extends net.minecraft.world.entity.player.Player> players) {
+        com.google.gson.JsonArray drawn = new com.google.gson.JsonArray();
+        String dim = dimension().identifier().toString();
+        if (--adoptCountdown <= 0 && !savedBlockEntities.isEmpty() && !players.isEmpty()) {
+            adoptCountdown = 20;
+            for (BlockPos pos : java.util.List.copyOf(savedBlockEntities.keySet())) {
+                var tag = savedBlockEntities.get(pos);
+                String saved = tag.getStringOr("copperbrew_dimension", dim);
+                if (!saved.equals(dim) || players.stream().noneMatch(p -> p.blockPosition().distManhattan(pos) < 160)) {
+                    continue;
+                }
+                BlockState state = getBlockState(pos);
+                var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.getValue(net.minecraft.resources.Identifier.tryParse(tag.getStringOr("id", "")));
+                if (type != null && type.isValid(state)) {
+                    getBlockEntity(pos);
+                }
+            }
+        }
+        for (var entry : java.util.List.copyOf(blockEntities.entrySet())) {
+            BlockPos pos = entry.getKey();
+            BlockEntity entity = entry.getValue();
+            if (!dim.equals(blockEntityDimension.getOrDefault(pos, dim))) {
+                continue;
+            }
+            BlockState state = getBlockState(pos);
+            if (!entity.getType().isValid(state)) {
+                blockEntities.remove(pos);
+                blockEntityDimension.remove(pos);
+                undraw(pos, drawn);
+                if (!loadedAt(pos)) {
+                    // Its chunk is not loaded (it reads as air): kept for when it loads.
+                    try {
+                        var tag = entity.saveWithFullMetadata(registryAccess());
+                        tag.putString("copperbrew_dimension", dim);
+                        savedBlockEntities.put(pos, tag);
+                    } catch (RuntimeException e) {
+                        // Not saved: nothing more to do.
+                    }
+                    continue;
+                }
+                // The block was broken or replaced: what Minecraft does as a block entity's block
+                // goes (a container drops what it holds), then its data is gone.
+                try {
+                    entity.preRemoveSideEffects(pos, entity.getBlockState());
+                } catch (RuntimeException | LinkageError e) {
+                    System.err.println("Copperbrew: block entity at " + pos.toShortString() + " not cleared up: " + e);
+                }
+                entity.setRemoved();
+                continue;
+            }
+            if (!(state.getBlock() instanceof EntityBlock block)) {
+                continue;
+            }
+            draw(pos, entity, players, drawn);
+            try {
+                @SuppressWarnings("unchecked")
+                var ticker = (net.minecraft.world.level.block.entity.BlockEntityTicker<BlockEntity>)
+                        block.getTicker(this, state, (net.minecraft.world.level.block.entity.BlockEntityType<BlockEntity>) entity.getType());
+                if (ticker != null) {
+                    if (entity.getBlockState() != state) {
+                        entity.setBlockState(state);
+                    }
+                    ticker.tick(this, pos, state, entity);
+                }
+            } catch (RuntimeException | LinkageError e) {
+                String key = entity.getType() + " " + e;
+                if (TICK_FAILURES.add(key)) {
+                    System.err.println("Copperbrew: block entity " + BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType())
+                            + " at " + pos.toShortString() + " failed to tick: " + e);
+                    for (var line : e.getStackTrace()) {
+                        System.err.println("    at " + line);
+                        if (line.getClassName().startsWith("dev.copperbrew")) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return drawn;
+    }
+
+    /** Whether Horizon gave the section holding {@code pos} (its chunk is loaded). */
+    private boolean loadedAt(BlockPos pos) {
+        if (isOutsideBuildHeight(pos.getY())) {
+            return false;
+        }
+        var chunk = chunks.getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        return !Bridge.missing(chunk.getSection(getSectionIndex(pos.getY())));
+    }
+
+    /** What each block entity's renderer last drew (its ops, as sent), by position. */
+    private Map<BlockPos, String> lastDrawn;
+
+    /**
+     * Records what the block entity's mod renderer draws now (every other tick, near a player)
+     * and adds it to {@code drawn} when it changed: Horizon draws it every frame.
+     */
+    private void draw(BlockPos pos, BlockEntity entity, java.util.List<? extends net.minecraft.world.entity.player.Player> players,
+            com.google.gson.JsonArray drawn) {
+        if (Math.floorMod(getGameTime() + pos.hashCode(), 2) != 0 || players.stream().noneMatch(p -> p.blockPosition().distManhattan(pos) < 96)) {
+            return;
+        }
+        if (lastDrawn == null) {
+            lastDrawn = new HashMap<>();
+        }
+        com.google.gson.JsonArray ops = BridgeBlockRenders.draw(entity);
+        if (ops == null) {
+            return;
+        }
+        String text = ops.toString();
+        if (text.equals(lastDrawn.get(pos))) {
+            return;
+        }
+        lastDrawn.put(pos.immutable(), text);
+        com.google.gson.JsonObject one = new com.google.gson.JsonObject();
+        com.google.gson.JsonArray at = new com.google.gson.JsonArray();
+        at.add(pos.getX());
+        at.add(pos.getY());
+        at.add(pos.getZ());
+        one.add("pos", at);
+        one.add("ops", ops);
+        drawn.add(one);
+    }
+
+    private void undraw(BlockPos pos, com.google.gson.JsonArray drawn) {
+        if (lastDrawn != null && lastDrawn.remove(pos) != null) {
+            com.google.gson.JsonObject one = new com.google.gson.JsonObject();
+            com.google.gson.JsonArray at = new com.google.gson.JsonArray();
+            at.add(pos.getX());
+            at.add(pos.getY());
+            at.add(pos.getZ());
+            one.add("pos", at);
+            one.add("ops", com.google.gson.JsonNull.INSTANCE);
+            drawn.add(one);
+        }
     }
 
     /** Block entities saved with the open world, not yet asked for again. */
@@ -434,8 +595,13 @@ public class BridgeLevel extends ServerLevel {
         }
         net.minecraft.nbt.ListTag list = new net.minecraft.nbt.ListTag();
         savedBlockEntities.values().forEach(list::add);
-        for (BlockEntity entity : blockEntities.values()) {
-            list.add(entity.saveWithFullMetadata(registryAccess()));
+        for (var entry : blockEntities.entrySet()) {
+            var tag = entry.getValue().saveWithFullMetadata(registryAccess());
+            String dim = blockEntityDimension.get(entry.getKey());
+            if (dim != null) {
+                tag.putString("copperbrew_dimension", dim);
+            }
+            list.add(tag);
         }
         net.minecraft.nbt.CompoundTag root = new net.minecraft.nbt.CompoundTag();
         root.put("block_entities", list);
@@ -637,6 +803,8 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public void sendBlockUpdated(BlockPos pos, BlockState oldState, BlockState newState, int flags) {
+        // Horizon makes the block's own update; the mods' client side hears of its block entity.
+        BridgeClient.StandInLevel.blockUpdated(this, pos);
     }
 
     @Override

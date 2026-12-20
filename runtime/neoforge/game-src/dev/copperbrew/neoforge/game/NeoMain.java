@@ -38,6 +38,25 @@ public final class NeoMain {
         } catch (RuntimeException | LinkageError e) {
             System.out.println("Copperbrew: the mods' menu screens not registered: " + e);
         }
+        // The client registries NeoForge fills as a client starts (ClientHooks.initClientHooks and
+        // the model loader's set-up), each by an event the mods answer: their model loaders (block
+        // models of a mod's own kind), client extensions, tooltip parts, item decorations and
+        // colour resolvers. Each step on its own, so one that fails leaves the others.
+        for (String step : java.util.List.of(
+                "net.neoforged.neoforge.client.extensions.common.ClientExtensionsManager.init",
+                "net.neoforged.neoforge.client.ClientHooks.initClientRegistries",
+                "net.neoforged.neoforge.client.model.UnbakedModelParser.init",
+                "net.neoforged.neoforge.client.gui.ClientTooltipComponentManager.init",
+                "net.neoforged.neoforge.client.ItemDecoratorHandler.init",
+                "net.neoforged.neoforge.client.ColorResolverManager.init")) {
+            int dot = step.lastIndexOf('.');
+            try {
+                Class.forName(step.substring(0, dot)).getMethod(step.substring(dot + 1)).invoke(null);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ite ? ite.getCause() : e;
+                System.out.println("Copperbrew: client set-up step " + step + " failed: " + cause);
+            }
+        }
         System.out.println("NeoForge loaded the mods in " + (System.nanoTime() - started) / 1_000_000 + " ms; errors: "
                 + ServerModLoader.hasErrors());
         count("blocks", BuiltInRegistries.BLOCK);

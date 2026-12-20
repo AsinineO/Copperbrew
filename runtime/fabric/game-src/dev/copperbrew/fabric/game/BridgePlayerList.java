@@ -39,6 +39,10 @@ public class BridgePlayerList extends DedicatedPlayerList {
         BridgePlayerList list = Allocate.instance(BridgePlayerList.class);
         list.bridge = bridge;
         list.server = server;
+        // PlayerList's own field (getServer), unset as this list is never constructed.
+        java.lang.reflect.Field own = net.minecraft.server.players.PlayerList.class.getDeclaredField("server");
+        own.setAccessible(true);
+        own.set(list, server);
         list.folder = folder;
         list.players = new CopyOnWriteArrayList<>();
         list.byUuid = new HashMap<>();

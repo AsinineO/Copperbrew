@@ -30,7 +30,37 @@ public class BridgeConnection extends ServerGamePacketListenerImpl {
         connection.player = player;
         setFabricAddon(connection);
         setChannel(connection);
+        setNeoForgeConnectionType(connection);
         return connection;
+    }
+
+    /**
+     * On NeoForge, the kind of client at the other end (a field NeoForge adds to the listener,
+     * set from the login handshake): a NeoForge client, as the mods' client side is. NeoForge
+     * sends a NeoForge client its own payloads only (the recipes the mods sync).
+     */
+    private static void setNeoForgeConnectionType(BridgeConnection listener) {
+        try {
+            Class<?> type = Class.forName("net.neoforged.neoforge.network.connection.ConnectionType");
+            Object neoForge = null;
+            for (Object constant : type.getEnumConstants()) {
+                if (((Enum<?>) constant).name().equals("NEOFORGE")) {
+                    neoForge = constant;
+                }
+            }
+            for (Class<?> c = listener.getClass(); c != null && neoForge != null; c = c.getSuperclass()) {
+                for (Field f : c.getDeclaredFields()) {
+                    if (f.getType() == type && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        f.setAccessible(true);
+                        f.set(listener, neoForge);
+                    }
+                }
+            }
+        } catch (ClassNotFoundException notNeoForge) {
+            // Fabric has no such field.
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            System.err.println("Copperbrew: the connection's NeoForge type not set: " + e);
+        }
     }
 
     /**

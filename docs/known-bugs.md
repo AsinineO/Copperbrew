@@ -208,10 +208,8 @@ drawn with their own models, the part builder's screen opened with its own code.
   Java resolved them, and resolves each custom ingredient (`neoforge:ingredient_type`,
   `fabric:type`) to its items for Horizon's ingredient hook. About 100 refused recipes now load.
 - **Better: items whose models are of a mod's own kind** (`tconstruct:material`,
-  `mantle:retextured_item`) are drawn from their plain model file, with the loader's own model
-  files (`neoforge:item/default`) under the bridge's namespace. Tables, stations, parts and tools
-  draw; parts and tools are not tinted by material (Tinkers' code makes those textures), and
-  retextured tables show their default wood.
+  `mantle:retextured_item`) are drawn as the mod's model resolves in Java (see below); retextured
+  tables show their default wood.
 - **Open: crafting-grid recipes of a mod's own kind** (about 35: Twilight Forest's traveller's gear
   and repairs, `tconstruct:legacy_conditional`). Horizon's `prepare_item_craft` hook gives no grid
   contents, and a grid with no Horizon recipe hands its ingredients back when taken, so these need
@@ -260,13 +258,45 @@ drawn with their own models, the part builder's screen opened with its own code.
   was sent with a namespace Horizon does not use for its own textures.
 - **Fixed (general): names of the other loader's items** are now set on their placeholders, so
   every screen shows them.
-- **Open: tool parts and tools are drawn grey.** Tinkers makes each material's textures with its
-  own code as it loads (a grey template recoloured by the material's palette); the bridge draws
-  the plain model, and Horizon draws items by id only, with no per-stack colour.
-- **Open (seen by the owner): items left in a crafting station are not shown on top of it** after
-  the menu closes, as Java shows them (its block entity renderer).
 - **Open: Horizon's `/give` does not know Tinkers' item components** (`tconstruct:material`).
-- **Open: the info panel of the part builder stays empty** where Java shows the material's stats.
+- **Fixed (general, 20 December 2026): smelting, melting and casting.** Mod block entities
+  tick in the bridge: raw iron melts in the smeltery, a faucet pours from the drain into a casting
+  table and the metal cools into an ingot, the fuel tank takes lava, and fluids in the smeltery's
+  screen can be reordered by clicking (tested in the game).
+- **Fixed (general): tools built in the tinker station had no stats** (durability 1, speed 1):
+  NeoForge's `TagsUpdatedEvent` (and Fabric's `TAGS_LOADED`) were never sent, and Tinkers builds
+  a tool's stats only once tags are loaded. A pickaxe of iron, wood and iron now has durability
+  250, mining speed 6 and the iron tier, as on Java.
+- **Fixed (general): a mod screen's held item came back only at the next menu.** Horizon names
+  every mod's screen "mod" as it closes, which the bridge did not match, so Java's menu was never
+  closed: the tool taken from the tinker station vanished until another menu opened.
+- **Fixed (general): items whose model the mods' own code decides are drawn grey or not at all**
+  (Tinkers' parts and tools, any item with a mod's model type, property or tint source). The pack
+  turns such an item's model into a special model the bridge draws as the mod's model resolves
+  for that stack in Java (Minecraft's own `ItemModelResolver`): each sprite with its tint and
+  place, one flat model per item texture, in the world, the hand, the hotbar and mod screens.
+  The stand-in sprites now have their pixels (read from the texture once used), which item layer
+  models read. Parts show their material's colour and a tool each of its parts'.
+- **Fixed (general): mod screens drew every item by its id**, losing its data (a part's material,
+  a tool's parts): items with data of their own are now sent whole. The tinker station's result
+  slot shows the tool before it is taken.
+- **Fixed (general): NeoForge's client start-up registries were never filled**: model loaders
+  (the crafting station's model failed to load), client extensions, tooltip parts, item
+  decorations and colour resolvers. The bridge runs those start-up steps after the mods load.
+- **Fixed (general): items drawn by a mod's block entity renderer were turned wrongly** (the
+  pose's rotation was split from its scale incorrectly), and lost their data. The crafting
+  station shows the items left in it on top, at Mantle's size (an eighth of a block), as on Java.
+- **Fixed (general): the mods were never told a player joined.** NeoForge's `OnDatapackSyncEvent`
+  and `PlayerLoggedInEvent` (Fabric's `SYNC_DATA_PACK_CONTENTS`) are sent once the client side
+  follows the player, with the recipe types mods ask NeoForge to sync (Tinkers' material
+  recipes reach the client's recipe cache).
+- **Fixed (general): the client world handed out the server's block entities.** It now keeps its
+  own copy of each, made from the block entity's update tag and refreshed from its update packet
+  on each block update, as a client does; client code that checks it runs on the client (a menu
+  updating its screen) now works. The client world also has a client's recipe access. The part
+  builder's info panel shows the material's stats as on Java.
+- **Open: the tinker station's tool preview creature** (Horizon's screens cannot draw a creature
+  from the bridge yet; Horizon has `DrawContext::entity` for GUI creatures).
 - **Watch: a crafting table appeared in the test inventory** between sessions (likely a save
   rolled back after a forced stop); not reproduced.
 

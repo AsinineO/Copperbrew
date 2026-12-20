@@ -603,6 +603,10 @@ public final class HorizonExport {
         decl.addProperty("java_own_behaviour", !sameBehaviour(block, template));
         // A portal (vanilla's Portal: an entity standing in it is sent somewhere by its own code).
         decl.addProperty("java_portal", block instanceof net.minecraft.world.level.block.Portal);
+        // A block entity of the mods' own on a template with none: Horizon keeps one there so the
+        // mod's renderer (what Copperbrew records of it) is drawn.
+        decl.addProperty("java_block_entity", !(template instanceof net.minecraft.world.level.block.EntityBlock)
+                && modBlockEntity(block));
         boolean declared = template == Blocks.STONE && !props.isEmpty();
         if (declared) {
             JsonObject sp = new JsonObject();
@@ -727,6 +731,23 @@ public final class HorizonExport {
      * classes below {@link Block} declare holds an equal value (a sapling's tree, a leaf block's
      * particles). Block properties (hardness, sounds...) are Horizon's declaration, not behaviour.
      */
+    /** Whether the block makes a block entity of a mod's own type (not vanilla's sign or head). */
+    private static boolean modBlockEntity(Block block) {
+        if (!(block instanceof net.minecraft.world.level.block.EntityBlock entityBlock)) {
+            return false;
+        }
+        try {
+            var made = entityBlock.newBlockEntity(net.minecraft.core.BlockPos.ZERO, block.defaultBlockState());
+            if (made == null) {
+                return false;
+            }
+            var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(made.getType());
+            return type != null && !"minecraft".equals(type.getNamespace());
+        } catch (RuntimeException | LinkageError e) {
+            return true;
+        }
+    }
+
     private static boolean sameBehaviour(Block block, Block template) {
         if (block.getClass() != template.getClass()) {
             return false;

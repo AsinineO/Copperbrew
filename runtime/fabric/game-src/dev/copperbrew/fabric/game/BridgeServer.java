@@ -163,6 +163,153 @@ public class BridgeServer extends DedicatedServer {
         return debug;
     }
 
+    /**
+     * Tells the mods the server has started, as a server does once its world is loaded: NeoForge's
+     * {@code ServerStartingEvent} and {@code ServerStartedEvent}, Fabric's {@code SERVER_STARTING} and
+     * {@code SERVER_STARTED}. Mods build caches from the loaded recipes and data there (Tinkers'
+     * smeltery fuels and casting recipes). Configs and the server's data are set up already.
+     */
+    void announceStarted() {
+        try {
+            Class<?> hooks = Class.forName("net.neoforged.neoforge.server.ServerLifecycleHooks");
+            Field current = hooks.getDeclaredField("currentServer");
+            current.setAccessible(true);
+            current.set(null, this);
+            Object bus = Class.forName("net.neoforged.neoforge.common.NeoForge").getField("EVENT_BUS").get(null);
+            var post = Class.forName("net.neoforged.bus.api.IEventBus").getMethod("post", Class.forName("net.neoforged.bus.api.Event"));
+            // The tags are loaded (NeoForge's TagsUpdatedEvent, as ReloadableServerResources posts it
+            // once the data's tags are bound): mods wait for it before using tag-driven data.
+            try {
+                Object resources = HorizonExport.serverResources();
+                Object managers = resources == null ? null : resources.getClass().getMethod("managers").invoke(resources);
+                Object event = Class.forName("net.neoforged.neoforge.event.TagsUpdatedEvent$ServerDataLoad")
+                        .getConstructor(net.minecraft.server.ReloadableServerResources.class, net.minecraft.core.RegistryAccess.class)
+                        .newInstance(managers, registryAccess());
+                post.invoke(bus, event);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
+                System.err.println("Copperbrew: TagsUpdatedEvent failed: " + cause);
+            }
+            for (String name : new String[] {"ServerStartingEvent", "ServerStartedEvent"}) {
+                try {
+                    Object event = Class.forName("net.neoforged.neoforge.event.server." + name)
+                            .getConstructor(MinecraftServer.class).newInstance(this);
+                    post.invoke(bus, event);
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                    Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
+                    System.err.println("Copperbrew: " + name + " failed: " + cause);
+                }
+            }
+        } catch (ClassNotFoundException notNeoForge) {
+            // Fabric's below.
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: the server's start not announced to NeoForge mods: " + e);
+        }
+        try {
+            // Fabric's CommonLifecycleEvents.TAGS_LOADED, as the server fires it once tags are bound.
+            Class<?> common = Class.forName("net.fabricmc.fabric.api.event.lifecycle.v1.CommonLifecycleEvents");
+            Field field = common.getField("TAGS_LOADED");
+            Class<?> callback = (Class<?>) ((java.lang.reflect.ParameterizedType) field.getGenericType()).getActualTypeArguments()[0];
+            Object invoker = Class.forName("net.fabricmc.fabric.api.event.Event").getMethod("invoker").invoke(field.get(null));
+            for (var m : callback.getMethods()) {
+                if (m.getParameterCount() == 2 && m.getParameterTypes()[1] == boolean.class) {
+                    m.invoke(invoker, registryAccess(), false);
+                }
+            }
+        } catch (ClassNotFoundException notFabric) {
+            // NeoForge's above.
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
+            System.err.println("Copperbrew: Fabric's TAGS_LOADED failed: " + cause);
+        }
+        try {
+            Class<?> events = Class.forName("net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents");
+            for (String name : new String[] {"SERVER_STARTING", "SERVER_STARTED"}) {
+                try {
+                    Field field = events.getField(name);
+                    Object event = field.get(null);
+                    // The callback's own interface (Event<ServerStarting>), whose method is public.
+                    Class<?> callback = (Class<?>) ((java.lang.reflect.ParameterizedType) field.getGenericType()).getActualTypeArguments()[0];
+                    Object invoker = Class.forName("net.fabricmc.fabric.api.event.Event").getMethod("invoker").invoke(event);
+                    for (var m : callback.getMethods()) {
+                        if (m.getParameterCount() == 1 && m.getParameterTypes()[0] == MinecraftServer.class) {
+                            m.invoke(invoker, this);
+                        }
+                    }
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                    Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
+                    System.err.println("Copperbrew: Fabric's " + name + " failed: " + cause);
+                }
+            }
+        } catch (ClassNotFoundException notFabric) {
+            // NeoForge's above.
+        }
+    }
+
+    /**
+     * Tells the mods a player joined, as a server does once the player is in the world and their
+     * client can hear: NeoForge's {@code OnDatapackSyncEvent} (mods send the client their data
+     * there: Tinkers' materials and stats) and {@code PlayerLoggedInEvent}; Fabric's
+     * {@code SYNC_DATA_PACK_CONTENTS} (joined) and {@code ServerPlayConnectionEvents.JOIN} is
+     * not sent (it wants a packet sender).
+     */
+    void playerJoined(net.minecraft.server.level.ServerPlayer player) {
+        try {
+            Object bus = Class.forName("net.neoforged.neoforge.common.NeoForge").getField("EVENT_BUS").get(null);
+            var post = Class.forName("net.neoforged.bus.api.IEventBus").getMethod("post", Class.forName("net.neoforged.bus.api.Event"));
+            try {
+                Object sync = Class.forName("net.neoforged.neoforge.event.OnDatapackSyncEvent")
+                        .getConstructor(net.minecraft.server.players.PlayerList.class, net.minecraft.server.level.ServerPlayer.class)
+                        .newInstance(getPlayerList(), player);
+                post.invoke(bus, sync);
+                // The recipe types the mods asked to send, sent as the server's player list does
+                // after the event (the client posts RecipesReceivedEvent for them).
+                Object types = sync.getClass().getMethod("getRecipeTypesToSend").invoke(sync);
+                Class.forName("net.neoforged.neoforge.common.CommonHooks")
+                        .getMethod("sendRecipes", net.minecraft.server.level.ServerPlayer.class, java.util.Set.class,
+                                net.minecraft.world.item.crafting.RecipeMap.class)
+                        .invoke(null, player, types, getRecipeManager().getClass().getMethod("recipeMap").invoke(getRecipeManager()));
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
+                System.err.println("Copperbrew: OnDatapackSyncEvent failed: " + cause);
+            }
+            try {
+                post.invoke(bus, Class.forName("net.neoforged.neoforge.event.entity.player.PlayerEvent$PlayerLoggedInEvent")
+                        .getConstructor(net.minecraft.world.entity.player.Player.class).newInstance(player));
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
+                System.err.println("Copperbrew: PlayerLoggedInEvent failed: " + cause);
+            }
+        } catch (ClassNotFoundException notNeoForge) {
+            // Fabric's below.
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: a player's joining not announced to NeoForge mods: " + e);
+        }
+        try {
+            Class<?> events = Class.forName("net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents");
+            Field field = events.getField("SYNC_DATA_PACK_CONTENTS");
+            Class<?> callback = (Class<?>) ((java.lang.reflect.ParameterizedType) field.getGenericType()).getActualTypeArguments()[0];
+            Object invoker = Class.forName("net.fabricmc.fabric.api.event.Event").getMethod("invoker").invoke(field.get(null));
+            for (var m : callback.getMethods()) {
+                if (m.getParameterCount() == 2 && m.getParameterTypes()[1] == boolean.class) {
+                    m.invoke(invoker, player, true);
+                }
+            }
+        } catch (ClassNotFoundException | NoSuchFieldException notFabric) {
+            // NeoForge's above.
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
+            System.err.println("Copperbrew: Fabric's SYNC_DATA_PACK_CONTENTS failed: " + cause);
+        }
+    }
+
+    /** The world's rules, as Horizon sent them (kept on the Overworld's level). */
+    @Override
+    public net.minecraft.world.level.gamerules.GameRules getGameRules() {
+        ServerLevel overworld = overworld();
+        return overworld == null ? null : overworld.getGameRules();
+    }
+
     void openWorld(Path folder) throws Exception {
         save();
         dimensionStorage().clear();

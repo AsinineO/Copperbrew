@@ -247,10 +247,12 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
             "entities": entities,
             "server_start": index == 0,
             "server_end": index + 1 == count,
+            "made_block_entities": if index == 0 { super::drawn::take_made() } else { Vec::new() },
         });
         let started = std::time::Instant::now();
         let Some(answer) = call_in(host, &dimension, request) else { continue };
         report(&answer, started.elapsed());
+        super::drawn::learn(&answer);
         for c in answer["creatures"].as_array().into_iter().flatten() {
             let Some(entity) = c["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
             follow(host, entity, c);
