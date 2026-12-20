@@ -15,6 +15,11 @@ static INSIDE: Mutex<Option<HashMap<u32, (String, [i32; 3])>>> = Mutex::new(None
 /// Each one's wait so far: where, and for how many ticks.
 static WAITING: Mutex<Option<HashMap<u32, (String, [i32; 3], u32)>>> = Mutex::new(None);
 
+/// Entities a portal sent, and the server ticks since: as on Java, one that arrives standing in
+/// a portal must step out of it before it can go back. One is let go once it has been out of
+/// every portal for a second (it may stand in none for a moment while the far side loads).
+static ARRIVED: Mutex<Option<HashMap<u32, u32>>> = Mutex::new(None);
+
 pub(super) struct InPortal;
 
 #[mod_api::horizon_part]
@@ -37,6 +42,22 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
     let waiting = guard.get_or_insert_with(HashMap::new);
     // Out of the portal: the wait starts again next time.
     waiting.retain(|id, _| inside.contains_key(id));
+    let arrived: std::collections::HashSet<u32> = match ARRIVED.lock() {
+        Ok(mut a) => {
+            let a = a.get_or_insert_with(HashMap::new);
+            a.retain(|id, out| {
+                if inside.contains_key(id) {
+                    *out = 0;
+                } else {
+                    *out += 1;
+                }
+                *out < 20
+            });
+            a.keys().copied().collect()
+        }
+        Err(_) => Default::default(),
+    };
+    let inside: HashMap<u32, (String, [i32; 3])> = inside.into_iter().filter(|(id, _)| !arrived.contains(id)).collect();
     if inside.is_empty() {
         return;
     }
@@ -91,6 +112,15 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
         let Some(to) = answer.get("to") else { continue };
         let (Some(target), Some(at)) = (to["dim"].as_str(), to["pos"].as_array()) else { continue };
         let at = [at[0].as_f64().unwrap_or(0.0), at[1].as_f64().unwrap_or(0.0), at[2].as_f64().unwrap_or(0.0)];
+        // A place at the very bottom of the far world is one read before its chunks were there (the
+        // mod found no ground): sending the entity would drop it into the void, so it waits in the
+        // portal and the far side is asked again.
+        if let Some((min_y, _)) = host.level(target).and_then(|l| l.height(host)) {
+            if at[1] <= f64::from(min_y) + 1.0 {
+                log(&format!("a portal's far side at {:.1} {:.1} {:.1} is the bottom of {target}: asked again", at[0], at[1], at[2]));
+                continue;
+            }
+        }
         let rotation = Some([to["yaw"].as_f64().unwrap_or(0.0) as f32, to["pitch"].as_f64().unwrap_or(0.0) as f32]);
         log(&format!("a portal sends an entity to {target} at {:.1} {:.1} {:.1}", at[0], at[1], at[2]));
         let sent = if target == dimension {
@@ -99,6 +129,9 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
             entity.teleport_to_level(host, target, at, rotation)
         };
         if sent {
+            if let Ok(mut a) = ARRIVED.lock() {
+                a.get_or_insert_with(HashMap::new).insert(id, 0);
+            }
             if let Some(cooldown) = answer["cooldown"].as_i64() {
                 entity.set_portal_cooldown(host, cooldown as i32);
             }

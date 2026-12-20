@@ -20,6 +20,22 @@ final class GameStart {
     private GameStart() {}
 
     /**
+     * Before the client entrypoints: the client's stand-ins ({@code Minecraft.getInstance()}, its
+     * options not made yet), as Minecraft runs them from its own constructor. Fabric API's key
+     * mapping registry, for one, checks the options are not there yet. Only where the bridge's game
+     * side is on the classpath.
+     */
+    static void beforeClientEntrypoints() {
+        try {
+            load("dev.copperbrew.fabric.game.BridgeClient").getMethod("installEarly").invoke(null);
+        } catch (ClassNotFoundException e) {
+            // No bridge game side: nothing stands in for the client.
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: the client's stand-ins could not be made before the client entrypoints: " + e);
+        }
+    }
+
+    /**
      * Bootstraps Minecraft with its registries left open. With Mixin running, Fabric API's own
      * patch ({@code BootstrapMixin}) keeps them open, so this is Minecraft's own
      * {@code Bootstrap.bootStrap()}; without it, the front end runs the same steps itself.

@@ -193,6 +193,11 @@ public final class Bridge {
                 }
                 case "render" -> render(request, done);
                 case "item_layers" -> itemLayers(request, done);
+                case "predict_use" -> {
+                    if (client != null) {
+                        client.predictUse(request, done);
+                    }
+                }
                 case "input" -> done.addProperty("used", client != null && client.input(request));
                 default -> throw new IllegalArgumentException("unknown op " + op);
             }
@@ -350,7 +355,7 @@ public final class Bridge {
     }
 
     /** Where the player clicked ({@code hit}, {@code face}, {@code inside}), or the top's centre. */
-    private static BlockHitResult hit(JsonObject request, BlockPos pos) {
+    static BlockHitResult hit(JsonObject request, BlockPos pos) {
         var point = net.minecraft.world.phys.Vec3.atCenterOf(pos);
         var face = net.minecraft.core.Direction.UP;
         if (request.has("hit") && request.get("hit").isJsonArray()) {

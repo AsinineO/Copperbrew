@@ -271,6 +271,10 @@ public final class BridgeModels {
             out.add("pose", pose);
             out.addProperty("texture", texture(renderer, state));
             out.addProperty("body", state.bodyRot);
+            JsonArray layers = layers(twin.getType(), renderer, state);
+            if (layers != null) {
+                out.add("layers", layers);
+            }
         } catch (RuntimeException | LinkageError e) {
             // Its renderer needs what the bridge lacks: the body keeps its last pose. Said once a type.
             if (UNPOSED.add(twin.getType())) {
@@ -448,6 +452,162 @@ public final class BridgeModels {
     }
 
     private static final java.util.Set<EntityType<?>> UNPOSED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Layer models whose shape was sent already ({@code type#layer#n}). */
+    private static final java.util.Set<String> SHAPES_SENT = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Layers that failed, said once each. */
+    private static final java.util.Set<String> LAYERS_FAILED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.Set<String> LAYERS_SEEN = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final ThreadLocal<List<String>> LAYER_CALLS = ThreadLocal.withInitial(ArrayList::new);
+
+    /**
+     * What the renderer's layers draw over the body this tick (a sheep's wool, a saddle, glowing
+     * eyes), each layer run by its own code into a collector that records the models it submits:
+     * {@code key} ({@code type#layer#n}), the model's pose in the body's order of parts,
+     * {@code texture}, {@code tint} (ARGB), and {@code shape} (the model, as the export writes one)
+     * the first time a key is seen. Null when the renderer has no layers.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static JsonArray layers(EntityType<?> type, LivingEntityRenderer renderer,
+            net.minecraft.client.renderer.entity.state.LivingEntityRenderState state) {
+        List<net.minecraft.client.renderer.entity.layers.RenderLayer> list;
+        try {
+            Field field = LivingEntityRenderer.class.getDeclaredField("layers");
+            field.setAccessible(true);
+            list = (List<net.minecraft.client.renderer.entity.layers.RenderLayer>) field.get(renderer);
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+        if (list == null || list.isEmpty()) {
+            return null;
+        }
+        String typeId = BuiltInRegistries.ENTITY_TYPE.getKey(type).toString();
+        JsonArray out = new JsonArray();
+        for (int i = 0; i < list.size(); i++) {
+            var layer = list.get(i);
+            String prefix = typeId + "#" + i + "#";
+            int[] count = {0};
+            var collector = layerCollector((model, modelState, pose, texture, tint) -> {
+                String key = prefix + count[0]++;
+                model.setupAnim(modelState);
+                List<Float> numbers = new ArrayList<>();
+                walk(model.root(), numbers);
+                JsonObject drawn = new JsonObject();
+                drawn.addProperty("key", key);
+                JsonArray poseNumbers = new JsonArray();
+                for (float f : numbers) {
+                    poseNumbers.add(Math.round(f * 10000f) / 10000f);
+                }
+                drawn.add("pose", poseNumbers);
+                drawn.addProperty("texture", texture);
+                drawn.addProperty("tint", tint);
+                var m = pose.last().pose();
+                if (!m.equals(new org.joml.Matrix4f(), 1e-5f)) {
+                    drawn.add("transform", BridgeBlockRenders.poseParts(m));
+                }
+                if (SHAPES_SENT.add(key)) {
+                    drawn.add("shape", part(model.root()));
+                }
+                out.add(drawn);
+            });
+            try {
+                layer.submit(new com.mojang.blaze3d.vertex.PoseStack(), collector, 0xF000F0, state, state.yRot, state.xRot);
+                if (LAYERS_SEEN.add(prefix)) {
+                    System.err.println("Copperbrew: layer " + layer.getClass().getName() + " of " + typeId + " drew "
+                            + count[0] + " model(s); calls " + LAYER_CALLS.get());
+                }
+                LAYER_CALLS.get().clear();
+            } catch (RuntimeException | LinkageError e) {
+                if (LAYERS_FAILED.add(prefix)) {
+                    System.err.println("Copperbrew: layer " + layer.getClass().getName() + " of " + typeId + " not drawn: " + e);
+                }
+            }
+        }
+        return out;
+    }
+
+    interface LayerModel {
+        void drawn(net.minecraft.client.model.Model model, Object state, com.mojang.blaze3d.vertex.PoseStack pose, String texture, int tint);
+    }
+
+    /**
+     * A collector that hands each model submitted ({@code submitModel}, in the form every other
+     * form comes to) to {@code sink}, with its texture as Horizon names a sprite; the rest is left
+     * out.
+     */
+    private static net.minecraft.client.renderer.SubmitNodeCollector layerCollector(LayerModel sink) {
+        java.lang.reflect.InvocationHandler handler = (proxy, method, args) -> {
+            LAYER_CALLS.get().add(method.getName());
+            switch (method.getName()) {
+                case "order" -> {
+                    return proxy;
+                }
+                case "hashCode" -> {
+                    return System.identityHashCode(proxy);
+                }
+                case "equals" -> {
+                    return proxy == args[0];
+                }
+                case "toString" -> {
+                    return "Copperbrew's layer collector";
+                }
+                default -> {
+                    if (method.isDefault()) {
+                        return java.lang.reflect.InvocationHandler.invokeDefault(proxy, method, args);
+                    }
+                    if (method.getName().equals("submitModel") && args.length >= 7
+                            && args[0] instanceof net.minecraft.client.model.Model model
+                            && args[2] instanceof com.mojang.blaze3d.vertex.PoseStack pose
+                            && args[3] instanceof net.minecraft.client.renderer.rendertype.RenderType type) {
+                        String texture = textureOf(type);
+                        if (texture != null) {
+                            sink.drawn(model, args[1], pose, texture, (Integer) args[6]);
+                        }
+                    }
+                    return null;
+                }
+            }
+        };
+        return (net.minecraft.client.renderer.SubmitNodeCollector) java.lang.reflect.Proxy.newProxyInstance(
+                net.minecraft.client.renderer.SubmitNodeCollector.class.getClassLoader(),
+                new Class<?>[] {net.minecraft.client.renderer.SubmitNodeCollector.class}, handler);
+    }
+
+    /** A render type's main texture (its {@code Sampler0}) as Horizon names a sprite, or null. */
+    @SuppressWarnings("unchecked")
+    private static String textureOf(net.minecraft.client.renderer.rendertype.RenderType type) {
+        try {
+            Field state = net.minecraft.client.renderer.rendertype.RenderType.class.getDeclaredField("state");
+            state.setAccessible(true);
+            Object setup = state.get(type);
+            Field textures = setup.getClass().getDeclaredField("textures");
+            textures.setAccessible(true);
+            var map = (Map<String, Object>) textures.get(setup);
+            Object binding = map.get("Sampler0");
+            if (binding == null && !map.isEmpty()) {
+                binding = map.values().iterator().next();
+            }
+            if (binding == null) {
+                return null;
+            }
+            var read = binding.getClass().getMethod("location");
+            read.setAccessible(true); // the binding's record class is not public
+            var location = (net.minecraft.resources.Identifier) read.invoke(binding);
+            String path = location.getPath();
+            if (path.startsWith("textures/")) {
+                path = path.substring("textures/".length());
+            }
+            if (path.endsWith(".png")) {
+                path = path.substring(0, path.length() - 4);
+            }
+            return location.getNamespace() + ":" + path;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            if (LAYERS_FAILED.add("texture of " + type)) {
+                System.err.println("Copperbrew: no texture read from " + type + ": " + e);
+            }
+            return null;
+        }
+    }
 
     private static void walk(ModelPart part, List<Float> out) {
         out.add(part.x);

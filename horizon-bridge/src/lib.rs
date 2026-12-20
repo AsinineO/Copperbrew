@@ -568,7 +568,25 @@ fn call_client(request: Value) -> Option<Value> {
         Route::One(g) => g,
         Route::All => 0,
     };
-    let mut guard = group(g)?.link.try_lock().ok()?;
+    call_client_in(g, request)
+}
+
+/// `call_client` to one loader's group.
+fn call_client_in(g: usize, request: Value) -> Option<Value> {
+    call_client_waiting(g, request, std::time::Duration::ZERO)
+}
+
+/// `call_client_in`, waiting up to `wait` for the link when the server side is using it.
+fn call_client_waiting(g: usize, request: Value, wait: std::time::Duration) -> Option<Value> {
+    let started = std::time::Instant::now();
+    let link = &group(g)?.link;
+    let mut guard = loop {
+        match link.try_lock() {
+            Ok(guard) => break guard,
+            Err(_) if started.elapsed() < wait => std::thread::sleep(std::time::Duration::from_millis(2)),
+            Err(_) => return None,
+        }
+    };
     let link = guard.as_mut()?;
     if !link.ready {
         return None;
@@ -863,7 +881,10 @@ impl Blocks for ReadBlocks<'_> {
     }
 }
 
-static DEBUG_ELSEWHERE: AtomicBool = AtomicBool::new(false);
+/// `COPPERBREW_DEBUG_ELSEWHERE`: each question about another dimension's world (a portal's far
+/// side), but its sections, is logged with its answer.
+static DEBUG_ELSEWHERE: std::sync::LazyLock<AtomicBool> =
+    std::sync::LazyLock::new(|| AtomicBool::new(std::env::var_os("COPPERBREW_DEBUG_ELSEWHERE").is_some()));
 
 /// Block writes to parked levels, in order: dimension, position, state, flags, ticks waited.
 static PARKED: Mutex<Vec<(String, [i32; 3], String, mod_api::BlockUpdateFlags, u32)>> = Mutex::new(Vec::new());
@@ -908,7 +929,13 @@ fn loaded_for(server: &mut dyn ServerHost, dim: &str, message: &Value) -> bool {
         _ => position(&message["pos"]).map(|pos| [pos[0] >> 4, pos[2] >> 4]),
     };
     let Some(chunk) = chunk else { return true };
-    let Some(level) = server.level(dim) else { return true };
+    // A dimension the server has not opened: nothing of it can be read yet (an empty answer would
+    // read as air down to the bottom of the world), so the code asks again later.
+    let Some(level) = server.level(dim) else {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| log(&format!("the mods asked about {dim}, which the server has not opened yet")));
+        return false;
+    };
     // Ready as a chunk a player could stand in: generated to the end, its blocks writable.
     let ready = |c: mod_api::ChunkRef| {
         c.loaded(server) && c.full_status(server).is_some_and(|s| !matches!(s, mod_api::FullChunkStatus::Inaccessible))
@@ -2113,6 +2140,35 @@ struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
+    /// The client's guess at a click on a mod's block, as a Java client makes it before the
+    /// server answers: the block's own `useItemOn` (then `useWithoutItem` for the main hand) run
+    /// on the mods' client side. A click it uses up ends there, so the client does not go on to
+    /// the item's own use (a bucket emptying into the world after the tank took its fluid).
+    fn use_item_on_block(&self, _host: mod_api::HostSide<'_>, event: &mut mod_api::UseItemOnBlockEvent<'_>) -> Flow {
+        if event.phase != mod_api::UsePhase::Block || !matches!(event.click.side, mod_api::LogicalSide::Client) {
+            return Flow::Continue;
+        }
+        let off = matches!(event.click.hand, mod_api::client::first_person::Hand::Off);
+        let request = json!({
+            "op": "predict_use",
+            "pos": event.click.pos,
+            "hit": event.click.hit.point,
+            "face": event.click.hit.face,
+            "inside": event.click.hit.inside,
+            "hand": if off { "off" } else { "main" },
+        });
+        for g in 0..group_count() {
+            let Some(answer) = call_client_waiting(g, request.clone(), std::time::Duration::from_millis(250)) else { continue };
+            if let Some(result) = answer.get("result").and_then(|_| interaction_result(&answer)) {
+                if result.consumes_action() {
+                    *event.cancellation_result = result;
+                    return Flow::Cancel;
+                }
+            }
+        }
+        Flow::Continue
+    }
+
     fn ingredient(&self, _context: &dyn mod_api::DataLoadContext, event: &mut mod_api::IngredientEvent<'_>) {
         if let Some(items) = recipes::items(event.kind, event.data) {
             event.items.extend(items.iter().cloned());

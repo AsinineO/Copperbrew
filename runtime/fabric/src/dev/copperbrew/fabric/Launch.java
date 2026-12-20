@@ -116,6 +116,9 @@ public final class Launch {
         }
         String sideKey = loader.getEnvironmentType() == EnvType.SERVER ? "server" : "client";
         for (String key : new String[] {"main", sideKey}) {
+            if (key.equals("client")) {
+                GameStart.beforeClientEntrypoints();
+            }
             for (Mod mod : order) {
                 for (String definition : mod.entrypoints(key)) {
                     runOne(key, mod, definition, report, counts);

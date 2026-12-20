@@ -101,9 +101,12 @@ Bugs found while testing, with what is known about each. Newest first.
   attack (a Redcap hits for 2), take hits by their own code and drop their own loot. Still to do:
   - 57 of Twilight Forest's 59 creatures are drawn by their own models (their mod's renderer is
     made in Java; its baked model goes to Horizon and is posed each server tick by the mod's own
-    `setupAnim`). Not yet: render layers (held items, armour, glowing eyes, a Redcap's TNT),
-    renderers that draw more than one model (a Naga's or a Hydra's segments draw only the main
-    part), renderers that need the client's camera (the Armored Giant and the Giant Miner show as
+    `setupAnim`). Render layers are drawn since 20 December (a Bighorn Sheep's wool: each layer's
+    own code runs into a recording collector each tick and the models it submits are drawn over
+    the body); layers that draw items or need the camera are not yet. Not yet: the parts of
+    multi-part creatures (a Naga's segments, a Hydra's heads and necks: Twilight Forest draws them
+    from NeoForge's world-drawing events `ExtractLevelRenderStateEvent` and
+    `SubmitCustomGeometryEvent` over the client's entity list, which the bridge does not post), renderers that need the client's camera (the Armored Giant and the Giant Miner show as
     zombies), the plateau boss and the roving cube (no model renderer), and poses are 20 a second,
     eased between ticks;
   - their state is saved with their body (a Horizon attachment, refreshed every 5 seconds), so a
@@ -333,6 +336,38 @@ next to it opens its menu, the Twilight Forest generates.
   5.2 GB (six processes) to 2.1 GB after loading and 1.1 GB once the helpers stop; exploring
   started the Fabric helper again and Biomes O' Plenty's terrain generated.
   `COPPERBREW_HELPERS` and `COPPERBREW_HELPER_IDLE` (seconds, 0 keeps them) change this.
+
+- **Fixed (general, 20 December 2026): using an item on a mod's block from the client side.**
+  Horizon's client guesses each click by itself; for a mod's block it guessed "nothing happens",
+  so it went on to the item's own use: a lava bucket on a Tinkers fuel tank or gauge filled the
+  tank on the server and also poured lava into the world. The client now asks the mods' own
+  client-side code (`useItemOn`, then `useWithoutItem`) and keeps the click on the block when the
+  mod takes it.
+- **Fixed (general, 20 December 2026): a portal's far side read before it existed.** A portal
+  into chunks that were not there yet, or into a dimension the server had not opened, read as
+  air down to the bottom of the world: Twilight Forest built its return portal at y = -32 and
+  the player fell into the void. Such a read now waits until Horizon has the chunk, and a portal
+  never sends anyone to the very bottom of a world (it asks again instead). Tested: a first trip
+  into new chunks lands on the ground; the trip back works.
+- **Fixed (general): arriving in a portal sent the player straight back** after its wait. As on
+  Java, an entity a portal sent must step out of the portal it arrives in before it can go back.
+- **Open: lighting a Twilight Forest portal inside the Twilight Forest** did nothing in testing
+  (lighting one in the Overworld works); not looked into yet.
+
+## JEI (Fabric, added to the mixed test game 20 December 2026)
+
+- **JEI and mezz_config load, all 47 Fabric entrypoints run.** Three general fixes it needed:
+  - the game class loader read multi-release jars' base copies only: log4j's caller lookup is in
+    its Java 9 copy, so `LogManager.getLogger()` with no name failed on Java 25. Each entry's
+    newest copy for the running Java is now read, as the JDK does;
+  - Fabric's client entrypoints ran with no `Minecraft.getInstance()`; Minecraft runs them from its
+    own constructor, so the instance is there with no options yet (Fabric API's key mapping
+    registry checks this). The client's stand-ins are now made before them, with a user (the
+    player once one joins);
+  - Copperbrew's Fabric Loader lacked `net.fabricmc.loader.api.EntrypointException`.
+- **Open: JEI's item list and recipe screens do not show.** They draw beside Java screens (Fabric's
+  screen events), and the inventory, creative and crafting screens are Horizon's own. Mods that add
+  to vanilla screens need those screens' events posted from Horizon's.
 
 ## Ristretto
 

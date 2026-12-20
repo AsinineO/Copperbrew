@@ -418,11 +418,33 @@ final class BridgeBlockRenders {
             // Drawn as the plain item.
         }
         op.addProperty("display", display == null ? "fixed" : vanillaDisplay(display).getSerializedName());
-        Matrix4f m = pose.last().pose();
+        JsonArray parts = poseParts(pose.last().pose());
+        JsonArray t = new JsonArray();
+        t.add(parts.get(0));
+        t.add(parts.get(1));
+        t.add(parts.get(2));
+        op.add("translate", t);
+        JsonArray r = new JsonArray();
+        r.add(parts.get(3));
+        r.add(parts.get(4));
+        r.add(parts.get(5));
+        r.add(parts.get(6));
+        op.add("rotate", r);
+        JsonArray s = new JsonArray();
+        s.add(parts.get(7));
+        s.add(parts.get(8));
+        s.add(parts.get(9));
+        op.add("scale", s);
+        ops.add(op);
+    }
+
+    /**
+     * A pose split as Horizon takes it: move x, y, z; one turn as axis x, y, z and degrees; scale
+     * x, y, z. The turn is the matrix's columns divided by their lengths (a mirrored matrix keeps
+     * its mirror in the x scale), as an axis and angle from its unit quaternion.
+     */
+    static JsonArray poseParts(Matrix4f m) {
         Vector3f translation = m.getTranslation(new Vector3f());
-        // The pose split as Horizon takes it: a move, one turn about an axis, a scale. The turn
-        // is the matrix's columns divided by their lengths (a mirrored matrix keeps its mirror in
-        // the x scale), as an axis and angle from its unit quaternion.
         Vector3f scale = m.getScale(new Vector3f());
         var turn = new org.joml.Matrix3f(m);
         if (turn.determinant() < 0) {
@@ -449,23 +471,18 @@ final class BridgeBlockRenders {
         var axisAngle = sin < 1e-5f
                 ? new org.joml.AxisAngle4f(0f, 0f, 1f, 0f)
                 : new org.joml.AxisAngle4f((float) (2 * Math.acos(Math.min(1f, q.w))), q.x / sin, q.y / sin, q.z / sin);
-        JsonArray t = new JsonArray();
-        t.add(translation.x);
-        t.add(translation.y);
-        t.add(translation.z);
-        op.add("translate", t);
-        JsonArray r = new JsonArray();
-        r.add(axisAngle.x);
-        r.add(axisAngle.y);
-        r.add(axisAngle.z);
-        r.add((float) Math.toDegrees(axisAngle.angle));
-        op.add("rotate", r);
-        JsonArray s = new JsonArray();
-        s.add(scale.x);
-        s.add(scale.y);
-        s.add(scale.z);
-        op.add("scale", s);
-        ops.add(op);
+        JsonArray out = new JsonArray();
+        out.add(translation.x);
+        out.add(translation.y);
+        out.add(translation.z);
+        out.add(axisAngle.x);
+        out.add(axisAngle.y);
+        out.add(axisAngle.z);
+        out.add((float) Math.toDegrees(axisAngle.angle));
+        out.add(scale.x);
+        out.add(scale.y);
+        out.add(scale.z);
+        return out;
     }
 
     /** The ops being recorded on this thread (the renderer's items are written there). */

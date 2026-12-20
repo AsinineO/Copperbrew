@@ -23,7 +23,24 @@ struct Posed {
     current: Arc<Vec<f32>>,
     body: (f32, f32),
     texture: Option<String>,
+    /// What the renderer's layers draw over the body (wool, a saddle, eyes), this tick.
+    layers: Arc<Vec<Layer>>,
 }
+
+/// One model a layer drew: its key in `LAYER_SHAPES`, its last two poses, texture, ARGB tint and
+/// the layer's own move, turn and scale (`poseParts`), if any.
+#[derive(Clone)]
+struct Layer {
+    key: String,
+    previous: Arc<Vec<f32>>,
+    current: Arc<Vec<f32>>,
+    texture: String,
+    tint: u32,
+    transform: Option<[f32; 10]>,
+}
+
+/// The layers' models, as the Java side sent each the first time it drew it.
+static LAYER_SHAPES: Mutex<Option<HashMap<String, Arc<ModelPart>>>> = Mutex::new(None);
 
 /// Numbers of one part in a pose: x, y, z, three turns, three scales, visible.
 const PART: usize = 10;
@@ -120,8 +137,54 @@ pub(super) fn posed(entity: u32, twin: &Value) {
     let numbers: Arc<Vec<f32>> = Arc::new(pose.iter().map(|n| n.as_f64().unwrap_or(0.0) as f32).collect());
     let body = twin["body"].as_f64().unwrap_or(0.0) as f32;
     let texture = twin["texture"].as_str().map(str::to_owned);
+    let drawn = twin["layers"].as_array();
+    if let Some(drawn) = drawn {
+        let shapes: Vec<(String, ModelPart)> = drawn
+            .iter()
+            .filter(|l| l.get("shape").is_some())
+            .filter_map(|l| Some((l["key"].as_str()?.to_owned(), part(&l["shape"]))))
+            .collect();
+        if !shapes.is_empty() {
+            if let Ok(mut guard) = LAYER_SHAPES.lock() {
+                let map = guard.get_or_insert_with(HashMap::new);
+                for (key, shape) in shapes {
+                    map.insert(key, Arc::new(shape));
+                }
+            }
+        }
+    }
     if let Ok(mut guard) = POSES.lock() {
         let poses = guard.get_or_insert_with(HashMap::new);
+        let old_layers = poses.get(&entity).map(|p| p.layers.clone());
+        let layers = Arc::new(
+            drawn
+                .into_iter()
+                .flatten()
+                .filter_map(|l| {
+                    let key = l["key"].as_str()?.to_owned();
+                    let current: Arc<Vec<f32>> = Arc::new(l["pose"].as_array()?.iter().map(f).collect());
+                    let previous = old_layers
+                        .as_ref()
+                        .and_then(|old| old.iter().find(|o| o.key == key).map(|o| o.current.clone()))
+                        .unwrap_or_else(|| current.clone());
+                    let transform = l["transform"].as_array().filter(|t| t.len() == 10).map(|t| {
+                        let mut out = [0.0; 10];
+                        for (o, v) in out.iter_mut().zip(t) {
+                            *o = f(v);
+                        }
+                        out
+                    });
+                    Some(Layer {
+                        key,
+                        previous,
+                        current,
+                        texture: l["texture"].as_str()?.to_owned(),
+                        tint: l["tint"].as_i64().unwrap_or(-1) as u32,
+                        transform,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        );
         match poses.get_mut(&entity) {
             Some(posed) => {
                 posed.previous = std::mem::replace(&mut posed.current, numbers);
@@ -129,12 +192,25 @@ pub(super) fn posed(entity: u32, twin: &Value) {
                 if texture.is_some() {
                     posed.texture = texture;
                 }
+                if drawn.is_some() {
+                    posed.layers = layers;
+                }
             }
             None => {
-                poses.insert(entity, Posed { previous: numbers.clone(), current: numbers, body: (body, body), texture });
+                poses.insert(entity, Posed { previous: numbers.clone(), current: numbers, body: (body, body), texture, layers });
             }
         }
     }
+}
+
+/// A tint as Horizon's `model_part` takes it (0xRRGGBB), reddened while the creature is hurt.
+fn tinted(argb: u32, hurt: bool) -> u32 {
+    let rgb = argb & 0xFF_FFFF;
+    if !hurt {
+        return rgb;
+    }
+    let (r, g, b) = ((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+    (r << 16) | ((g / 2) << 8) | (b / 2)
 }
 
 pub(super) fn forget(entity: u32) {
@@ -217,8 +293,30 @@ impl mod_api::EntityRenderer for JavaModel {
         }
         draw.scale([-1.0, -1.0, 1.0]);
         draw.translate([0.0, -1.501, 0.0]);
-        let tint = if living.is_some_and(|l| l.has_red_overlay) { 0xFF8080 } else { 0xFFFFFF };
+        let hurt = living.is_some_and(|l| l.has_red_overlay);
+        let tint = if hurt { 0xFF8080 } else { 0xFFFFFF };
         let drawn = draw.model_part(&model, &texture, tint);
+        if let Some(posed) = &posed {
+            let shapes: Vec<Option<Arc<ModelPart>>> = match LAYER_SHAPES.lock() {
+                Ok(g) => posed.layers.iter().map(|l| g.as_ref().and_then(|m| m.get(&l.key).cloned())).collect(),
+                Err(_) => Vec::new(),
+            };
+            for (layer, shape) in posed.layers.iter().zip(shapes) {
+                let Some(shape) = shape else { continue };
+                let mut model = (*shape).clone();
+                apply(&mut model, &layer.previous, &layer.current, t, &mut 0);
+                draw.push();
+                if let Some(x) = layer.transform {
+                    draw.translate([x[0], x[1], x[2]]);
+                    if x[6].abs() > 0.001 {
+                        draw.rotate_about([x[3], x[4], x[5]], x[6], [0.0; 3]);
+                    }
+                    draw.scale([x[7], x[8], x[9]]);
+                }
+                draw.model_part(&model, &layer.texture, tinted(layer.tint, hurt));
+                draw.pop();
+            }
+        }
         draw.pop();
         if !drawn {
             static WARNED: OnceLock<()> = OnceLock::new();

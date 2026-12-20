@@ -84,6 +84,10 @@ public final class BridgeClient {
         minecraft.client = this;
         gui.client = this;
         listener.client = this;
+        // The signed-in user (mods keep settings per player by it): offline until a player joins,
+        // then that player (see follow).
+        set(Minecraft.class, minecraft, "user", new net.minecraft.client.User("Player",
+                net.minecraft.core.UUIDUtil.createOfflinePlayerUUID("Player"), "", java.util.Optional.empty(), java.util.Optional.empty()));
         set(Minecraft.class, minecraft, "font", font);
         set(Minecraft.class, minecraft, "gui", gui);
         set(Minecraft.class, minecraft, "textInputManager", Allocate.instance(StandInTextInput.class));
@@ -177,12 +181,59 @@ public final class BridgeClient {
     // --- the local player ---
 
     /** The client side follows {@code player}: what it is sent arrives here, what it sends goes from it. */
+    /**
+     * A Java client's guess at a click on a block, before the server answers
+     * ({@code MultiPlayerGameMode.performUseItemOn}): the block's own {@code useItemOn} in the
+     * client's world, then {@code useWithoutItem} for the main hand when it says to try that.
+     * Only for the mods' blocks (vanilla's, and the other loader's, which read here as vanilla
+     * ones, Horizon guesses itself). Answers {@code "result"} when there is a block to ask.
+     */
+    void predictUse(JsonObject request, JsonObject done) {
+        if (serverPlayer == null || player == null) {
+            return;
+        }
+        var pos = new net.minecraft.core.BlockPos(request.getAsJsonArray("pos").get(0).getAsInt(),
+                request.getAsJsonArray("pos").get(1).getAsInt(), request.getAsJsonArray("pos").get(2).getAsInt());
+        var state = clientLevel.getBlockState(pos);
+        if (net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getNamespace().equals("minecraft")) {
+            return;
+        }
+        var hand = "off".equals(request.get("hand").getAsString())
+                ? net.minecraft.world.InteractionHand.OFF_HAND : net.minecraft.world.InteractionHand.MAIN_HAND;
+        var hit = Bridge.hit(request, pos);
+        try {
+            mirror();
+            var stack = serverPlayer.getItemInHand(hand).copy();
+            player.setItemInHand(hand, stack);
+            var result = state.useItemOn(stack, clientLevel, player, hand, hit);
+            if (result instanceof net.minecraft.world.InteractionResult.TryEmptyHandInteraction
+                    && hand == net.minecraft.world.InteractionHand.MAIN_HAND) {
+                result = state.useWithoutItem(clientLevel, player, hit);
+            }
+            done.addProperty("result", result instanceof net.minecraft.world.InteractionResult.Success success
+                    ? switch (success.swingSource()) {
+                        case SERVER_ONLY -> "success_server";
+                        case NONE -> "consume";
+                        default -> "success";
+                    }
+                    : result instanceof net.minecraft.world.InteractionResult.Fail ? "fail" : "pass");
+        } catch (RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: the client's guess at a click on " + state + " failed: " + e);
+        }
+    }
+
     void follow(BridgePlayer player) {
         if (serverPlayer == player) {
             mirror();
             return;
         }
         serverPlayer = player;
+        try {
+            set(Minecraft.class, minecraft, "user", new net.minecraft.client.User(player.getGameProfile().name(),
+                    player.getUUID(), "", java.util.Optional.empty(), java.util.Optional.empty()));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // The offline user stays.
+        }
         try {
             this.player = Allocate.instance(StandInPlayer.class);
             this.player.client = this;

@@ -113,13 +113,67 @@ final class GameClassLoader extends URLClassLoader {
         final ZipFile zip;
         final CodeSource source;
 
+        /**
+         * In a multi-release jar ({@code Multi-Release: true}), each entry's newest copy under
+         * {@code META-INF/versions/N/} for an N up to the running Java's, as the JDK's own jar
+         * reading picks (log4j finds its caller with its Java 9 copy; the base copy finds none on
+         * Java 25). Empty for other jars.
+         */
+        final Map<String, String> versioned = new java.util.HashMap<>();
+
         Jar(File file, URL location) throws IOException {
             this.zip = new ZipFile(file);
             this.source = new CodeSource(location, (CodeSigner[]) null);
+            ZipEntry manifest = zip.getEntry("META-INF/MANIFEST.MF");
+            if (manifest != null) {
+                boolean multiRelease;
+                try (InputStream in = zip.getInputStream(manifest)) {
+                    multiRelease = "true".equalsIgnoreCase(
+                            new java.util.jar.Manifest(in).getMainAttributes().getValue("Multi-Release"));
+                }
+                if (multiRelease) {
+                    int java = Runtime.version().feature();
+                    Map<String, Integer> best = new java.util.HashMap<>();
+                    var all = zip.entries();
+                    while (all.hasMoreElements()) {
+                        String name = all.nextElement().getName();
+                        if (!name.startsWith("META-INF/versions/")) {
+                            continue;
+                        }
+                        int slash = name.indexOf('/', "META-INF/versions/".length());
+                        if (slash < 0 || slash == name.length() - 1) {
+                            continue;
+                        }
+                        int version;
+                        try {
+                            version = Integer.parseInt(name.substring("META-INF/versions/".length(), slash));
+                        } catch (NumberFormatException e) {
+                            continue;
+                        }
+                        String plain = name.substring(slash + 1);
+                        if (version <= java && version > best.getOrDefault(plain, 0)) {
+                            best.put(plain, version);
+                            versioned.put(plain, name);
+                        }
+                    }
+                }
+            }
+        }
+
+        /** The entry for {@code name}, its versioned copy first (see {@link #versioned}). */
+        ZipEntry entry(String name) {
+            String copy = versioned.get(name);
+            if (copy != null) {
+                ZipEntry e = zip.getEntry(copy);
+                if (e != null) {
+                    return e;
+                }
+            }
+            return zip.getEntry(name);
         }
 
         byte[] read(String entry) throws IOException {
-            ZipEntry e = zip.getEntry(entry);
+            ZipEntry e = entry(entry);
             if (e == null) {
                 throw new IOException(entry + " not found in " + zip.getName());
             }
@@ -180,7 +234,7 @@ final class GameClassLoader extends URLClassLoader {
                     }
                 } else {
                     String location = (String) entry;
-                    if (jarAt(location).zip.getEntry(name) != null) {
+                    if (jarAt(location).entry(name) != null) {
                         // The location is already encoded (from File.toURI); only the entry name needs it.
                         String entryPath = new URI(null, null, name, null).getRawPath();
                         found.add(new URI("jar:" + location + "!/" + entryPath).toURL());
@@ -239,7 +293,7 @@ final class GameClassLoader extends URLClassLoader {
         try {
             Jar jar = jarOf(url);
             if (jar != null) {
-                ZipEntry e = jar.zip.getEntry(name);
+                ZipEntry e = jar.entry(name);
                 // Small entries are read whole: an open zip stream holds a native decompressor
                 // until it is closed or cleaned up, and callers often never close it. In
                 // Ristretto, thousands of those left for the cleaner thread made starts hang.
