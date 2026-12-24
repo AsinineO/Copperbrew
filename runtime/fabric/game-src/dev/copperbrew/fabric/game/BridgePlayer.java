@@ -185,14 +185,14 @@ public class BridgePlayer extends ServerPlayer {
         return changes;
     }
 
-    private net.minecraft.resources.RegistryOps<net.minecraft.nbt.Tag> ops() {
-        return bridge.server().registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
+    private static net.minecraft.resources.RegistryOps<net.minecraft.nbt.Tag> ops() {
+        return BridgeServer.current().registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
     }
 
     /** Where a placeholder keeps the item it stands for. */
     private static final String FOREIGN = "copperbrew_foreign_item";
 
-    String encode(net.minecraft.world.item.ItemStack stack) {
+    static String encode(net.minecraft.world.item.ItemStack stack) {
         if (stack == null || stack.isEmpty()) {
             return null;
         }
@@ -231,7 +231,7 @@ public class BridgePlayer extends ServerPlayer {
         return net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
     }
 
-    net.minecraft.world.item.ItemStack decode(String snbt) {
+    static net.minecraft.world.item.ItemStack decode(String snbt) {
         if (snbt == null) {
             return net.minecraft.world.item.ItemStack.EMPTY;
         }

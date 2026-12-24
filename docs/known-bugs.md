@@ -408,6 +408,30 @@ server with it.) The causes, none special to the Twilight Forest:
   Java stops (`SkipMissingTargets`). Not done for NeoForge, whose loader starts Mixin itself.
 - YUNG's Better End Island 4.1.0 (made for 26.1.2) cannot run: its patches do not fit 26.3's End.
 
+## Shapes, recipes, time and dropped items of any mod (24 December 2026)
+
+All general, found by adding Traveler's Backpack, Rustling Leaves and others:
+
+- **Models whose shape is made by a mod's code** (a type Horizon has no loader for) were invisible or
+  plain: backpacks, castle doors, giant blocks, berry bushes, aurora blocks, clear glass. Java bakes
+  them at the export (`BridgeBakedModels`) and the bridge draws them by its own model loader
+  (`baked.rs`). Items drawn by code that is not only layers of models are still drawn as before.
+- **Crafting table recipes of a mod's own kind** (a backpack keeping its data as it is upgraded, Emperor's
+  Cloth, scepter repair, Tinkers' retextured blocks) work in Horizon's crafting table and crafter: the
+  mods' code matches and makes them (`crafting.rs`, `BridgeRecipeData.craft`).
+- **A mod item on the ground was deleted** when mods of both loaders ran: the other loader's process
+  read it as an empty stack, taken for used up.
+- **The time of day and the weather** reach the mods (`BridgeLevel.ticked`): asking for either failed.
+- **A server that opens a world** has its save folder for the mods, and the registries mods declare
+  (`DynamicRegistries`) are loaded with the world's data.
+- **Only the newest of a library** bundled by several jars is started, as Fabric does.
+- **Heights are read a chunk at a time** and kept until a block changes: one mod asking for the
+  ground's height made a third of the tick.
+- **Open: smithing table recipes of a mod's own kind** (backpack upgrades by smithing) are skipped by
+  Horizon. Its `prepare_smithing` hook could answer them.
+- **Open:** a time or weather a mod sets lasts one tick; it is not sent to Horizon.
+- Lithostitched and Terralith start and export, but have not been tried in a world.
+
 ## The launcher's Play button starts plain Horizon (24 December 2026)
 
 - Launcher 0.2.111 starts the plain nightly for an instance set to a Copperbrew build when its only

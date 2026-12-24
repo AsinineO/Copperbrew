@@ -38,7 +38,42 @@ final class BridgeFont {
         set(font, "lineHeight", 9);
         set(font, "random", net.minecraft.util.RandomSource.create());
         set(font, "splitter", new StringSplitter(widths::width));
+        set(font, "provider", new Glyphs(widths));
         return font;
+    }
+
+    /** Glyphs that only measure, for code that asks them their width itself. */
+    private record Glyphs(BridgeFont widths) implements Font.Provider, net.minecraft.client.gui.GlyphSource {
+        @Override
+        public net.minecraft.client.gui.GlyphSource glyphs(net.minecraft.network.chat.FontDescription font) {
+            return this;
+        }
+
+        @Override
+        public net.minecraft.client.gui.font.glyphs.EffectGlyph effect() {
+            return (x0, y0, x1, y1, depth, color, shadow, offset) -> null;
+        }
+
+        @Override
+        public net.minecraft.client.gui.font.glyphs.BakedGlyph getGlyph(int codepoint) {
+            return new net.minecraft.client.gui.font.glyphs.BakedGlyph() {
+                @Override
+                public com.mojang.blaze3d.font.GlyphInfo info() {
+                    return com.mojang.blaze3d.font.GlyphInfo.simple(widths.advances.getOrDefault(codepoint, MISSING));
+                }
+
+                @Override
+                public net.minecraft.client.gui.font.TextRenderable.Styled createGlyph(float x, float y, int color, int shadow,
+                        Style style, float bold, float offset) {
+                    return null;
+                }
+            };
+        }
+
+        @Override
+        public net.minecraft.client.gui.font.glyphs.BakedGlyph getRandomGlyph(net.minecraft.util.RandomSource random, int width) {
+            return getGlyph('x');
+        }
     }
 
     private static void set(Font font, String name, Object value) throws ReflectiveOperationException {

@@ -121,7 +121,7 @@ public final class BridgeCreatures {
      */
     static void tick(Bridge bridge, BridgeLevel level, JsonObject request, JsonObject done, List<BridgePlayer> inDimension) {
         players = inDimension;
-        level.ticked();
+        level.ticked(request);
         String dim = request.get("dim").getAsString();
         for (JsonElement g : request.getAsJsonArray("gone")) {
             UUID uuid = UUID.fromString(g.getAsString());

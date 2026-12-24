@@ -97,8 +97,22 @@ public final class BridgeClient {
         set(Minecraft.class, minecraft, "soundManager", sounds);
         StandInHud hud = Allocate.instance(StandInHud.class);
         set(Gui.class, gui, "hud", hud);
+        try {
+            set(Gui.class, gui, "screenLayers", new java.util.Stack<>());
+        } catch (NoSuchFieldException absent) {
+            // NeoForge's, for screens laid over screens.
+        }
         com.mojang.blaze3d.platform.Window window = Allocate.instance(com.mojang.blaze3d.platform.Window.class);
         set(Minecraft.class, minecraft, "window", window);
+        set(Minecraft.class, minecraft, "gameDirectory", new java.io.File(System.getProperty("copperbrew.gameDir", ".")));
+        set(Minecraft.class, minecraft, "levelExtractor", Allocate.instance(StandInExtractor.class));
+        set(ClientLevel.class, clientLevel, "levelExtractor", minecraft.levelExtractor);
+        set(ClientLevel.class, clientLevel, "dragonParts", new java.util.ArrayList<>());
+        StandInChunks chunks = Allocate.instance(StandInChunks.class);
+        chunks.of = clientLevel;
+        set(ClientLevel.class, clientLevel, "chunkSource", chunks);
+        // shortcut: always at the start of a tick, advance it if a mod's drawing between ticks looks jerky
+        set(Minecraft.class, minecraft, "deltaTracker", new net.minecraft.client.DeltaTracker.Timer(20, 0, millis -> millis));
         set(Minecraft.class, minecraft, "atlasManager", BridgeAtlas.manager());
         StandInGameMode gameMode = Allocate.instance(StandInGameMode.class);
         gameMode.client = this;
@@ -240,6 +254,7 @@ public final class BridgeClient {
             // Minecraft's own constructor runs, so what mods read of the player (or add to it) is there.
             this.player = new StandInPlayer(this);
             this.player.setUUID(player.getUUID());
+            this.player.setId(player.getId());
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
@@ -250,6 +265,8 @@ public final class BridgeClient {
             try {
                 var renderer = Allocate.instance(net.minecraft.client.renderer.GameRenderer.class);
                 set(net.minecraft.client.renderer.GameRenderer.class, renderer, "mainCamera", camera);
+                set(net.minecraft.client.renderer.GameRenderer.class, renderer, "gameRenderState",
+                        new net.minecraft.client.renderer.state.GameRenderState());
                 set(Minecraft.class, minecraft, "gameRenderer", renderer);
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(e);
@@ -657,6 +674,17 @@ public final class BridgeClient {
 
     /** {@code Minecraft.getInstance()}. */
     static class StandInMinecraft extends Minecraft {
+        private net.minecraft.client.color.block.BlockColors blockColors;
+
+        /** With the mods' own, which register as it is made: on first use, once the mods are up. */
+        @Override
+        public net.minecraft.client.color.block.BlockColors getBlockColors() {
+            if (blockColors == null) {
+                blockColors = net.minecraft.client.color.block.BlockColors.createDefault();
+            }
+            return blockColors;
+        }
+
         BridgeClient client;
 
         @SuppressWarnings("unused")
@@ -885,6 +913,93 @@ public final class BridgeClient {
     }
 
     /** The client's level: client-side, in the overworld. */
+    /** What asks the world to be drawn anew is let go: Horizon draws the world, and sees its changes itself. */
+    static class StandInExtractor extends net.minecraft.client.renderer.extract.LevelExtractor {
+        @SuppressWarnings("unused")
+        private StandInExtractor() {
+            super(null, null, null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public void allChanged() {
+        }
+
+        @Override
+        public void blockChanged(net.minecraft.core.BlockPos pos, int flags) {
+        }
+
+        @Override
+        public void setBlocksDirty(int x0, int y0, int z0, int x1, int y1, int z1) {
+        }
+
+        @Override
+        public void setBlockDirty(net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState from,
+                net.minecraft.world.level.block.state.BlockState to) {
+        }
+
+        @Override
+        public void setSectionDirtyWithNeighbors(int x, int y, int z) {
+        }
+
+        @Override
+        public void setSectionRangeDirty(int x0, int y0, int z0, int x1, int y1, int z1) {
+        }
+
+        @Override
+        public void setSectionDirty(int x, int y, int z) {
+        }
+    }
+
+    /** The client level's chunks: the server side's. */
+    static class StandInChunks extends net.minecraft.client.multiplayer.ClientChunkCache {
+        ClientLevel of;
+
+        @SuppressWarnings("unused")
+        private StandInChunks() {
+            super(null, 0);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public net.minecraft.world.level.chunk.LevelChunk getChunk(int x, int z,
+                net.minecraft.world.level.chunk.status.ChunkStatus status, boolean load) {
+            // A client never loads a chunk by asking for it.
+            return of.hasChunk(x, z) && of.getChunk(x, z, status, false) instanceof net.minecraft.world.level.chunk.LevelChunk chunk
+                    ? chunk : null;
+        }
+
+        @Override
+        public boolean hasChunk(int x, int z) {
+            return of.hasChunk(x, z);
+        }
+
+        @Override
+        public net.minecraft.world.level.BlockGetter getLevel() {
+            return of;
+        }
+
+        @Override
+        public net.minecraft.world.level.lighting.LevelLightEngine getLightEngine() {
+            Level server = StandInLevel.server();
+            return server == null ? null : server.getLightEngine();
+        }
+
+        @Override
+        public void tick(java.util.function.BooleanSupplier time, boolean chunks) {
+        }
+
+        @Override
+        public String gatherStats() {
+            return "";
+        }
+
+        @Override
+        public int getLoadedChunksCount() {
+            return 0;
+        }
+    }
+
     static class StandInLevel extends ClientLevel {
         @SuppressWarnings("unused")
         private StandInLevel() {
@@ -957,6 +1072,50 @@ public final class BridgeClient {
         public net.minecraft.world.level.dimension.DimensionType dimensionType() {
             Level server = server();
             return server == null ? null : server.dimensionType();
+        }
+
+        @Override
+        public net.minecraft.world.attribute.EnvironmentAttributeSystem environmentAttributes() {
+            return server() instanceof net.minecraft.server.level.ServerLevel server ? server.environmentAttributes() : null;
+        }
+
+        private net.minecraft.client.ClientClockManager clocks;
+        private long clocksAt;
+
+        /** The client's clocks, brought to the server's once a tick as its time packet would. */
+        @Override
+        public net.minecraft.client.ClientClockManager clockManager() {
+            if (server() instanceof net.minecraft.server.level.ServerLevel server
+                    && (clocks == null || clocksAt != server.getGameTime())) {
+                clocks = clocks == null ? new net.minecraft.client.ClientClockManager() : clocks;
+                clocksAt = server.getGameTime();
+                var states = new java.util.HashMap<net.minecraft.core.Holder<net.minecraft.world.clock.WorldClock>,
+                        net.minecraft.world.clock.ClockNetworkState>();
+                registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.WORLD_CLOCK).listElements().forEach(clock ->
+                        states.put(clock, server.clockManager().getInstance(clock).packNetworkState(server.getServer())));
+                clocks.handleUpdates(clocksAt, states);
+            }
+            return clocks;
+        }
+
+        /** The server's entities stand for the client's, but the local player is the client's own. */
+        @Override
+        protected net.minecraft.world.level.entity.LevelEntityGetter<net.minecraft.world.entity.Entity> getEntities() {
+            return server() instanceof BridgeLevel server ? server.getEntities()
+                    : new net.minecraft.world.level.entity.LevelEntityGetterAdapter<>(new net.minecraft.world.level.entity.EntityLookup<>(), null);
+        }
+
+        @Override
+        public net.minecraft.world.entity.Entity getEntity(int id) {
+            var local = net.minecraft.client.Minecraft.getInstance().player;
+            return local != null && local.getId() == id ? local : getEntities().get(id);
+        }
+
+        // shortcut: other players are left out, add them when a server with several is played on
+        @Override
+        public java.util.List<net.minecraft.client.player.AbstractClientPlayer> players() {
+            var local = net.minecraft.client.Minecraft.getInstance().player;
+            return local == null ? java.util.List.of() : java.util.List.of(local);
         }
 
         @Override

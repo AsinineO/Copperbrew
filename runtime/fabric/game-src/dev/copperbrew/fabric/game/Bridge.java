@@ -202,6 +202,7 @@ public final class Bridge {
                     }
                 }
                 case "render" -> render(request, done);
+                case "craft" -> BridgeRecipeData.craft(server, level, request, done);
                 case "item_layers" -> itemLayers(request, done);
                 case "predict_use" -> {
                     if (client != null) {
@@ -1093,14 +1094,25 @@ public final class Bridge {
 
     /**
      * The height of heightmap {@code type} at (x, z) in the world Horizon answers for, or
-     * {@code fallback} where it can't say.
+     * {@code fallback} where it can't say. {@code keep} is handed the whole chunk's, if they came.
      */
-    int height(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z, int fallback) {
+    int height(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z, int fallback,
+            java.util.function.Consumer<int[]> keep) {
         JsonObject q = object("q", "height");
         q.addProperty("kind", type.name());
         q.addProperty("x", x);
         q.addProperty("z", z);
-        JsonElement y = ask(q).get("y");
+        JsonObject answer = ask(q);
+        if (answer.has("all")) {
+            JsonArray all = answer.getAsJsonArray("all");
+            int[] heights = new int[all.size()];
+            for (int i = 0; i < heights.length; i++) {
+                heights[i] = all.get(i).getAsInt();
+            }
+            keep.accept(heights);
+            return heights[(x & 15) + (z & 15) * 16];
+        }
+        JsonElement y = answer.get("y");
         return y != null && !y.isJsonNull() ? y.getAsInt() : fallback;
     }
 

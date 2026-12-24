@@ -36,8 +36,24 @@ public class BridgeLevel extends ServerLevel {
     private net.minecraft.world.level.storage.PrimaryLevelData data;
 
     /** A server tick of the mods' creatures: the world's clock moves on. */
-    void ticked() {
-        data.setGameTime(data.getGameTime() + 1);
+    void ticked(com.google.gson.JsonObject request) {
+        if (!request.has("game_time") || request.get("game_time").isJsonNull()) {
+            data.setGameTime(data.getGameTime() + 1);
+            return;
+        }
+        data.setGameTime(request.get("game_time").getAsLong());
+        BridgeServer server = BridgeServer.current();
+        var weather = request.getAsJsonArray("weather");
+        setRainLevel(weather.get(0).getAsFloat());
+        setThunderLevel(weather.get(1).getAsFloat());
+        server.weather(isRaining(), isThundering());
+        server.clock(registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.WORLD_CLOCK)
+                .getOrThrow(net.minecraft.world.clock.WorldClocks.OVERWORLD), request.get("day_time").getAsLong());
+        if (!request.get("clock_time").isJsonNull()) {
+            dimensionType().defaultClock().ifPresent(clock -> server.clock(clock, request.get("clock_time").getAsLong()));
+        }
+        environmentAttributes().invalidateTickCache();
+        updateSkyBrightness();
     }
 
     @SuppressWarnings("unused")
@@ -305,6 +321,73 @@ public class BridgeLevel extends ServerLevel {
 
     private net.minecraft.world.level.gamerules.GameRules gameRules;
 
+    private net.minecraft.world.level.lighting.LevelLightEngine lightEngine;
+
+    /** For code that reads light from the engine and not the level: Horizon's too. */
+    @Override
+    public net.minecraft.world.level.lighting.LevelLightEngine getLightEngine() {
+        if (lightEngine == null) {
+            lightEngine = new HorizonLight(this);
+        }
+        return lightEngine;
+    }
+
+    private static final class HorizonLight extends net.minecraft.world.level.lighting.LevelLightEngine {
+        private final BridgeLevel level;
+
+        HorizonLight(BridgeLevel level) {
+            super(level.chunks, false, false);
+            this.level = level;
+        }
+
+        @Override
+        public int getRawBrightness(BlockPos pos, int skyDarken) {
+            return level.getRawBrightness(pos, skyDarken);
+        }
+
+        @Override
+        public net.minecraft.world.level.lighting.LayerLightEventListener getLayerListener(net.minecraft.world.level.LightLayer layer) {
+            var none = super.getLayerListener(layer);
+            return new net.minecraft.world.level.lighting.LayerLightEventListener() {
+                @Override
+                public int getLightValue(BlockPos pos) {
+                    return level.getBrightness(layer, pos);
+                }
+
+                @Override
+                public net.minecraft.world.level.chunk.DataLayer getDataLayerData(net.minecraft.core.SectionPos pos) {
+                    return none.getDataLayerData(pos);
+                }
+
+                @Override
+                public void checkBlock(BlockPos pos) {
+                }
+
+                @Override
+                public boolean hasLightWork() {
+                    return false;
+                }
+
+                @Override
+                public int runLightUpdates() {
+                    return 0;
+                }
+
+                @Override
+                public void updateSectionStatus(net.minecraft.core.SectionPos pos, boolean empty) {
+                }
+
+                @Override
+                public void setLightEnabled(net.minecraft.world.level.ChunkPos pos, boolean enabled) {
+                }
+
+                @Override
+                public void propagateLightSources(net.minecraft.world.level.ChunkPos pos) {
+                }
+            };
+        }
+    }
+
     // Light comes from Horizon; where it can't say, full daylight and no block light.
     @Override
     public int getBrightness(net.minecraft.world.level.LightLayer layer, BlockPos pos) {
@@ -326,7 +409,14 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public int getHeight(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z) {
-        return bridge.askingIn(elsewhere, () -> bridge.height(type, x, z, getMinY()));
+        BridgeChunk chunk = (BridgeChunk) chunks.getChunkNow(x >> 4, z >> 4);
+        int[] known = chunk == null ? null : chunk.heights.get(type);
+        return known != null ? known[(x & 15) + (z & 15) * 16] : bridge.askingIn(elsewhere,
+                () -> bridge.height(type, x, z, getMinY(), all -> {
+                    if (chunk != null) {
+                        chunk.heights.put(type, all);
+                    }
+                }));
     }
 
     /** Forgets every copied section: called as each request starts. */

@@ -86,6 +86,109 @@ final class BridgeRecipeData {
         return out;
     }
 
+    /**
+     * The crafting table recipes of a mod's own kind (a backpack keeping its contents as it is
+     * upgraded): each recipe's id, to its kind. The mods' code matches and makes them
+     * ({@link #craft}), asked by Horizon's crafting table.
+     */
+    static JsonObject craftingRecipes(net.minecraft.core.HolderLookup.Provider registries, java.util.Set<String> namespaces) {
+        JsonObject out = new JsonObject();
+        var ops = registries.createSerializationContext(JsonOps.INSTANCE);
+        var files = net.minecraft.resources.FileToIdConverter.json("recipe");
+        for (var entry : new BridgeResources("data").listResources("recipe", id -> id.getPath().endsWith(".json")).entrySet()) {
+            try (Reader reader = entry.getValue().openAsReader()) {
+                JsonObject json = JsonParser.parseReader(reader).getAsJsonObject();
+                var kind = net.minecraft.resources.Identifier.parse(json.get("type").getAsString());
+                if (!"minecraft".equals(kind.getNamespace())
+                        && net.minecraft.world.item.crafting.Recipe.DIRECT_CODEC.parse(ops, json).result().orElse(null)
+                                instanceof net.minecraft.world.item.crafting.CraftingRecipe) {
+                    out.addProperty(files.fileToId(entry.getKey()).toString(), kind.toString());
+                    namespaces.add(kind.getNamespace()); // A library mod's kind: the bridge registers it.
+                }
+            } catch (Exception e) {
+                // Not a recipe the mods' code reads (its mod is absent): Horizon says so itself.
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The mods' own kinds of crafting recipe that match a grid ({@code width}, {@code height},
+     * {@code cells}: SNBT or null): {@code recipes}, each recipe's id to its {@code result} and
+     * what {@code remains} in each cell.
+     */
+    static void craft(BridgeServer server, net.minecraft.world.level.Level level, JsonObject request, JsonObject done) {
+        int width = request.get("width").getAsInt();
+        int height = request.get("height").getAsInt();
+        List<net.minecraft.world.item.ItemStack> cells = new java.util.ArrayList<>();
+        for (JsonElement cell : request.getAsJsonArray("cells")) {
+            cells.add(BridgePlayer.decode(cell.isJsonNull() ? null : cell.getAsString()));
+        }
+        // Minecraft hands recipes the grid without its empty edges.
+        var placed = net.minecraft.world.item.crafting.CraftingInput.ofPositioned(width, height, cells);
+        var input = placed.input();
+        JsonObject recipes = new JsonObject();
+        for (var holder : server.getRecipeManager().getRecipes()) {
+            if (!(holder.value() instanceof net.minecraft.world.item.crafting.CraftingRecipe recipe)
+                    || "minecraft".equals(net.minecraft.core.registries.BuiltInRegistries.RECIPE_SERIALIZER.getKey(recipe.getSerializer()).getNamespace())) {
+                continue;
+            }
+            String id = holder.id().identifier().toString();
+            try {
+                if (!recipe.matches(input, level)) {
+                    continue;
+                }
+                JsonObject made = new JsonObject();
+                made.add("result", stack(recipe.assemble(input)));
+                JsonElement[] left = new JsonElement[width * height];
+                var remains = recipe.getRemainingItems(input);
+                for (int i = 0; i < remains.size(); i++) {
+                    left[(placed.top() + i / input.width()) * width + placed.left() + i % input.width()] = stack(remains.get(i));
+                }
+                JsonArray list = new JsonArray();
+                for (JsonElement stack : left) {
+                    list.add(stack);
+                }
+                made.add("remains", list);
+                recipes.add(id, made);
+            } catch (RuntimeException | LinkageError e) {
+                System.err.println("Copperbrew: recipe " + id + " failed: " + e);
+            }
+        }
+        done.add("recipes", recipes);
+    }
+
+    /** A stack as the bridge reads it with no game at hand: its NBT, each value with its kind. */
+    private static JsonElement stack(net.minecraft.world.item.ItemStack stack) {
+        String snbt = BridgePlayer.encode(stack);
+        try {
+            return snbt == null ? com.google.gson.JsonNull.INSTANCE : typed(net.minecraft.nbt.TagParser.parseCompoundFully(snbt));
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** {@code [NBT type number, value]}. */
+    private static JsonArray typed(net.minecraft.nbt.Tag tag) {
+        JsonArray out = new JsonArray();
+        out.add(tag.getId());
+        switch (tag) {
+            case net.minecraft.nbt.CompoundTag map -> {
+                JsonObject fields = new JsonObject();
+                map.keySet().forEach(k -> fields.add(k, typed(map.get(k))));
+                out.add(fields);
+            }
+            case net.minecraft.nbt.CollectionTag list -> {
+                JsonArray values = new JsonArray();
+                list.forEach(v -> values.add(typed(v)));
+                out.add(values);
+            }
+            case net.minecraft.nbt.NumericTag number -> out.add(number.box());
+            default -> out.add(tag.asString().orElse(""));
+        }
+        return out;
+    }
+
     private static void walk(JsonElement json, boolean top, Map<String, JsonObject> found,
             com.mojang.serialization.DynamicOps<JsonElement> ops, List<String> warnings) {
         if (json.isJsonArray()) {

@@ -32,6 +32,8 @@ static CONFIG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         "{}".to_owned()
     })
 });
+mod baked;
+mod crafting;
 mod creatures;
 mod keys;
 mod mods_folder;
@@ -582,6 +584,15 @@ fn call_client_in(g: usize, request: Value) -> Option<Value> {
     call_client_waiting(g, request, std::time::Duration::ZERO)
 }
 
+/// A call from a callback with no level at hand, on either side: inside the request this thread is
+/// serving, if it is serving one.
+fn call_anywhere(g: usize, request: Value) -> Option<Value> {
+    match nested_link(g) {
+        Some(link) => exchange(link, None, &request),
+        None => call_client_waiting(g, request, std::time::Duration::from_secs(1)),
+    }
+}
+
 /// `call_client_in`, waiting up to `wait` for the link when the server side is using it.
 fn call_client_waiting(g: usize, request: Value, wait: std::time::Duration) -> Option<Value> {
     let started = std::time::Instant::now();
@@ -757,6 +768,10 @@ trait Blocks {
     fn height(&mut self, _kind: &str, _x: i32, _z: i32) -> Option<i32> {
         None
     }
+    /// The 256 heights of the chunk at (x, z), where the level handed to this call keeps them.
+    fn heights(&mut self, _kind: &str, _x: i32, _z: i32) -> Option<Vec<i32>> {
+        None
+    }
     /// The data of the block entity at `pos`, where the level handed to this call can say.
     fn block_entity(&mut self, _pos: [i32; 3]) -> Option<Value> {
         None
@@ -793,7 +808,7 @@ impl Blocks for ServerBlocks<'_> {
 
     /// The first free Y above the column's highest block that counts for `kind`, from the loaded
     /// chunk's heightmap (Horizon keeps four: the world-generation kinds read as their final ones).
-    fn height(&mut self, kind: &str, x: i32, z: i32) -> Option<i32> {
+    fn heights(&mut self, kind: &str, x: i32, z: i32) -> Option<Vec<i32>> {
         use mod_api::Heightmap as H;
         let map = match kind {
             "WORLD_SURFACE" | "WORLD_SURFACE_WG" => H::WorldSurface,
@@ -804,8 +819,7 @@ impl Blocks for ServerBlocks<'_> {
         };
         let host = &mut *self.0;
         let chunk = host.level(self.1)?.chunk_ref(host, [x >> 4, z >> 4])?;
-        let heights = chunk.heightmap(host, map)?;
-        heights.get(((x & 15) + (z & 15) * 16) as usize).map(|h| *h as i32)
+        Some(chunk.heightmap(host, map)?.iter().map(|h| *h as i32).collect())
     }
 
     fn get(&mut self, pos: [i32; 3]) -> Option<String> {
@@ -1034,7 +1048,12 @@ fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
     }
     if message["q"].as_str() == Some("height") {
         let (x, z) = (message["x"].as_i64().unwrap_or(0) as i32, message["z"].as_i64().unwrap_or(0) as i32);
-        return json!({ "y": blocks.height(message["kind"].as_str().unwrap_or_default(), x, z) });
+        let kind = message["kind"].as_str().unwrap_or_default();
+        // The whole chunk's where they are at hand: code asking for one asks for its neighbours next.
+        return match blocks.heights(kind, x, z) {
+            Some(all) => json!({ "all": all }),
+            None => json!({ "y": blocks.height(kind, x, z) }),
+        };
     }
     let Some(pos) = position(&message["pos"]) else {
         return json!({});
@@ -2264,6 +2283,7 @@ impl Hooks for Mod {
         }
         creatures::server_tick(host);
         portals::server_tick(host);
+        crafting::server_tick(host);
         load_wanted(host);
         write_parked(host);
         write_inventories(host);
@@ -2470,6 +2490,14 @@ impl Hooks for Mod {
     }
 
     /// Items whose model the mods' own code decides: drawn as the Java side resolves them (see `items`).
+    fn register_model_loaders(&self, _: &RegistrationContext, event: &mut mod_api::RegisterModelLoadersEvent<'_>) {
+        event.loaders.push(baked::LOADER.into());
+    }
+
+    fn bake_model_loader(&self, _: &RegistrationContext, event: &mut mod_api::BakeModelLoaderEvent<'_>) {
+        baked::bake(event);
+    }
+
     fn register_special_model_renderer(&self, _: &RegistrationContext, event: &mut mod_api::RegisterSpecialModelRendererEvent<'_>) {
         items::register(event);
     }
@@ -2705,6 +2733,7 @@ impl Hooks for Mod {
             JavaFeature { placed: true },
         );
         start_groups(&config);
+        crafting::register(r, &config);
     }
 }
 

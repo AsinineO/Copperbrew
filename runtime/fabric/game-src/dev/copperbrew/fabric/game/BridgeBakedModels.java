@@ -1,0 +1,414 @@
+package dev.copperbrew.fabric.game;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.Reader;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+
+/**
+ * Models whose shape a mod's own code makes (a block state model type, a model loader, an item
+ * model type), which Horizon cannot run: each is baked here with Minecraft's own baker, once, at
+ * the export, and its faces are written down. The pack makes them models of the bridge's loader
+ * {@code copperbrew_bridge:baked}, which answers those faces.
+ *
+ * <p>shortcut: a model is what it is with nothing around it and nothing in it (glass that joins
+ * its neighbours, a dyed backpack, a tank's fluid do not change it), draw those from the live
+ * world when a mod needs it.
+ */
+final class BridgeBakedModels {
+    private final List<String> warnings;
+    private final JsonArray models = new JsonArray();
+    private final Map<JsonObject, Integer> known = new HashMap<>();
+    private final BridgeResources assets = new BridgeResources("assets");
+    private final Map<Identifier, Boolean> modelsOwn = new HashMap<>();
+
+    private BridgeBakedModels(List<String> warnings) {
+        this.warnings = warnings;
+    }
+
+    /** {@code {"models":[..], "blocks":{block:{"prop=value,..":model}}, "items":{item:{"model","tints","display"}}}}. */
+    static JsonObject describe(Set<String> namespaces, List<String> warnings) {
+        BridgeBakedModels self = new BridgeBakedModels(warnings);
+        JsonObject blocks = new JsonObject();
+        JsonObject items = new JsonObject();
+        var states = BridgeItemModels.load(
+                net.minecraft.client.resources.model.BlockStateModelLoader.loadBlockStates(self.assets, Runnable::run).join());
+        for (Block block : BuiltInRegistries.BLOCK) {
+            Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+            if (namespaces.contains(id.getNamespace()) && self.own(id.withPath("blockstates/" + id.getPath() + ".json"))) {
+                self.guarded("block " + id, () -> blocks.add(id.toString(), self.block(block, states.models())));
+            }
+        }
+        for (var item : BuiltInRegistries.ITEM) {
+            Identifier id = BuiltInRegistries.ITEM.getKey(item);
+            if (namespaces.contains(id.getNamespace()) && self.own(id.withPath("items/" + id.getPath() + ".json"))) {
+                self.guarded("item " + id, () -> {
+                    JsonObject baked = self.item(item.getDefaultInstance());
+                    if (baked != null) {
+                        items.add(id.toString(), baked);
+                    }
+                });
+            }
+        }
+        JsonObject out = new JsonObject();
+        out.add("models", self.models);
+        out.add("blocks", blocks);
+        out.add("items", items);
+        return out;
+    }
+
+    private interface Work {
+        void run() throws ReflectiveOperationException;
+    }
+
+    /** One mod's model that fails leaves the others. */
+    private void guarded(String what, Work work) {
+        try {
+            work.run();
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
+            warnings.add(what + ": its model was not baked: " + cause);
+        }
+    }
+
+    // --- which ---
+
+    /** Whether the file, or a model it names, has a type or loader Horizon does not know. */
+    private boolean own(Identifier file) {
+        Boolean known = modelsOwn.putIfAbsent(file, false); // false while it is read: models may name each other
+        if (known != null) {
+            return known;
+        }
+        var resource = assets.getResource(file);
+        if (resource.isEmpty()) {
+            return false;
+        }
+        boolean own;
+        try (Reader reader = resource.get().openAsReader()) {
+            own = own(JsonParser.parseReader(reader));
+        } catch (java.io.IOException | RuntimeException e) {
+            own = false;
+        }
+        modelsOwn.put(file, own);
+        return own;
+    }
+
+    private boolean own(JsonElement json) {
+        if (json.isJsonArray()) {
+            for (JsonElement e : json.getAsJsonArray()) {
+                if (own(e)) {
+                    return true;
+                }
+            }
+        }
+        if (!json.isJsonObject()) {
+            return false;
+        }
+        for (var e : json.getAsJsonObject().entrySet()) {
+            if (e.getValue().isJsonPrimitive() && e.getValue().getAsJsonPrimitive().isString()) {
+                String value = e.getValue().getAsString();
+                switch (e.getKey()) {
+                    case "type", "fabric:type", "loader", "property" -> {
+                        if (value.contains(":") && !value.startsWith("minecraft:") && !HORIZON_LOADERS.contains(value)) {
+                            return true;
+                        }
+                    }
+                    case "model", "parent", "base" -> {
+                        Identifier model = Identifier.tryParse(value);
+                        if (model != null && !model.getNamespace().equals("minecraft")
+                                && own(model.withPath("models/" + model.getPath() + ".json"))) {
+                            return true;
+                        }
+                    }
+                    default -> { }
+                }
+            } else if (own(e.getValue())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The model loaders Horizon has. {@code neoforge:composite} is also a block state type, which it has not. */
+    private static final Set<String> HORIZON_LOADERS = Set.of("neoforge:obj", "neoforge:empty", "forge:obj", "forge:empty");
+
+    // --- blocks ---
+
+    private JsonObject block(Block block, Map<BlockState, BlockStateModel.UnbakedRoot> unbaked) throws ReflectiveOperationException {
+        JsonObject out = new JsonObject();
+        for (BlockState state : block.getStateDefinition().getPossibleStates()) {
+            BlockStateModel.UnbakedRoot root = unbaked.get(state);
+            if (root == null) {
+                throw new IllegalStateException("no model for " + state);
+            }
+            BlockStateModel model = root.bake(state, BridgeItemModels.baker());
+            Faces faces = new Faces();
+            boolean ambientOcclusion = collect(model, state, faces);
+            out.addProperty(name(state), model(faces, model.particleMaterial().sprite().contents().name(), ambientOcclusion, null));
+        }
+        return out;
+    }
+
+    /**
+     * The model's faces, through the loader's own form of the call where there is one (a model made
+     * for it may answer nothing to Minecraft's). Whether it has ambient occlusion.
+     */
+    private static boolean collect(BlockStateModel model, BlockState state, Faces faces) throws ReflectiveOperationException {
+        RandomSource random = RandomSource.create(42);
+        Method fabric = method(BlockStateModel.class, "emitQuads", 6);
+        if (fabric != null) {
+            String api = "net.fabricmc.fabric.api.client.renderer.v1.";
+            Object mesh = method(Class.forName(api + "Renderer"), "mutableMesh", 0)
+                    .invoke(method(Class.forName(api + "Renderer"), "get", 0).invoke(null));
+            Class<?> meshType = Class.forName(api + "mesh.MutableMesh");
+            Class<?> quadType = Class.forName(api + "mesh.QuadView");
+            fabric.invoke(model, method(meshType, "emitter", 0).invoke(mesh), BlockAndTintGetter.EMPTY, BlockPos.ZERO, state, random,
+                    (java.util.function.Predicate<Direction>) side -> false);
+            Method u = method(quadType, "u", 1);
+            Method cull = method(quadType, "cullFace", 0);
+            Method bake = method(quadType, "toBakedQuad", 1);
+            method(meshType, "forEach", 1).invoke(mesh, (java.util.function.Consumer<Object>) quad -> {
+                try {
+                    float middle = ((float) u.invoke(quad, 0) + (float) u.invoke(quad, 1) + (float) u.invoke(quad, 2) + (float) u.invoke(quad, 3)) / 4;
+                    var sprite = BridgeAtlas.spriteAt(middle);
+                    if (sprite != null) {
+                        BakedQuad baked = (BakedQuad) bake.invoke(quad, sprite);
+                        faces.add(baked, (Direction) cull.invoke(quad), baked.materialInfo().tintIndex(), null);
+                    }
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            return true;
+        }
+        List<BlockStateModelPart> parts = new ArrayList<>();
+        Method neoForge = method(BlockStateModel.class, "collectParts", 5);
+        if (neoForge != null) {
+            neoForge.invoke(model, BlockAndTintGetter.EMPTY, BlockPos.ZERO, state, random, parts);
+        } else {
+            model.collectParts(random, parts);
+        }
+        for (BlockStateModelPart part : parts) {
+            part.getQuads(null).forEach(q -> faces.add(q, null, q.materialInfo().tintIndex(), null));
+            for (Direction side : Direction.values()) {
+                part.getQuads(side).forEach(q -> faces.add(q, side, q.materialInfo().tintIndex(), null));
+            }
+        }
+        return parts.isEmpty() || parts.getFirst().useAmbientOcclusion();
+    }
+
+    private static Method method(Class<?> owner, String name, int parameters) {
+        for (Method m : owner.getMethods()) {
+            if (m.getName().equals(name) && m.getParameterCount() == parameters) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    /** The state's variant key in a block state file: every property, {@code ""} for a block with none. */
+    private static String name(BlockState state) {
+        List<String> parts = new ArrayList<>();
+        for (Property<?> property : state.getProperties()) {
+            parts.add(property.getName() + "=" + value(state, property));
+        }
+        return String.join(",", parts);
+    }
+
+    private static <T extends Comparable<T>> String value(BlockState state, Property<T> property) {
+        return property.getName(state.getValue(property));
+    }
+
+    // --- items ---
+
+    /** Quads an item draws at once, with the tints they name and where they stand. */
+    private record Drawn(net.minecraft.client.resources.model.geometry.ItemQuads quads, int[] tints, org.joml.Matrix4f moved) {
+    }
+
+    /** What one layer draws, its special renderer's code included; null if that draws anything but item quads. */
+    @SuppressWarnings("unchecked")
+    private static List<Drawn> drawn(Object layer) throws ReflectiveOperationException {
+        var moved = (org.joml.Matrix4f) layerField("localTransform").get(layer);
+        var special = (net.minecraft.client.renderer.special.SpecialModelRenderer<Object>) layerField("specialRenderer").get(layer);
+        List<Drawn> out = new ArrayList<>();
+        if (special == null) {
+            var quads = (net.minecraft.client.resources.model.geometry.ItemQuads) layerField("quads").get(layer);
+            var tints = (it.unimi.dsi.fastutil.ints.IntList) layerField("tintLayers").get(layer);
+            if (quads != null) {
+                out.add(new Drawn(quads, tints == null ? new int[0] : tints.toIntArray(), moved));
+            }
+            return out;
+        }
+        boolean[] other = {false};
+        var type = net.minecraft.client.renderer.SubmitNodeCollector.class;
+        var collector = (net.minecraft.client.renderer.SubmitNodeCollector) java.lang.reflect.Proxy.newProxyInstance(
+                type.getClassLoader(), new Class<?>[] {type}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "order" -> {
+                            return proxy;
+                        }
+                        case "submitItem" -> out.add(new Drawn((net.minecraft.client.resources.model.geometry.ItemQuads) args[6],
+                                args[5] == null ? new int[0] : (int[]) args[5],
+                                new org.joml.Matrix4f(((com.mojang.blaze3d.vertex.PoseStack) args[0]).last().pose())));
+                        default -> other[0] = true;
+                    }
+                    return null;
+                });
+        var pose = new com.mojang.blaze3d.vertex.PoseStack();
+        pose.last().pose().mul(moved);
+        special.submit(layerField("argumentForSpecialRendering").get(layer), pose, collector,
+                0xF000F0, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, false, 0);
+        return other[0] ? null : out;
+    }
+
+    /** The item's model if it is a solid one; null for flat sprites and what else is drawn live ({@link BridgeItemModels#layers}). */
+    private JsonObject item(ItemStack stack) throws ReflectiveOperationException {
+        Faces faces = new Faces();
+        JsonArray tints = new JsonArray();
+        JsonObject display = new JsonObject();
+        Identifier particle = null;
+        Object[] layers = BridgeItemModels.resolve(stack, ItemDisplayContext.GUI);
+        for (Object layer : layers) {
+            List<Drawn> all = drawn(layer);
+            if (all == null) {
+                return null;
+            }
+            for (Drawn drawn : all) {
+                int base = tints.size();
+                for (int tint : drawn.tints) {
+                    tints.add(tint);
+                }
+                for (BakedQuad quad : drawn.quads.all()) {
+                    int tint = quad.materialInfo().tintIndex();
+                    faces.add(quad, null, tint >= 0 && tint < drawn.tints.length ? base + tint : -1, drawn.moved);
+                    particle = quad.materialInfo().sprite().contents().name();
+                }
+            }
+        }
+        if (particle == null || faces.flat()) {
+            return null;
+        }
+        boolean blockLight = layerField("usesBlockLight").getBoolean(layers[0]);
+        for (ItemDisplayContext context : ItemDisplayContext.values()) {
+            if (context == ItemDisplayContext.NONE) {
+                continue;
+            }
+            Object[] there = BridgeItemModels.resolve(stack, context);
+            if (there.length > 0) {
+                var t = (net.minecraft.client.resources.model.cuboid.ItemTransform) layerField("itemTransform").get(there[0]);
+                JsonObject transform = new JsonObject();
+                transform.add("rotation", vector(t.rotation(), 1));
+                transform.add("translation", vector(t.translation(), 16)); // in pixels in the file
+                transform.add("scale", vector(t.scale(), 1));
+                display.add(context.getSerializedName(), transform);
+            }
+        }
+        JsonObject extra = new JsonObject();
+        extra.add("display", display);
+        extra.addProperty("gui_light", blockLight ? "side" : "front");
+        JsonObject out = new JsonObject();
+        out.addProperty("model", model(faces, particle, true, extra));
+        out.add("tints", tints);
+        return out;
+    }
+
+    private static Field layerField(String name) throws NoSuchFieldException {
+        return BridgeItemModels.field(ItemStackRenderState.LayerRenderState.class, name);
+    }
+
+    private static JsonArray vector(org.joml.Vector3fc v, float by) {
+        JsonArray out = new JsonArray();
+        out.add(round(v.x() * by));
+        out.add(round(v.y() * by));
+        out.add(round(v.z() * by));
+        return out;
+    }
+
+    // --- faces ---
+
+    private static float round(float value) {
+        return Math.round(value * 1e5f) / 1e5f;
+    }
+
+    /** A model's faces: {@code [texture, side or null, tint, shaded, 12 corner coordinates, 8 texture coordinates]}. */
+    private static final class Faces {
+        final JsonObject textures = new JsonObject();
+        final JsonArray quads = new JsonArray();
+        private final Map<Identifier, String> keys = new HashMap<>();
+        private float near = Float.MAX_VALUE;
+        private float far = -Float.MAX_VALUE;
+
+        void add(BakedQuad quad, Direction side, int tint, org.joml.Matrix4f moved) {
+            var info = quad.materialInfo();
+            var sprite = info.sprite();
+            String key = keys.computeIfAbsent(sprite.contents().name(), name -> {
+                String k = "t" + keys.size();
+                textures.addProperty(k, name.toString());
+                return k;
+            });
+            JsonArray face = new JsonArray();
+            face.add(key);
+            face.add(side == null ? null : side.getSerializedName());
+            face.add(tint);
+            face.add(info.shadeDirectionOverride() == null);
+            for (int i = 0; i < 4; i++) {
+                var p = new org.joml.Vector3f(quad.position(i));
+                if (moved != null) {
+                    moved.transformPosition(p);
+                }
+                near = Math.min(near, p.z);
+                far = Math.max(far, p.z);
+                face.add(round(p.x));
+                face.add(round(p.y));
+                face.add(round(p.z));
+            }
+            for (int i = 0; i < 4; i++) {
+                long uv = quad.packedUV(i);
+                face.add(round((net.minecraft.client.model.geom.builders.UVPair.unpackU(uv) - sprite.getU0()) / (sprite.getU1() - sprite.getU0())));
+                face.add(round((net.minecraft.client.model.geom.builders.UVPair.unpackV(uv) - sprite.getV0()) / (sprite.getV1() - sprite.getV0())));
+            }
+            quads.add(face);
+        }
+
+        /** No thicker than a sprite item (a pixel, and its layers' small offsets). */
+        boolean flat() {
+            return far - near <= 1.5f / 16;
+        }
+    }
+
+    /** The model's number in {@code models}; the same faces are kept once. */
+    private int model(Faces faces, Identifier particle, boolean ambientOcclusion, JsonObject extra) {
+        JsonObject model = extra == null ? new JsonObject() : extra;
+        faces.textures.addProperty("particle", particle.toString());
+        model.add("textures", faces.textures);
+        model.addProperty("ambientocclusion", ambientOcclusion);
+        model.add("quads", faces.quads);
+        return known.computeIfAbsent(model, m -> {
+            models.add(m);
+            return models.size() - 1;
+        });
+    }
+}

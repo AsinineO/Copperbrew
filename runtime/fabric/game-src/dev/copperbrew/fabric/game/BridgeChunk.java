@@ -16,6 +16,8 @@ import net.minecraft.world.level.material.FluidState;
  */
 final class BridgeChunk extends LevelChunk {
     private BridgeLevel bridgeLevel;
+    /** Horizon's heights by kind, until a block of the chunk changes. */
+    java.util.Map<net.minecraft.world.level.levelgen.Heightmap.Types, int[]> heights;
 
     @SuppressWarnings("unused")
     private BridgeChunk() {
@@ -26,6 +28,7 @@ final class BridgeChunk extends LevelChunk {
     static BridgeChunk create(BridgeLevel level, int x, int z) throws ReflectiveOperationException {
         BridgeChunk chunk = Allocate.instance(BridgeChunk.class);
         chunk.bridgeLevel = level;
+        chunk.heights = new java.util.EnumMap<>(net.minecraft.world.level.levelgen.Heightmap.Types.class);
         BridgeClient.set(net.minecraft.world.level.chunk.ChunkAccess.class, chunk, "chunkPos", new ChunkPos(x, z));
         BridgeClient.set(net.minecraft.world.level.chunk.ChunkAccess.class, chunk, "levelHeightAccessor", level);
         BridgeClient.set(net.minecraft.world.level.chunk.ChunkAccess.class, chunk, "sections",
@@ -105,6 +108,7 @@ final class BridgeChunk extends LevelChunk {
 
     /** Forgets the copy of the section at section Y {@code sectionY}: Horizon changed it. */
     void forgetSection(int sectionY) {
+        heights.clear();
         LevelChunkSection[] sections = super.getSections();
         int index = sectionY - bridgeLevel.getMinSectionY();
         if (index >= 0 && index < sections.length) {
@@ -114,6 +118,7 @@ final class BridgeChunk extends LevelChunk {
 
     /** Keeps a copied section current after a write: {@code state} null forgets it. */
     void written(BlockPos pos, BlockState state) {
+        heights.clear();
         LevelChunkSection[] sections = super.getSections();
         int index = getSectionIndex(pos.getY());
         if (index < 0 || index >= sections.length || sections[index] == null) {

@@ -303,6 +303,44 @@ public class BridgeServer extends DedicatedServer {
         }
     }
 
+    private net.minecraft.world.clock.ServerClockManager clocks;
+    private net.minecraft.world.level.saveddata.WeatherData weather;
+
+    /** The world's clocks, as Horizon's tick told them ({@link #clock}). */
+    @Override
+    public synchronized net.minecraft.world.clock.ServerClockManager clockManager() {
+        if (clocks == null) {
+            try {
+                var made = net.minecraft.world.clock.ServerClockManager.class
+                        .getDeclaredConstructor(net.minecraft.world.clock.PackedClockStates.class);
+                made.setAccessible(true);
+                clocks = made.newInstance(net.minecraft.world.clock.PackedClockStates.EMPTY);
+                clocks.init(this);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("the world's clocks not made: " + e, e);
+            }
+        }
+        return clocks;
+    }
+
+    // shortcut: a time or weather a mod sets lasts until the next tick, send it to Horizon when a mod needs it
+    void clock(net.minecraft.core.Holder<net.minecraft.world.clock.WorldClock> clock, long ticks) {
+        clockManager().getInstance(clock).loadFrom(new net.minecraft.world.clock.ClockState(ticks, 0, 1, false));
+    }
+
+    @Override
+    public synchronized net.minecraft.world.level.saveddata.WeatherData getWeatherData() {
+        if (weather == null) {
+            weather = new net.minecraft.world.level.saveddata.WeatherData();
+        }
+        return weather;
+    }
+
+    void weather(boolean raining, boolean thundering) {
+        getWeatherData().setRaining(raining);
+        getWeatherData().setThundering(thundering);
+    }
+
     /** The world's rules, as Horizon sent them (kept on the Overworld's level). */
     @Override
     public net.minecraft.world.level.gamerules.GameRules getGameRules() {
@@ -320,7 +358,23 @@ public class BridgeServer extends DedicatedServer {
         sequences = null;
         this.folder = folder;
         templates = null;
+        openStorage(folder);
         loadServerConfigs(folder);
+    }
+
+    /**
+     * The save folder mods ask the server for ({@code getWorldPath}): the bridge's folder in the
+     * world, not the world itself, whose files and lock are Horizon's.
+     */
+    private void openStorage(Path folder) throws java.io.IOException, ReflectiveOperationException {
+        if (storageSource != null) {
+            storageSource.close();
+        }
+        // Each helper has a folder of its own, as only one process may hold one.
+        Path own = Bridge.HELPER
+                ? folder.resolve("structures-helpers").resolve(ProcessHandle.current().pid() + "-world") : folder.toAbsolutePath();
+        set(this, "storageSource", net.minecraft.world.level.storage.LevelStorageSource.createDefault(own.getParent())
+                .createAccess(own.getFileName().toString()));
     }
 
     /**

@@ -47,6 +47,7 @@ NEO_GAME = CACHE / "neoforge" / "game"
 NEO_FRONTEND = CACHE / "neoforge-frontend"
 FABRIC_TEMPLATE = CACHE / "bridge-command5.json"
 NEO_COMMAND = CACHE / "bridge-command-tf.json"
+RECORD = INSTANCE / "copperbrew" / "mods_folder.json"  # the folder as last prepared; the game compares it
 MC_CLASSPATH = CACHE / "mc-26.3-classpath.txt"
 FRONT_END_GAME_JAR = "copperbrew-neoforge-game.jar"
 
@@ -170,6 +171,23 @@ def unpack_bundled(jar, parent, out, mods):
             unpack_bundled(dest, jar, out, mods)
 
 
+def newest_only(mods):
+    """The list without the older copies of a mod or library that several jars bundle, as Fabric Loader picks."""
+    best, plain = {}, set()
+    for jar, _ in mods:
+        with zipfile.ZipFile(jar) as z:
+            if "fabric.mod.json" not in z.namelist():
+                plain.add(jar)
+                continue
+            info = json.loads(z.read("fabric.mod.json"), strict=False)
+        # shortcut: a pre-release counts as its release, compare them when two mods bundle both
+        version = [int(n) for n in re.findall(r"\d+", re.split(r"[-+]", str(info.get("version", "")))[0])]
+        if info["id"] not in best or version > best[info["id"]][0]:
+            best[info["id"]] = (version, jar)
+    kept = plain | {jar for _, jar in best.values()}
+    return [(jar, parent) for jar, parent in mods if jar in kept]
+
+
 def setup():
     DROP.mkdir(exist_ok=True)
     copied = 0
@@ -285,6 +303,9 @@ def main():
             input("\nThe game could not be started with these mods; the reason is above. Press Enter to close.")
             raise
     if args.play:
+        # Done here rather than by the game, a changed folder costs one start of the game less.
+        if jars_last_time() not in (None, jar_list(DROP)) and not game_running():
+            prepare(args)
         play()
     if args.setup or not DROP.exists():
         setup()
@@ -309,14 +330,17 @@ def prepare(args):
         prepare_folder(args)
 
 
+def jars_last_time():
+    try:
+        return json.loads(RECORD.read_text(encoding="utf-8"))["jars"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def prepare_folder(args):
     """Prepares the folder's mods; if they do not start with the jars added since last time, without those."""
     jars = jar_list(DROP)
-    record = INSTANCE / "copperbrew" / "mods_folder.json"
-    try:
-        before = json.loads(record.read_text(encoding="utf-8"))["jars"]
-    except (OSError, ValueError, KeyError):
-        before = jars
+    before = jars_last_time() or jars
     notes = {}
     while True:
         try:
@@ -330,7 +354,7 @@ def prepare_folder(args):
                 raise
             say("\nTrying again without " + ", ".join(blamed) + "\n")
             notes.update({name: "it does not work with this Minecraft or with the other mods here" for name in blamed})
-    record.write_text(json.dumps({
+    RECORD.write_text(json.dumps({
         "folder": str(DROP), "jars": jars, "command": [sys.executable, str(Path(__file__).resolve()), "--from-game"]}, indent=2),
         encoding="utf-8")
     report = f"In the game ({len(played)}):\n" + "".join(f"  {name}\n" for name in played)
@@ -369,6 +393,7 @@ def prepare_jars(args, notes):
         mods = []
         for jar in fabric:
             unpack_bundled(jar.resolve(), None, bundled, mods)
+        mods = newest_only(mods)
         mod_list = WORK / "mods.txt"
         mod_list.write_text("".join(f"{j}\t{p}\n" if p else f"{j}\n" for j, p in mods), encoding="utf-8")
         game_cp = MC_CLASSPATH.read_text(encoding="utf-8").strip().split(os.pathsep)

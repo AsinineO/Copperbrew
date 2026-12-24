@@ -116,7 +116,7 @@ public final class HorizonExport {
         try {
             var lookups = net.minecraft.tags.TagLoader.buildUpdatedLookups(builtIn, tags);
             RegistryAccess.Frozen world = net.minecraft.resources.RegistryDataLoader
-                    .load(data, lookups, net.minecraft.resources.RegistryDataLoader.WORLD_REGISTRIES, Runnable::run).join();
+                    .load(data, lookups, worldRegistryList(), Runnable::run).join();
             worldRegistries = world;
             dataLookups = java.util.stream.Stream.concat(lookups.stream(), world.listRegistries()).toList();
             lookup = net.minecraft.core.HolderLookup.Provider.create(
@@ -148,6 +148,17 @@ public final class HorizonExport {
         }
         bound = lookup;
         return lookup;
+    }
+
+    /** Minecraft's data-defined registries and the mods' own: NeoForge puts those in Minecraft's list, Fabric API keeps a list. */
+    @SuppressWarnings("unchecked")
+    private static List<net.minecraft.resources.RegistryDataLoader.RegistryData<?>> worldRegistryList() {
+        try {
+            return (List<net.minecraft.resources.RegistryDataLoader.RegistryData<?>>) Class
+                    .forName("net.fabricmc.fabric.api.event.registry.DynamicRegistries").getMethod("getWorldRegistries").invoke(null);
+        } catch (ReflectiveOperationException e) {
+            return net.minecraft.resources.RegistryDataLoader.WORLD_REGISTRIES;
+        }
     }
 
     /**
@@ -537,6 +548,11 @@ public final class HorizonExport {
         }
         JsonObject root = new JsonObject();
         root.addProperty("minecraft", "26.3");
+        try {
+            root.add("crafting_recipes", BridgeRecipeData.craftingRecipes(registries(), namespaces));
+        } catch (RuntimeException | LinkageError e) {
+            warnings.add("the mods' own kinds of crafting recipe not read: " + e);
+        }
         JsonArray ns = new JsonArray();
         namespaces.forEach(ns::add);
         root.add("namespaces", ns);
@@ -561,9 +577,17 @@ public final class HorizonExport {
         try {
             root.add("common_tags", BridgeRecipeData.commonTags(dataLookups, warnings));
             root.add("custom_ingredients", BridgeRecipeData.customIngredients(registries(), warnings));
+            JsonArray itemIds = new JsonArray();
+            BuiltInRegistries.ITEM.keySet().forEach(id -> itemIds.add(id.toString()));
+            root.add("item_ids", itemIds);
             root.add("loader_models", BridgeRecipeData.loaderModels(warnings));
         } catch (RuntimeException | LinkageError e) {
             warnings.add("the loader's tags and the mods' ingredients not read: " + e);
+        }
+        try {
+            root.add("baked_models", BridgeBakedModels.describe(new java.util.HashSet<>(namespaces), warnings));
+        } catch (RuntimeException | LinkageError e) {
+            warnings.add("the mods' own model kinds not read: " + e);
         }
         try {
             root.add("creatures", BridgeCreatures.describe(warnings));

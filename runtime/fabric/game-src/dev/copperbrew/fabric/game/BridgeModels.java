@@ -96,6 +96,9 @@ public final class BridgeModels {
             Field dispatcher = EntityRendererProvider.Context.class.getDeclaredField("entityRenderDispatcher");
             dispatcher.setAccessible(true);
             dispatcher.set(made, dispatcher());
+            Field atlases = EntityRendererProvider.Context.class.getDeclaredField("atlasManager");
+            atlases.setAccessible(true);
+            atlases.set(made, BridgeAtlas.manager());
             Field items = EntityRendererProvider.Context.class.getDeclaredField("itemModelResolver");
             items.setAccessible(true);
             items.set(made, Allocate.instance(NoHeldItems.class));

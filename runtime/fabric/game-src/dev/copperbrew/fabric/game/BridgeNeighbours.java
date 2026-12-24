@@ -69,6 +69,9 @@ final class BridgeNeighbours {
                     entity.load(net.minecraft.world.level.storage.TagValueInput.create(
                             net.minecraft.util.ProblemReporter.DISCARDING, level.registryAccess(), saved));
                 }
+                if (entity instanceof ItemEntity item && item.getItem().isEmpty()) {
+                    continue; // The other loader's mods' item: empty only here, not used up.
+                }
                 entity.setId(id);
                 HERE.put(id, entity);
                 LOADED.put(id, save(entity));

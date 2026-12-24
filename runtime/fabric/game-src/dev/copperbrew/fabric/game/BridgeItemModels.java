@@ -46,9 +46,18 @@ final class BridgeItemModels {
     private static ItemModel missingItem;
 
     /** The item model types, properties and tint sources (vanilla's, then the mods' as NeoForge posts them), and the item definitions. */
-    private static synchronized void load() {
+    private static void load() {
+        load(new net.minecraft.client.resources.model.BlockStateModelLoader.LoadedModels(Map.of()));
+    }
+
+    /**
+     * With the models these block states name, too ({@link BridgeBakedModels}); the first call
+     * decides. The block states as the mods' plugins leave them.
+     */
+    static synchronized net.minecraft.client.resources.model.BlockStateModelLoader.LoadedModels load(
+            net.minecraft.client.resources.model.BlockStateModelLoader.LoadedModels blockStates) {
         if (loaded) {
-            return;
+            return blockStates;
         }
         loaded = true;
         // ClientBootstrap's registries: NeoForge's copies post the mods' registration events
@@ -69,18 +78,32 @@ final class BridgeItemModels {
         try {
             BridgeResources resources = new BridgeResources("assets");
             Executor now = Runnable::run;
-            var infos = ClientItemInfoLoader.scheduleLoad(resources, now).join();
+            Object plugins = fabricPlugins(resources, now);
+            var infos = modified(plugins, "modifyItemModelsOnLoad", ClientItemInfoLoader.scheduleLoad(resources, now).join());
+            blockStates = modified(plugins, "modifyBlockModelsOnLoad", blockStates);
             Class<?> manager = net.minecraft.client.resources.model.ModelManager.class;
             Method loadBlockModels = manager.getDeclaredMethod("loadBlockModels",
                     net.minecraft.server.packs.resources.ResourceManager.class, Executor.class);
             loadBlockModels.setAccessible(true);
-            Object blockModels = ((CompletableFuture<?>) loadBlockModels.invoke(null, resources, now)).join();
+            Object blockModels = modified(plugins, "modifyModelsOnLoad", ((CompletableFuture<?>) loadBlockModels.invoke(null, resources, now)).join());
             Method discover = manager.getDeclaredMethod("discoverModelDependencies", Map.class,
                     net.minecraft.client.resources.model.BlockStateModelLoader.LoadedModels.class,
                     ClientItemInfoLoader.LoadedClientInfos.class);
             discover.setAccessible(true);
-            Object resolved = discover.invoke(null, blockModels,
-                    new net.minecraft.client.resources.model.BlockStateModelLoader.LoadedModels(Map.of()), infos);
+            // The models the plugins add are found through this, as Fabric's hook in there does.
+            @SuppressWarnings("unchecked")
+            var current = plugins == null ? null : (ThreadLocal<Object>) plugins.getClass().getField("CURRENT").get(null);
+            if (current != null) {
+                current.set(plugins);
+            }
+            Object resolved;
+            try {
+                resolved = discover.invoke(null, blockModels, blockStates, infos);
+            } finally {
+                if (current != null) {
+                    current.remove();
+                }
+            }
             Method modelsOf = resolved.getClass().getDeclaredMethod("models");
             Method missingOf = resolved.getClass().getDeclaredMethod("missing");
             modelsOf.setAccessible(true);
@@ -96,6 +119,39 @@ final class BridgeItemModels {
             System.err.println("Copperbrew: the item definitions were not read: " + cause);
             cause.printStackTrace();
         }
+        return blockStates;
+    }
+
+    /**
+     * Fabric's model loading plugins, prepared as its hook in {@code ModelManager.reload} does:
+     * mods add and change models, block states and item definitions there. Null without that API.
+     */
+    private static Object fabricPlugins(net.minecraft.server.packs.resources.ResourceManager resources, Executor now)
+            throws ReflectiveOperationException {
+        String api = "net.fabricmc.fabric.impl.client.model.loading.";
+        Class<?> manager;
+        try {
+            manager = Class.forName(api + "ModelLoadingPluginManager");
+        } catch (ClassNotFoundException e) {
+            return null;
+        }
+        var state = new net.minecraft.server.packs.resources.PreparableReloadListener.SharedState(resources);
+        Object plugins = ((CompletableFuture<?>) manager.getMethod("preparePlugins", state.getClass(), Executor.class)
+                .invoke(null, state, now)).join();
+        return Class.forName(api + "ModelLoadingEventDispatcher").getConstructor(List.class).newInstance(plugins);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T modified(Object plugins, String how, T loaded) throws ReflectiveOperationException {
+        if (plugins == null) {
+            return loaded;
+        }
+        for (Method m : plugins.getClass().getMethods()) {
+            if (m.getName().equals(how)) {
+                return (T) m.invoke(plugins, loaded);
+            }
+        }
+        return loaded;
     }
 
     /** {@code ModelManager.getItemModel}: the item's definition, baked when first asked. */
@@ -141,6 +197,11 @@ final class BridgeItemModels {
         return new ItemModel.BakingContext(new Baker(), net.minecraft.client.model.geom.EntityModelSet.vanilla(),
                 id -> BridgeAtlas.sprite(id.atlasLocation(), id.texture()), null,
                 (net.minecraft.client.renderer.item.MissingItemModel) missingItem(), item.registrySwapper());
+    }
+
+    static ModelBaker baker() {
+        load();
+        return new Baker();
     }
 
     /** {@code ModelBakery}'s baker, for one item: models by id, materials as stand-in sprites, shared work kept. */
@@ -201,10 +262,18 @@ final class BridgeItemModels {
         return resolver;
     }
 
-    private static Field field(Class<?> owner, String name) throws NoSuchFieldException {
+    static Field field(Class<?> owner, String name) throws NoSuchFieldException {
         Field f = owner.getDeclaredField(name);
         f.setAccessible(true);
         return f;
+    }
+
+    /** The layers Minecraft's resolver makes of the stack's model there. */
+    static Object[] resolve(ItemStack stack, ItemDisplayContext context) throws ReflectiveOperationException {
+        var state = new ItemStackRenderState();
+        resolver().updateForTopItem(state, stack, context, null, null, 0);
+        Object[] layers = (Object[]) field(ItemStackRenderState.class, "layers").get(state);
+        return java.util.Arrays.copyOf(layers, field(ItemStackRenderState.class, "activeLayerCount").getInt(state));
     }
 
     /**
@@ -218,16 +287,12 @@ final class BridgeItemModels {
         JsonArray parts = new JsonArray();
         out.add("parts", parts);
         try {
-            var state = new ItemStackRenderState();
-            resolver().updateForTopItem(state, stack, ItemDisplayContext.GUI, null, null, 0);
-            Object[] layers = (Object[]) field(ItemStackRenderState.class, "layers").get(state);
-            int count = field(ItemStackRenderState.class, "activeLayerCount").getInt(state);
+            Object[] layers = resolve(stack, ItemDisplayContext.GUI);
             Class<?> layerClass = ItemStackRenderState.LayerRenderState.class;
             Field quadsField = field(layerClass, "quads");
             Field tintsField = field(layerClass, "tintLayers");
             Field specialField = field(layerClass, "specialRenderer");
-            for (int i = 0; i < count; i++) {
-                Object layer = layers[i];
+            for (Object layer : layers) {
                 if (specialField.get(layer) != null) {
                     out.addProperty("special", true);
                 }

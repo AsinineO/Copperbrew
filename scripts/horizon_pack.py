@@ -646,6 +646,52 @@ def loader_models(export, jars, mod):
     return count
 
 
+def crafting_recipes(export, jars, mod):
+    """The mods' own kinds of crafting table recipe: each file gains its recipe's id, by which the
+    bridge's recipe kind (horizon-bridge/src/crafting.rs) asks the mods' code about it."""
+    count = 0
+    for jar in jars:
+        with zipfile.ZipFile(jar) as z:
+            names = set(z.namelist())
+            for recipe in export.get("crafting_recipes", {}):
+                ns, path = recipe.split(":", 1)
+                name = f"data/{ns}/recipe/{path}.json"
+                if name in names:
+                    written = mod / name  # with its conditions answered, if they were
+                    text = written.read_text(encoding="utf-8") if written.exists() else z.read(name).decode("utf-8-sig")
+                    write_json(written, {**json.loads(text), "copperbrew:id": recipe})
+                    count += 1
+    return count
+
+
+def baked_models(exports, mod):
+    """The models whose shape a mod's own code makes, as Java baked them: each a model file of the
+    bridge's loader (horizon-bridge/src/baked.rs) holding its faces, the block state files and item
+    definitions that lead to it rewritten to name it."""
+    count = 0
+    for i, baked in enumerate(export.get("baked_models", {}) for export in exports):
+        def name(number):
+            return f"copperbrew_bridge:baked/{i}/{number}"
+
+        for number, model in enumerate(baked.get("models", [])):
+            write_json(mod / "assets" / "copperbrew_bridge" / "models" / "baked" / str(i) / f"{number}.json",
+                       {"loader": "copperbrew_bridge:baked", "faces": json.dumps(model.pop("quads")), **model})
+        for block, states in baked.get("blocks", {}).items():
+            ns, path = block.split(":", 1)
+            write_json(mod / "assets" / ns / "blockstates" / f"{path}.json",
+                       {"variants": {state: {"model": name(number)} for state, number in states.items()}})
+            count += 1
+        for item, drawn in baked.get("items", {}).items():
+            ns, path = item.split(":", 1)
+            file = mod / "assets" / ns / "items" / f"{path}.json"  # java_item_models wrote it: it names mod code
+            definition = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+            definition["model"] = {"type": "minecraft:model", "model": name(drawn["model"]),
+                                   "tints": [{"type": "minecraft:constant", "value": tint} for tint in drawn["tints"]]}
+            write_json(file, definition)
+            count += 1
+    return count
+
+
 def install_bridge(home, target, export, groups):  # noqa: C901
     """Writes the bridge's settings (copperbrew/bridge_config.json) for this instance, and turns it on."""
     work = home / "copperbrew"
@@ -668,6 +714,8 @@ def install_bridge(home, target, export, groups):  # noqa: C901
     (work / "creature_models.json").write_text(json.dumps(export.get("creature_models", {})), encoding="utf-8")
     # The mods' own ingredient kinds, with the items each matches (Horizon asks the bridge).
     (work / "custom_ingredients.json").write_text(json.dumps(export.get("custom_ingredients", [])), encoding="utf-8")
+    # Every item's id: the bridge names the items of a crafting grid by them.
+    (work / "item_ids.json").write_text(json.dumps(sorted(set(export.get("item_ids", [])))), encoding="utf-8")
     # The item textures given a flat model, which the bridge draws the mods' item models with.
     (work / "item_sprites.json").write_text(json.dumps(export.get("item_sprites", [])), encoding="utf-8")
     config = json.dumps({"command": groups[0]["command"], "dir": str(work), "placed_by": block_items, "blocks": blocks,
@@ -680,10 +728,12 @@ def install_bridge(home, target, export, groups):  # noqa: C901
                          "java_structures": export.get("bridge_structures", []),
                          "creatures": sorted(c["id"] for c in export.get("creatures", [])),
                          "keys": export.get("keys", []),
+                         "crafting_kinds": sorted(set(export.get("crafting_recipes", {}).values())),
                          "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
                          "block_tints": "block_tints.json",
                          "creature_models": "creature_models.json",
                          "custom_ingredients": "custom_ingredients.json",
+                         "item_ids": "item_ids.json",
                          "item_sprites": "item_sprites.json"},
                         indent=2)
     (work / "bridge_config.json").write_text(config, encoding="utf-8")
@@ -791,11 +841,15 @@ def main():
                     write_json(mod / path, data)
                     counts["conditions"] = counts.get("conditions", 0) + 1
 
+    if args.bridge:
+        counts["crafting_recipes"] = crafting_recipes(export, args.jar, mod)
     counts["biomes"] = biomes_without_mod_carvers(args.jar, mod)
     counts["damage_types"] = damage_types_with_vanilla_effects(args.jar, mod)
     counts["spawners"] = spawners_with_counts(args.jar, mod)
     counts["java_item_models"], export["item_sprites"] = java_item_models(args.jar, mod, set(export.get("namespaces", [])))
     counts["loader_models"] = loader_models(export, args.jar, mod)
+    if args.bridge:
+        counts["baked_models"] = baked_models(exports, mod)
     if args.bridge:
         export["bridge_dimensions"] = java_dimensions(export, args.jar, mod)
         counts["dimensions"] = len(export["bridge_dimensions"])

@@ -268,8 +268,13 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
     let first = !TICKING.swap(true, std::sync::atomic::Ordering::Relaxed);
     let entities = near(host, dimension, &online);
     let players: Vec<Value> = online.into_iter().map(|p| super::player_json(host, p)).collect();
+    let level = host.level(dimension);
     let request = json!({
         "op": "creatures", "dim": dimension, "players": players,
+        "game_time": level.and_then(|l| l.game_time(host)),
+        "day_time": level.and_then(|l| l.day_time(host)),
+        "clock_time": level.and_then(|l| l.clock_time(host)),
+        "weather": level.and_then(|l| l.weather(host)).unwrap_or_default(),
         "creatures": creatures, "hurts": hits, "gone": gone,
         "changed": changed.into_iter().collect::<Vec<_>>(), "unloaded": unloaded,
         "world_seed": host.level(dimension).and_then(|l| l.seed(host)),

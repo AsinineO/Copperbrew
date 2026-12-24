@@ -35,4 +35,9 @@ with tempfile.TemporaryDirectory() as folder:
     failed = test_mods.NotStarted("[mixin/FATAL] Mixin apply for mod good failed good.mixins.json:A from mod good -> b")
     assert failed.mods == {"good"} == test_mods.mod_ids(jars[0]), failed.mods
     assert test_mods.NotStarted("[mixin/INFO] Mixin prepare for mod good failed preparing A").mods == set()
+    library = Path(folder) / "library.jar"
+    with zipfile.ZipFile(library, "w") as z:
+        z.writestr("a.txt", "")
+    old, new = mod(folder, "lib9", id="lib", version="3.9.0+a1"), mod(folder, "lib10", id="lib", version="3.10.0")
+    assert test_mods.newest_only([(old, None), (library, old), (new, old)]) == [(library, old), (new, old)]
 print("ok")
