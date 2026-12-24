@@ -578,7 +578,7 @@ def copy_bridge(home):
     target = home / "horizon-native-mods" / "copperbrew_bridge"
     if target.exists():
         shutil.rmtree(target)
-    shutil.copytree(BRIDGE_SOURCE, target, ignore=shutil.ignore_patterns(".horizon", "target", "bridge_config.rs"))
+    shutil.copytree(BRIDGE_SOURCE, target, ignore=shutil.ignore_patterns(".horizon", "target"))
     return target
 
 
@@ -647,7 +647,7 @@ def loader_models(export, jars, mod):
 
 
 def install_bridge(home, target, export, groups):  # noqa: C901
-    """Writes the bridge's bridge_config.rs for this instance, and turns it on."""
+    """Writes the bridge's settings (copperbrew/bridge_config.json) for this instance, and turns it on."""
     work = home / "copperbrew"
     work.mkdir(exist_ok=True)
     block_items = sorted([b["id"] for b in export.get("blocks", []) if b.get("item")]
@@ -679,15 +679,14 @@ def install_bridge(home, target, export, groups):  # noqa: C901
                          "java_dimensions": export.get("bridge_dimensions", []),
                          "java_structures": export.get("bridge_structures", []),
                          "creatures": sorted(c["id"] for c in export.get("creatures", [])),
+                         "keys": export.get("keys", []),
                          "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
                          "block_tints": "block_tints.json",
                          "creature_models": "creature_models.json",
                          "custom_ingredients": "custom_ingredients.json",
                          "item_sprites": "item_sprites.json"},
                         indent=2)
-    (target / "src" / "bridge_config.rs").write_text(
-        "// Written by scripts/horizon_pack.py for this instance.\npub const CONFIG: &str = r####\"" + config
-        + "\"####;\n", encoding="utf-8", newline="\n")
+    (work / "bridge_config.json").write_text(config, encoding="utf-8")
     enable(home, "copperbrew_bridge")
     print(f"{target}: native bridge, {len(block_items)} block items run their block's own placement code")
 

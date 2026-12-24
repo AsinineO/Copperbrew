@@ -110,10 +110,10 @@ pub fn register(r: &mut dyn Registrar, config: &Value) {
 }
 
 static REGISTERED: OnceLock<usize> = OnceLock::new();
-/// Block entities Horizon made since the last creature tick, by position.
+/// Block entities Horizon made since the last level tick ended, by position: all in that level.
 static MADE: Mutex<Vec<[i32; 3]>> = Mutex::new(Vec::new());
 
-/// What Horizon made since the last call, for Java (`made_block_entities`).
+/// What Horizon made in the level whose tick just ended, for Java (`made_block_entities`).
 pub fn take_made() -> Vec<[i32; 3]> {
     MADE.lock().map(|mut m| std::mem::take(&mut *m)).unwrap_or_default()
 }

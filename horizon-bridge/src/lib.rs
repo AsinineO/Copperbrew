@@ -1,6 +1,6 @@
 //! Copperbrew's bridge in Horizon: the Fabric mods' blocks and items are declared by the generated
 //! content mod (`scripts/horizon_pack.py`); this mod runs their own Java code for them. At start
-//! it starts Copperbrew (the command in `bridge_config.rs`, written by the packer), which loads the mods
+//! it starts Copperbrew (the command in `bridge_config.json`, written by the packer), which loads the mods
 //! and serves the bridge on its stdin and stdout. When a bridged block item places its block, the
 //! block's own `setPlacedBy` runs there; its block reads and writes come back here as questions,
 //! answered from and applied to Horizon's world, before it answers.
@@ -24,12 +24,17 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const MARK: &str = "\u{1}cb ";
-/// What the packer wrote for this instance (JSON in `src/bridge_config.rs`: the launcher's build
-/// takes only Rust sources): the command that starts Copperbrew, its folder, and the block items
-/// whose code it runs.
-mod bridge_config;
-use bridge_config::CONFIG;
+/// What the packer wrote for this instance, read from the game folder at each start: one build of
+/// the bridge serves any set of mods. Empty settings (no mods) when there is none.
+static CONFIG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    std::fs::read_to_string("copperbrew/bridge_config.json").unwrap_or_else(|e| {
+        log(&format!("no copperbrew/bridge_config.json in the game folder: {e}"));
+        "{}".to_owned()
+    })
+});
 mod creatures;
+mod keys;
+mod mods_folder;
 mod models;
 mod recipes;
 mod portals;
@@ -606,6 +611,9 @@ fn call_client_waiting(g: usize, request: Value, wait: std::time::Duration) -> O
 }
 
 thread_local! {
+    /// `COPPERBREW_DEBUG_CREATURES`: the questions answered since a creature tick began, by kind.
+    static ASKED: std::cell::RefCell<std::collections::BTreeMap<String, (u32, std::time::Duration)>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
     /// The link while this thread answers one of Copperbrew's questions inside `exchange`: a hook
     /// Horizon runs while answering (a neighbour's shape update after a write) sends its request
     /// on the same link, and Copperbrew serves it inside the one it is in.
@@ -658,6 +666,7 @@ fn exchange(link: &mut Link, mut host: Option<&mut dyn Blocks>, request: &Value)
                     }
                     std::mem::replace(&mut nested[g], link as *mut Link)
                 });
+                let asked = std::time::Instant::now();
                 // A question about another dimension's world (a portal's far side), where the
                 // level handed to this call is the server's.
                 let elsewhere = message["dim"].as_str().map(str::to_owned).filter(|_| host.server().is_some());
@@ -679,6 +688,13 @@ fn exchange(link: &mut Link, mut host: Option<&mut dyn Blocks>, request: &Value)
                     None => answer_question(host, &message),
                 };
                 NESTED.with(|nested| nested.borrow_mut()[g] = outer);
+                if *creatures::DEBUG {
+                    ASKED.with(|a| {
+                        let mut a = a.borrow_mut();
+                        let kind = a.entry(message["q"].as_str().unwrap_or("?").to_owned()).or_default();
+                        *kind = (kind.0 + 1, kind.1 + asked.elapsed());
+                    });
+                }
                 answer
             }
             None => match message["q"].as_str() {
@@ -741,6 +757,14 @@ trait Blocks {
     fn height(&mut self, _kind: &str, _x: i32, _z: i32) -> Option<i32> {
         None
     }
+    /// The data of the block entity at `pos`, where the level handed to this call can say.
+    fn block_entity(&mut self, _pos: [i32; 3]) -> Option<Value> {
+        None
+    }
+    /// Takes the block entity away without dropping what it holds.
+    fn remove_block_entity(&mut self, _pos: [i32; 3]) -> bool {
+        false
+    }
     /// The server, where this call has it: questions about other dimensions are answered there.
     fn server(&mut self) -> Option<&mut dyn ServerHost> {
         None
@@ -753,6 +777,18 @@ struct ServerBlocks<'a>(&'a mut dyn ServerHost, &'a str);
 impl Blocks for ServerBlocks<'_> {
     fn server(&mut self) -> Option<&mut dyn ServerHost> {
         Some(&mut *self.0)
+    }
+
+    fn block_entity(&mut self, pos: [i32; 3]) -> Option<Value> {
+        let host = &mut *self.0;
+        let level = host.level(self.1)?;
+        let data = host.block_entity(level, pos)?.data(host)?;
+        Some(creatures::json_of(&mod_api::Tag::Compound(data)))
+    }
+
+    fn remove_block_entity(&mut self, pos: [i32; 3]) -> bool {
+        let host = &mut *self.0;
+        host.level(self.1).is_some_and(|level| level.remove_block_entity(host, pos))
     }
 
     /// The first free Y above the column's highest block that counts for `kind`, from the loaded
@@ -1005,6 +1041,8 @@ fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
     };
     match message["q"].as_str() {
         Some("get") => json!({ "state": blocks.get(pos) }),
+        Some("block_entity") => json!({ "nbt": blocks.block_entity(pos) }),
+        Some("remove_block_entity") => json!({ "ok": blocks.remove_block_entity(pos) }),
         Some("tick") => {
             let id = message["id"].as_str().unwrap_or_default();
             let delay = message["delay"].as_i64().unwrap_or(1) as i32;
@@ -1501,6 +1539,7 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
             // entity, or a vanilla block's data (a beehive's bees), with its full saved data.
             let at = &item["at"];
             let nbt = item["nbt"].as_str().unwrap_or("{}");
+            let dim = item["dim"].as_str().unwrap_or("minecraft:overworld");
             let line = match kind {
                 "item" | "entity" => {
                     let (x, y, z) = (at[0].as_f64().unwrap_or(0.0), at[1].as_f64().unwrap_or(0.0), at[2].as_f64().unwrap_or(0.0));
@@ -1510,7 +1549,7 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
                         None => format!("summon {kind} {x} {y} {z} {nbt}"),
                     }
                 }
-                _ => format!("data merge block {} {} {} {nbt}", at[0], at[1], at[2]),
+                _ => format!("execute in {dim} run data merge block {} {} {} {nbt}", at[0], at[1], at[2]),
             };
             let mut done = host.commands().run_command(&line);
             if !done && kind == "block_data" {
@@ -1518,11 +1557,11 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
                 // bees' place at all): the same block is set again with the data, strictly (no
                 // neighbour updates), if the block there is still the one the mods placed.
                 let pos = [at[0].as_i64().unwrap_or(0) as i32, at[1].as_i64().unwrap_or(0) as i32, at[2].as_i64().unwrap_or(0) as i32];
-                let state = host.level("minecraft:overworld").and_then(|level| level.block_state(host, pos)).and_then(|s| host.block_state_string(s));
+                let state = host.level(dim).and_then(|level| level.block_state(host, pos)).and_then(|s| host.block_state_string(s));
                 if let Some(state) = state.filter(|s| s.split('[').next() == item["block"].as_str()) {
                     let [x, y, z] = pos;
-                    done = host.commands().run_command(&format!("setblock {x} {y} {z} minecraft:air strict"))
-                        && host.commands().run_command(&format!("setblock {x} {y} {z} {state}{nbt} strict"));
+                    done = host.commands().run_command(&format!("execute in {dim} run setblock {x} {y} {z} minecraft:air strict"))
+                        && host.commands().run_command(&format!("execute in {dim} run setblock {x} {y} {z} {state}{nbt} strict"));
                 }
             }
             if !done {
@@ -2327,6 +2366,7 @@ impl Hooks for Mod {
             SCREEN_TICKS.fetch_add(1, Ordering::Relaxed);
         }
         send_input();
+        keys::client_tick(host);
         match SCREEN_WANTED.swap(0, Ordering::Relaxed) {
             SCREEN_OPEN => {
                 if host.mod_screen() != Some(SCREEN) {
@@ -2439,7 +2479,7 @@ impl Hooks for Mod {
     fn sky_environment(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::SkyEnvironmentEvent) {
         static DRAWN: std::sync::OnceLock<std::collections::HashMap<String, i64>> = std::sync::OnceLock::new();
         let drawn = DRAWN.get_or_init(|| {
-            let config: Value = serde_json::from_str(CONFIG).unwrap_or_default();
+            let config: Value = serde_json::from_str(&CONFIG).unwrap_or_default();
             config["java_dimensions"]
                 .as_array()
                 .into_iter()
@@ -2456,7 +2496,7 @@ impl Hooks for Mod {
     }
 
     fn register_block_tint_sources(&self, _: &RegistrationContext, event: &mut mod_api::RegisterBlockTintSourcesEvent<'_>) {
-        let Ok(config) = serde_json::from_str::<Value>(CONFIG) else {
+        let Ok(config) = serde_json::from_str::<Value>(&CONFIG) else {
             return;
         };
         let (Some(dir), Some(file)) = (config["dir"].as_str(), config["block_tints"].as_str()) else {
@@ -2613,10 +2653,11 @@ impl Hooks for Mod {
     }
 
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
-        let config: Value = match serde_json::from_str(CONFIG) {
+        mods_folder::prepare_if_changed();
+        let config: Value = match serde_json::from_str(&CONFIG) {
             Ok(config) => config,
             Err(e) => {
-                log(&format!("bridge_config.rs is not valid JSON: {e}"));
+                log(&format!("bridge_config.json is not valid JSON: {e}"));
                 return;
             }
         };
@@ -2651,6 +2692,7 @@ impl Hooks for Mod {
         learn_block_names(r, &config);
         dimensions::register(r, &config);
         drawn::register(r, &config);
+        keys::register(r, &config);
         creatures::register(&config);
         r.register_feature_type(
             "java",

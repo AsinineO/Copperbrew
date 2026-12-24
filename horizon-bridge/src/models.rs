@@ -51,7 +51,7 @@ const PART: usize = 10;
 fn models() -> &'static HashMap<String, (ModelPart, Option<String>)> {
     MODELS.get_or_init(|| {
         let mut out = HashMap::new();
-        let Ok(config) = serde_json::from_str::<Value>(super::CONFIG) else {
+        let Ok(config) = serde_json::from_str::<Value>(&super::CONFIG) else {
             return out;
         };
         let (Some(dir), Some(file)) = (config["dir"].as_str(), config["creature_models"].as_str()) else {

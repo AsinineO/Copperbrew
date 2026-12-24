@@ -135,6 +135,28 @@ final class BridgeChunk extends LevelChunk {
         return sections;
     }
 
+    // The level keeps the block entities.
+
+    @Override
+    public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos pos, EntityCreationType creation) {
+        return bridgeLevel.getBlockEntity(pos);
+    }
+
+    @Override
+    public void setBlockEntity(net.minecraft.world.level.block.entity.BlockEntity entity) {
+        bridgeLevel.setBlockEntity(entity);
+    }
+
+    @Override
+    public void addAndRegisterBlockEntity(net.minecraft.world.level.block.entity.BlockEntity entity) {
+        bridgeLevel.setBlockEntity(entity);
+    }
+
+    @Override
+    public void removeBlockEntity(BlockPos pos) {
+        bridgeLevel.removeBlockEntity(pos);
+    }
+
     @Override
     public BlockState getBlockState(BlockPos pos) {
         return bridgeLevel.getBlockState(pos);

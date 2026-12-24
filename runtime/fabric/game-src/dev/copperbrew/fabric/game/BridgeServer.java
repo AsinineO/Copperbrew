@@ -428,6 +428,21 @@ public class BridgeServer extends DedicatedServer {
         return net.minecraft.server.permissions.LevelBasedPermissionSet.ALL;
     }
 
+    /** The world's spawn, as Horizon last named it. */
+    static volatile net.minecraft.world.level.storage.LevelData.RespawnData spawn =
+            net.minecraft.world.level.storage.LevelData.RespawnData.DEFAULT;
+
+    @Override
+    public net.minecraft.world.level.storage.LevelData.RespawnData getRespawnData() {
+        return spawn;
+    }
+
+    /** Horizon guards its spawn itself. */
+    @Override
+    public boolean isUnderSpawnProtection(ServerLevel level, net.minecraft.core.BlockPos pos, net.minecraft.world.entity.player.Player player) {
+        return false;
+    }
+
     @Override
     public boolean isDedicatedServer() {
         return false;

@@ -25,6 +25,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -136,12 +137,46 @@ def game_running():
 
 def play():
     """Starts the test instance on its Copperbrew build, named outright: the launcher's Play ignores it."""
-    instances = json.loads((APPDATA / "horizon-launcher" / "instances.json").read_text(encoding="utf-8"))
-    version = instances["instances"].get(INSTANCE.name, {}).get("version") or ""
-    if not version.startswith("native-"):
+    version = pinned_version()
+    if not version:
         say('There is no Copperbrew build to play yet. Run "Build test game.bat" first.'); sys.exit(1)
     say(f"Starting {version} (the first start after a build takes a minute or two)")
     sys.exit(subprocess.run([str(LAUNCHER), "play", "--instance", INSTANCE.name, "--version", version]).returncode)
+
+
+def jar_list(folder):
+    """The folder's jars as the bridge compares them at the game's start (horizon-bridge/src/mods_folder.rs)."""
+    return {j.name: [j.stat().st_size, int(j.stat().st_mtime)] for j in folder.iterdir() if j.name.lower().endswith(".jar")}
+
+
+def pinned_version():
+    instances = json.loads((APPDATA / "horizon-launcher" / "instances.json").read_text(encoding="utf-8"))
+    version = instances["instances"].get(INSTANCE.name, {}).get("version") or ""
+    return version if version.startswith("native-") else None
+
+
+def refresh_build():
+    """Gives the built game the mods' new content, answering whether that is enough: the game reads
+    it from files beside it at each start, so only a change to the bridge's own code needs a build."""
+    version = pinned_version()
+    package = INSTANCE / "horizon-native-mods" / "copperbrew_bridge"
+    built = APPDATA / "horizon-launcher" / "versions" / (version or "none") / "horizon-native-mods" / "copperbrew_bridge"
+    code = lambda p: {f.relative_to(p).as_posix(): f.read_bytes() for f in [*(p / "src").rglob("*.rs"), p / "Cargo.toml"] if f.exists()}
+    if not built.is_dir() or code(package) != code(built):
+        return False
+    for part in ("assets", "data"):
+        shutil.rmtree(built / part, ignore_errors=True)
+        if (package / part).is_dir():
+            shutil.copytree(package / part, built / part)
+    shutil.copy2(package / "horizon-mod.toml", built / "horizon-mod.toml")
+    return True
+
+
+def wait_for_exit(pid):
+    for _ in range(60):
+        if str(pid) not in subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout:
+            return
+        time.sleep(0.5)
 
 
 def run_export(command, cwd, export, label):
@@ -171,7 +206,21 @@ def main():
     ap.add_argument("--setup", action="store_true", help="make the folder, with the mods tested so far")
     ap.add_argument("--no-native", action="store_true", help="skip the bridge build (Java side only)")
     ap.add_argument("--play", action="store_true", help="start the test game on its Copperbrew build")
+    ap.add_argument("--from-game", type=int, metavar="PID", help="the game found the folder changed: prepare it, "
+                    "once that game has closed, and start the game again")
     args = ap.parse_args()
+    if args.from_game:
+        say("The mods in the folder changed. Getting them ready; the game then starts again by itself.\n")
+        wait_for_exit(args.from_game)
+        try:
+            prepare(args)
+        except BaseException as e:  # the window must stay to be read
+            if not isinstance(e, SystemExit):
+                import traceback
+                traceback.print_exc()
+            input("\nThe mods could not be made ready. Take out the jar named above and play again. Press Enter to close.")
+            raise
+        play()
     if args.play:
         play()
     if args.setup or not DROP.exists():
@@ -181,6 +230,11 @@ def main():
     if game_running():
         say("The game is open: close it, then run this again.")
         sys.exit(1)
+    prepare(args)
+
+
+def prepare(args):
+    jars = jar_list(DROP)
     WORK.mkdir(parents=True, exist_ok=True)
     bundled = WORK / "bundled"
     bundled.mkdir(exist_ok=True)
@@ -257,7 +311,9 @@ def main():
     if r.returncode:
         say("  packing failed:"); say((r.stdout + r.stderr)[-3000:]); sys.exit(1)
 
-    if not args.no_native:
+    if refresh_build():
+        say("- the built game has the new mods (nothing to compile)")
+    elif not args.no_native:
         say("- building the bridge for copperbrew-test (a few minutes)")
         log = WORK / "native-build.log"
         with open(log, "w", encoding="utf-8", errors="replace") as f:
@@ -267,6 +323,9 @@ def main():
                                stdout=f, stderr=subprocess.STDOUT)
         if r.returncode:
             say(f"  the bridge build failed; see {log}"); sys.exit(1)
+    (INSTANCE / "copperbrew" / "mods_folder.json").write_text(json.dumps({
+        "folder": str(DROP), "jars": jars, "command": [sys.executable, str(Path(__file__).resolve()), "--from-game"]}, indent=2),
+        encoding="utf-8")
     say('Done. Double-click "Play test game.bat" to play it (not the launcher\'s Play button).')
 
 

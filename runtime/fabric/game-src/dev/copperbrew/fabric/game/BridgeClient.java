@@ -79,6 +79,7 @@ public final class BridgeClient {
         // Its level data, as a client world has (item tooltips ask it the difficulty).
         var levelData = new ClientLevel.ClientLevelData(net.minecraft.world.Difficulty.NORMAL, false, false);
         set(net.minecraft.world.level.Level.class, clientLevel, "levelData", levelData);
+        set(ClientLevel.class, clientLevel, "minecraft", minecraft);
         set(ClientLevel.class, clientLevel, "clientLevelData", levelData);
         this.narrator = Allocate.instance(StandInNarrator.class);
         minecraft.client = this;
@@ -235,25 +236,29 @@ public final class BridgeClient {
             // The offline user stays.
         }
         try {
-            this.player = Allocate.instance(StandInPlayer.class);
-            this.player.client = this;
-            set(net.minecraft.world.entity.Entity.class, this.player, "levelCallback", EntityInLevelCallback.NULL);
-            set(net.minecraft.world.entity.Entity.class, this.player, "uuid", player.getUUID());
-            set(net.minecraft.world.entity.Entity.class, this.player, "level", clientLevel);
-            set(net.minecraft.world.entity.Entity.class, this.player, "position", net.minecraft.world.phys.Vec3.ZERO);
-            set(net.minecraft.world.entity.Entity.class, this.player, "blockPosition", net.minecraft.core.BlockPos.ZERO);
-            set(net.minecraft.world.entity.Entity.class, this.player, "chunkPosition", net.minecraft.world.level.ChunkPos.ZERO);
-            set(Player.class, this.player, "gameProfile", player.getGameProfile());
-            set(Player.class, this.player, "abilities", new Abilities());
-            set(Player.class, this.player, "inventory", new Inventory(this.player, new net.minecraft.world.entity.EntityEquipment()));
-            set(LocalPlayer.class, this.player, "connection", listener);
-            set(LocalPlayer.class, this.player, "minecraft", minecraft);
+            set(net.minecraft.client.multiplayer.ClientPacketListener.class, listener, "localGameProfile", player.getGameProfile());
+            // Minecraft's own constructor runs, so what mods read of the player (or add to it) is there.
+            this.player = new StandInPlayer(this);
+            this.player.setUUID(player.getUUID());
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
         minecraft.player = this.player;
+        if (camera == null) {
+            // The game renderer only for its camera, which stands at the player's eyes.
+            camera = new net.minecraft.client.Camera();
+            try {
+                var renderer = Allocate.instance(net.minecraft.client.renderer.GameRenderer.class);
+                set(net.minecraft.client.renderer.GameRenderer.class, renderer, "mainCamera", camera);
+                set(Minecraft.class, minecraft, "gameRenderer", renderer);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+        }
         mirror();
     }
+
+    private net.minecraft.client.Camera camera;
 
     BridgePlayer serverPlayer() {
         return serverPlayer;
@@ -265,6 +270,15 @@ public final class BridgeClient {
             return;
         }
         player.setPosRaw(serverPlayer.getX(), serverPlayer.getY(), serverPlayer.getZ());
+        player.tickCount = serverPlayer.tickCount;
+        try {
+            set(net.minecraft.client.Camera.class, camera, "level", clientLevel);
+            set(net.minecraft.client.Camera.class, camera, "entity", player);
+            set(net.minecraft.client.Camera.class, camera, "position", serverPlayer.getEyePosition());
+            set(net.minecraft.client.Camera.class, camera, "initialized", true);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
         player.experienceLevel = serverPlayer.experienceLevel;
         player.experienceProgress = serverPlayer.experienceProgress;
         player.totalExperience = serverPlayer.totalExperience;
@@ -946,6 +960,43 @@ public final class BridgeClient {
         }
 
         @Override
+        public net.minecraft.world.level.biome.BiomeManager getBiomeManager() {
+            Level server = server();
+            return server == null ? null : server.getBiomeManager();
+        }
+
+        @Override
+        public net.minecraft.world.level.chunk.ChunkAccess getChunk(int x, int z,
+                net.minecraft.world.level.chunk.status.ChunkStatus status, boolean load) {
+            Level server = server();
+            return server == null ? null : server.getChunk(x, z, status, load);
+        }
+
+        @Override
+        public boolean hasChunk(int x, int z) {
+            Level server = server();
+            return server != null && server.hasChunk(x, z);
+        }
+
+        @Override
+        public long getGameTime() {
+            Level server = server();
+            return server == null ? 0 : server.getGameTime();
+        }
+
+        @Override
+        public float getRainLevel(float partialTick) {
+            Level server = server();
+            return server == null ? 0 : server.getRainLevel(partialTick);
+        }
+
+        @Override
+        public float getThunderLevel(float partialTick) {
+            Level server = server();
+            return server == null ? 0 : server.getThunderLevel(partialTick);
+        }
+
+        @Override
         public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos) {
             Level server = server();
             return server == null ? net.minecraft.world.level.block.Blocks.AIR.defaultBlockState() : server.getBlockState(pos);
@@ -1139,10 +1190,11 @@ public final class BridgeClient {
     static class StandInPlayer extends LocalPlayer {
         BridgeClient client;
 
-        @SuppressWarnings("unused")
-        private StandInPlayer() {
-            super(null, null, null, null, null, null, false, null, null);
-            throw new AssertionError("allocated, never constructed");
+        private StandInPlayer(BridgeClient client) {
+            super(client.minecraft, client.clientLevel, client.listener, new net.minecraft.stats.StatsCounter(),
+                    new net.minecraft.client.ClientRecipeBook(), net.minecraft.world.entity.player.Input.EMPTY, false,
+                    net.minecraft.client.multiplayer.chat.ChatAbilities.NO_RESTRICTIONS, new net.minecraft.client.player.ItemActivation());
+            this.client = client;
         }
 
         /** The server side's permissions (an item's tooltip asks them), none until it has some. */
@@ -1165,12 +1217,12 @@ public final class BridgeClient {
 
         @Override
         public boolean isShiftKeyDown() {
-            return client.serverPlayer.isShiftKeyDown();
+            return client != null && client.serverPlayer.isShiftKeyDown();
         }
 
         @Override
         public boolean isCreative() {
-            return client.serverPlayer.isCreative();
+            return client != null && client.serverPlayer.isCreative();
         }
 
         @Override
@@ -1185,7 +1237,7 @@ public final class BridgeClient {
 
         @Override
         public float getHealth() {
-            return client.serverPlayer.getHealth();
+            return client == null ? getMaxHealth() : client.serverPlayer.getHealth();
         }
 
         @Override

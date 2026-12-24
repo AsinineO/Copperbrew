@@ -13,7 +13,7 @@ static INGREDIENTS: OnceLock<HashMap<String, Vec<String>>> = OnceLock::new();
 fn ingredients() -> &'static HashMap<String, Vec<String>> {
     INGREDIENTS.get_or_init(|| {
         let mut out = HashMap::new();
-        let Ok(config) = serde_json::from_str::<Value>(CONFIG) else {
+        let Ok(config) = serde_json::from_str::<Value>(&CONFIG) else {
             return out;
         };
         let (Some(dir), Some(file)) = (config["dir"].as_str(), config["custom_ingredients"].as_str()) else {

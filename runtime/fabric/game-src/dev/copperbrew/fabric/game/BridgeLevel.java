@@ -64,6 +64,7 @@ public class BridgeLevel extends ServerLevel {
         level.blockEntities = new HashMap<>();
         level.savedBlockEntities = new HashMap<>();
         level.blockEntityDimension = new HashMap<>();
+        level.horizons = new HashMap<>();
         level.random = RandomSource.create();
         // The overworld's dimension type (its floor, height and light), from the loaded data, and
         // its key: features read the level's height limits.
@@ -274,11 +275,17 @@ public class BridgeLevel extends ServerLevel {
             }
             var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType());
             if (type != null && "minecraft".equals(type.getNamespace())) {
-                bridge.sendBlockData(pos, entity.getBlockState().getBlock(), entity.saveWithoutMetadata(registryAccess()));
+                var data = entity.saveWithoutMetadata(registryAccess());
+                // Only what the mods' code changed: a chest it just looked into stays as it is.
+                if (!data.equals(horizons.get(pos))) {
+                    bridge.sendBlockData(blockEntityDimension.get(pos), pos, entity.getBlockState().getBlock(), data);
+                }
                 blockEntities.remove(pos);
+                blockEntityDimension.remove(pos);
             }
         }
         touched.clear();
+        horizons.clear();
     }
 
     /** Minecraft's default feature flags (Horizon's world runs the release features). */
@@ -323,6 +330,10 @@ public class BridgeLevel extends ServerLevel {
     }
 
     /** Forgets every copied section: called as each request starts. */
+    int blockEntityCount() {
+        return blockEntities.size();
+    }
+
     BridgeChunks bridgeChunks() {
         return chunks;
     }
@@ -376,6 +387,9 @@ public class BridgeLevel extends ServerLevel {
             }
             if (entity != null) {
                 entity.setLevel(this);
+                if (saved == null && isVanilla(entity)) {
+                    loadHorizons(entity);
+                }
                 blockEntities.put(key, entity);
                 blockEntityDimension.put(key, dimension().identifier().toString());
                 touchedSet().add(key);
@@ -384,10 +398,82 @@ public class BridgeLevel extends ServerLevel {
         return entity;
     }
 
+    private static boolean isVanilla(BlockEntity entity) {
+        var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType());
+        return type != null && "minecraft".equals(type.getNamespace());
+    }
+
+    /** What Horizon's block entities held as this request read them, to tell what the mods' code changed. */
+    private Map<BlockPos, net.minecraft.nbt.CompoundTag> horizons;
+
+    /** Gives a vanilla block's block entity what Horizon's holds (a chest's items, a sign's text). */
+    private void loadHorizons(BlockEntity entity) {
+        var data = bridge.askingIn(elsewhere, () -> bridge.blockEntityData(entity.getBlockPos()));
+        if (data != null) {
+            entity.loadWithComponents(net.minecraft.world.level.storage.TagValueInput.create(
+                    net.minecraft.util.ProblemReporter.DISCARDING, registryAccess(), data));
+            horizons.put(entity.getBlockPos(), entity.saveWithoutMetadata(registryAccess()));
+        }
+    }
+
+    /** The mods' code puts its own block entity there (a carried chest set down with its items). */
+    @Override
+    public void setBlockEntity(BlockEntity entity) {
+        BlockPos pos = entity.getBlockPos().immutable();
+        entity.setLevel(this);
+        entity.clearRemoved();
+        BlockEntity old = blockEntities.put(pos, entity);
+        if (old != null && old != entity) {
+            old.setRemoved();
+        }
+        savedBlockEntities.remove(pos);
+        horizons.remove(pos);
+        blockEntityDimension.put(pos, dimension().identifier().toString());
+        touchedSet().add(pos);
+    }
+
+    /** What it holds goes with it: nothing drops when the block is taken away after. */
+    @Override
+    public void removeBlockEntity(BlockPos pos) {
+        BlockPos key = pos.immutable();
+        BlockEntity entity = blockEntities.remove(key);
+        blockEntityDimension.remove(key);
+        savedBlockEntities.remove(key);
+        horizons.remove(key);
+        if (entity != null) {
+            entity.setRemoved();
+        }
+        bridge.askingIn(elsewhere, () -> { bridge.removeBlockEntity(key); return null; });
+    }
+
     /** The dimension each held block entity is in (the main world stands in for every dimension). */
     private Map<BlockPos, String> blockEntityDimension;
 
     private int adoptCountdown;
+
+    /** Whether a block entity at {@code pos} is close enough to a player to load and tick. */
+    private static boolean near(java.util.List<? extends net.minecraft.world.entity.player.Player> players, BlockPos pos) {
+        return players.stream().anyMatch(p -> p.blockPosition().distManhattan(pos) < 160);
+    }
+
+    /** Where Horizon made a mod's block entity too far from any player to need it yet, by dimension. */
+    private Map<String, java.util.Set<BlockPos>> farBlockEntities;
+
+    /** Horizon made these with their blocks (a command, a chunk loading): so does Minecraft, once a player is near. */
+    void madeBlockEntities(java.util.Collection<BlockPos> made, java.util.List<? extends net.minecraft.world.entity.player.Player> players) {
+        for (BlockPos pos : made) {
+            if (near(players, pos)) {
+                if (getBlockState(pos).hasBlockEntity()) {
+                    getBlockEntity(pos);
+                }
+            } else {
+                if (farBlockEntities == null) {
+                    farBlockEntities = new HashMap<>();
+                }
+                farBlockEntities.computeIfAbsent(dimension().identifier().toString(), d -> new java.util.HashSet<>()).add(pos);
+            }
+        }
+    }
 
     private static final java.util.Set<String> TICK_FAILURES = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -401,12 +487,16 @@ public class BridgeLevel extends ServerLevel {
     com.google.gson.JsonArray tickBlockEntities(java.util.List<? extends net.minecraft.world.entity.player.Player> players) {
         com.google.gson.JsonArray drawn = new com.google.gson.JsonArray();
         String dim = dimension().identifier().toString();
-        if (--adoptCountdown <= 0 && !savedBlockEntities.isEmpty() && !players.isEmpty()) {
+        if (--adoptCountdown <= 0 && !players.isEmpty()) {
             adoptCountdown = 20;
+            var far = farBlockEntities != null ? farBlockEntities.remove(dim) : null;
+            if (far != null) {
+                madeBlockEntities(far, players);
+            }
             for (BlockPos pos : java.util.List.copyOf(savedBlockEntities.keySet())) {
                 var tag = savedBlockEntities.get(pos);
                 String saved = tag.getStringOr("copperbrew_dimension", dim);
-                if (!saved.equals(dim) || players.stream().noneMatch(p -> p.blockPosition().distManhattan(pos) < 160)) {
+                if (!saved.equals(dim) || !near(players, pos)) {
                     continue;
                 }
                 BlockState state = getBlockState(pos);
@@ -419,7 +509,9 @@ public class BridgeLevel extends ServerLevel {
         for (var entry : java.util.List.copyOf(blockEntities.entrySet())) {
             BlockPos pos = entry.getKey();
             BlockEntity entity = entry.getValue();
-            if (!dim.equals(blockEntityDimension.getOrDefault(pos, dim))) {
+            // shortcut: only near a player, so a machine in a force-loaded chunk nobody is near waits;
+            // tick those too once Horizon says which chunks tick.
+            if (!dim.equals(blockEntityDimension.getOrDefault(pos, dim)) || !near(players, pos)) {
                 continue;
             }
             BlockState state = getBlockState(pos);

@@ -36,6 +36,8 @@ public class BridgeChunkMap extends ChunkMap {
 
     static BridgeChunkMap create(BridgeChunks chunks) throws ReflectiveOperationException {
         BridgeChunkMap map = create();
+        // Who sees which entity: Horizon sends those to the clients itself, so none here.
+        BridgeClient.set(ChunkMap.class, map, "entityMap", new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
         map.chunks = chunks;
         return map;
     }

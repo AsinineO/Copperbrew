@@ -567,6 +567,13 @@ public final class Bridge {
                 }
             }
         }
+        if (request.has("spawn") && request.get("spawn").isJsonObject()) {
+            JsonObject spawn = request.getAsJsonObject("spawn");
+            BridgeServer.spawn = net.minecraft.world.level.storage.LevelData.RespawnData.of(
+                    net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION,
+                            Identifier.parse(spawn.get("dim").getAsString())),
+                    pos(spawn.getAsJsonArray("pos")), spawn.get("yaw").getAsFloat(), spawn.get("pitch").getAsFloat());
+        }
         if (request.has("difficulty")) {
             BridgeLevel.difficulty = net.minecraft.world.Difficulty.byId(request.get("difficulty").getAsInt());
         }
@@ -584,18 +591,15 @@ public final class Bridge {
             }
             BridgeTicks.levelStart(level);
             for (BridgePlayer p : here) {
+                p.tickCount++;
                 BridgeTicks.playerStart(p);
             }
             BridgeCreatures.tick(this, level, request, done, here);
             var made = request.getAsJsonArray("made_block_entities");
             if (made != null) {
-                // Horizon made these with their blocks (a command, a chunk loading): so does Minecraft.
-                for (var at : made) {
-                    BlockPos pos = pos(at.getAsJsonArray());
-                    if (level.getBlockState(pos).hasBlockEntity()) {
-                        level.getBlockEntity(pos);
-                    }
-                }
+                java.util.List<BlockPos> at = new java.util.ArrayList<>();
+                made.forEach(p -> at.add(pos(p.getAsJsonArray())));
+                level.madeBlockEntities(at, here);
             }
             var drawn = level.tickBlockEntities(here);
             if (!drawn.isEmpty()) {
@@ -606,12 +610,20 @@ public final class Bridge {
             }
             BridgeTicks.levelEnd(level);
             if (client != null && here.contains(client.serverPlayer())) {
+                if (request.has("keys")) {
+                    BridgeKeys.update(request.getAsJsonObject("keys"));
+                }
                 BridgeTicks.client(net.minecraft.client.Minecraft.getInstance());
             }
             done.add("entities", BridgeNeighbours.changes());
         } finally {
             BridgeNeighbours.clear();
             BridgeCreatures.enter(java.util.List.of());
+            if (System.nanoTime() - started > 300_000_000L) {
+                System.err.println("Copperbrew: slow creature tick in " + dim + ": " + (System.nanoTime() - started) / 1_000_000 + " ms, "
+                        + request.getAsJsonArray("changed").size() + " sections changed, " + request.getAsJsonArray("unloaded").size()
+                        + " chunks unloaded, " + level.bridgeChunks());
+            }
             level.bridgeChunks().release();
             quiet = false;
             done.addProperty("java_us", (System.nanoTime() - started) / 1000);
@@ -832,8 +844,9 @@ public final class Bridge {
     }
 
     /** A vanilla block's data the mods' code wrote (a beehive's bees): Horizon's copy takes it. */
-    void sendBlockData(BlockPos pos, net.minecraft.world.level.block.Block block, net.minecraft.nbt.CompoundTag data) {
+    void sendBlockData(String dim, BlockPos pos, net.minecraft.world.level.block.Block block, net.minecraft.nbt.CompoundTag data) {
         JsonObject m = object("kind", "block_data");
+        m.addProperty("dim", dim);
         m.addProperty("block", BuiltInRegistries.BLOCK.getKey(block).toString());
         JsonArray at = new JsonArray();
         at.add(pos.getX());
@@ -960,7 +973,7 @@ public final class Bridge {
         q.add("at", at);
         JsonObject answer = ask(q);
         var section = new net.minecraft.world.level.chunk.LevelChunkSection(
-                net.minecraft.world.level.chunk.PalettedContainerFactory.create(HorizonExport.registries()));
+                sectionFactory());
         JsonArray palette = answer.getAsJsonArray("palette");
         JsonArray data = answer.getAsJsonArray("data");
         if (palette == null || data == null || data.size() != 4096) {
@@ -979,6 +992,19 @@ public final class Bridge {
             }
         }
         return section;
+    }
+
+    private static net.minecraft.core.RegistryAccess sectionRegistries;
+    private static net.minecraft.world.level.chunk.PalettedContainerFactory sectionFactory;
+
+    /** Makes empty sections: built once for the registries, as building one costs more than a section. */
+    private static synchronized net.minecraft.world.level.chunk.PalettedContainerFactory sectionFactory() {
+        var registries = HorizonExport.registries();
+        if (sectionFactory == null || sectionRegistries != registries) {
+            sectionRegistries = registries;
+            sectionFactory = net.minecraft.world.level.chunk.PalettedContainerFactory.create(registries);
+        }
+        return sectionFactory;
     }
 
     /** Sections Horizon could not give (their chunk is not loaded): read as air, but not known to be air. */
@@ -1016,6 +1042,25 @@ public final class Bridge {
         }
         JsonElement ok = ask(q).get("ok");
         return ok != null && ok.getAsBoolean();
+    }
+
+    /** What Horizon's block entity at {@code pos} holds, or null where there is none to read. */
+    net.minecraft.nbt.CompoundTag blockEntityData(BlockPos pos) {
+        if (featureWrites != null) {
+            return null; // The feature places the block itself: it is not in the world yet.
+        }
+        JsonObject q = object("q", "block_entity");
+        q.add("pos", pos(pos));
+        JsonObject a = ask(q);
+        return a.has("nbt") && a.get("nbt").isJsonObject() ? (net.minecraft.nbt.CompoundTag) BridgeNeighbours.tag(a.get("nbt")) : null;
+    }
+
+    void removeBlockEntity(BlockPos pos) {
+        if (featureWrites == null) {
+            JsonObject q = object("q", "remove_block_entity");
+            q.add("pos", pos(pos));
+            ask(q);
+        }
     }
 
     MinecraftServer server() {

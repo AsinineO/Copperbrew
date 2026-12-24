@@ -131,7 +131,9 @@ public class BridgeChunks extends ServerChunkCache {
             kept = new java.util.HashMap<>();
         }
         java.util.Map<Long, BridgeChunk> chunks = kept.computeIfAbsent(dimension, d -> new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>());
-        if (chunks.size() > 4096) {
+        // Only a bound should an unload go unheard: well past the largest view distance's chunks, or
+        // every tick would copy them all afresh.
+        if (chunks.size() > 32768) {
             chunks.clear();
         }
         if (changed != null) {
@@ -150,15 +152,31 @@ public class BridgeChunks extends ServerChunkCache {
             }
         }
         copies = chunks;
+        keeping = true;
     }
+
+    @Override
+    public String toString() {
+        return (copies == null ? 0 : copies.size()) + " chunks copied, " + level.blockEntityCount() + " block entities";
+    }
+
+    /** Whether {@link #copies} are a creature tick's, kept for the next. */
+    private boolean keeping;
 
     /** The creature tick is over: the next request copies afresh, keeping the kept copies apart. */
     void release() {
         copies = null;
+        keeping = false;
     }
 
-    /** Copied sections are stale once Horizon has run (each request starts afresh). */
+    /**
+     * Copied sections are stale once Horizon has run (each request starts afresh); but not a
+     * creature tick's, when the request came inside it: Horizon says which of those it changed.
+     */
     void forgetSections() {
+        if (keeping) {
+            return;
+        }
         chunks().clear();
     }
 

@@ -61,6 +61,8 @@ struct State {
     changed: HashMap<String, HashSet<[i32; 3]>>,
     /// Chunks unloaded since the last tick, per dimension.
     unloaded: HashMap<String, Vec<[i32; 2]>>,
+    /// Block entities made since a dimension last ticked in Java.
+    made: HashMap<String, Vec<[i32; 3]>>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -75,7 +77,7 @@ static DIMENSIONS: OnceLock<Vec<String>> = OnceLock::new();
 
 /// `COPPERBREW_DEBUG_CREATURES`: the log says which bodies join, which tick and where each
 /// dimension's creature tick goes.
-static DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("COPPERBREW_DEBUG_CREATURES").is_some());
+pub(super) static DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("COPPERBREW_DEBUG_CREATURES").is_some());
 
 /// Every dimension, vanilla's and the mods'.
 pub(crate) fn dimensions() -> &'static [String] {
@@ -193,6 +195,7 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
 /// its number only there): the twins of the bodies Horizon would have ticked tick, in one
 /// request, and their bodies follow. What concerns other dimensions waits for theirs.
 pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
+    let began = std::time::Instant::now();
     let Some((ticked, hurts, gone, changed, unloaded)) = with(|s| {
         let State { bodies, ticked, hurts, .. } = s;
         let here = |id: &u32| bodies.get(id).is_some_and(|b| b.dimension == dimension);
@@ -256,9 +259,12 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
         with(|s| {
             s.changed.entry(dimension.to_owned()).or_default().extend(changed);
             s.unloaded.entry(dimension.to_owned()).or_default().extend(unloaded);
+            s.made.entry(dimension.to_owned()).or_default().extend(super::drawn::take_made());
         });
         return;
     }
+    let mut made = with(|s| s.made.remove(dimension)).flatten().unwrap_or_default();
+    made.extend(super::drawn::take_made());
     let first = !TICKING.swap(true, std::sync::atomic::Ordering::Relaxed);
     let entities = near(host, dimension, &online);
     let players: Vec<Value> = online.into_iter().map(|p| super::player_json(host, p)).collect();
@@ -269,11 +275,22 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
         "world_seed": host.level(dimension).and_then(|l| l.seed(host)),
         "entities": entities,
         "server_start": first,
-        "made_block_entities": if first { super::drawn::take_made() } else { Vec::new() },
+        "made_block_entities": made,
+        "keys": super::keys::now(),
+        "spawn": host.level("minecraft:overworld").and_then(|l| l.respawn_data(host))
+            .map(|s| json!({ "dim": "minecraft:overworld", "pos": s.pos, "yaw": s.yaw, "pitch": s.pitch })),
     });
+    let prepared = began.elapsed();
     let started = std::time::Instant::now();
+    super::ASKED.with(|a| a.borrow_mut().clear());
     let Some(answer) = call_in(host, dimension, request) else { return };
-    report(&answer, started.elapsed());
+    let took = started.elapsed();
+    report(&answer, took);
+    if *DEBUG && took.as_millis() + prepared.as_millis() > 150 {
+        let asked = super::ASKED.with(|a| a.borrow().iter().map(|(q, (n, t))| format!("{q} {n} in {} ms", t.as_millis())).collect::<Vec<_>>().join(", "));
+        log(&format!("debug: slow creature tick: {dimension}: prepared {} ms, called {} ms ({} us in Java), asked: {asked}",
+            prepared.as_millis(), took.as_millis(), answer["java_us"]));
+    }
     super::drawn::learn(&answer);
     for c in answer["creatures"].as_array().into_iter().flatten() {
         let Some(entity) = c["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };

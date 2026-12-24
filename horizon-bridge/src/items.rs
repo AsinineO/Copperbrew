@@ -17,7 +17,7 @@ pub const KIND: &str = "copperbrew:java";
 fn sprite_models() -> &'static HashSet<String> {
     static SPRITES: OnceLock<HashSet<String>> = OnceLock::new();
     SPRITES.get_or_init(|| {
-        let config: Value = serde_json::from_str(CONFIG).unwrap_or_default();
+        let config: Value = serde_json::from_str(&CONFIG).unwrap_or_default();
         let (Some(dir), Some(file)) = (config["dir"].as_str(), config["item_sprites"].as_str()) else {
             return HashSet::new();
         };
