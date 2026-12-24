@@ -31,6 +31,7 @@ final class MixinStart {
         // MixinExtras registers itself with the active transformer, so that is made first.
         IMixinTransformer transformer = CopperbrewMixinService.transformer();
         MixinExtrasBootstrap.init();
+        Mixins.registerErrorHandlerClass(dev.copperbrew.fabric.mixin.SkipMissingTargets.class.getName());
         boolean client = loader.getEnvironmentType() == EnvType.CLIENT;
         MixinEnvironment.getDefaultEnvironment()
                 .setSide(client ? MixinEnvironment.Side.CLIENT : MixinEnvironment.Side.SERVER);

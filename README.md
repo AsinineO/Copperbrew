@@ -15,11 +15,18 @@ hfc, Horizon, Pumpkin and Ristretto into `../upstream` at the commits Copperbrew
 ## Testing mods in the test game
 
 Put Fabric or NeoForge jars for Minecraft 26.3 in `../test-mods` (made by
-`python scripts/test_mods.py --setup`, with the mods tested so far), close the game, and run
-`Build test game.bat` there (or `python scripts/test_mods.py`). It reads what the mods add, packs
-it into the `copperbrew-test` Horizon instance and builds the bridge; then start it with
-`Play test game.bat` (`--play`). The launcher's own Play button starts plain Horizon without the
-mods since its update of 20 December 2026, even though the instance is set to the Copperbrew build.
+`python scripts/test_mods.py --setup`, with the mods tested so far) and start the game. The bridge
+sees that the folder changed (`horizon-bridge/src/mods_folder.rs`), closes the game, and has
+`scripts/test_mods.py` read what the mods add, pack it into the `copperbrew-test` instance and start
+the game again. Nothing is compiled: Horizon reads a native mod's assets, data and manifest from
+files beside the game at each start, so only a change to `horizon-bridge` itself needs a build
+(`Build test game.bat`, or the script without arguments, does it when needed).
+
+`Mods report.txt` in the folder lists the mods in the game and why any was left out: made for another
+Minecraft, a missing library, or not starting. `python scripts/test_mods_check.py` checks that part.
+
+The launcher's Play button works from launcher 0.2.126; before that it starts plain Horizon, so use
+`Play test game.bat` (`--play`).
 
 ## Runtime
 

@@ -4,28 +4,32 @@
     python scripts/test_mods.py --setup    make PROJECT/test-mods (once), with the mods tested so far
 
 Drop Fabric and NeoForge jars (for Minecraft 26.3) into PROJECT/test-mods, take out the ones you do
-not want, close the game, then run "Build test game.bat" in that folder (or this script). It:
+not want, and start the game: it runs this script when the folder changed (--from-game). It:
 
-1. sorts the jars by loader (fabric.mod.json or META-INF/neoforge.mods.toml); other jars are
-   named and left out;
+1. sorts the jars by loader (fabric.mod.json or META-INF/neoforge.mods.toml) and leaves out those
+   that cannot run here (`copperbrew scan`), saying why in "Mods report.txt";
 2. Fabric: copies the jars each mod bundles (META-INF/jars) to cache/test-mods/bundled and writes
    the Fabric front end's mod list and the bridge's Java command, cache/test-mods/bridge-fabric.json;
 3. NeoForge: makes cache/neoforge/game/mods hold exactly the folder's NeoForge jars (copies; a jar
    taken out is moved to PROJECT/old-builds/test-mods-removed, never deleted);
 4. starts each loader once to export what the mods register, packs both exports into one Horizon
-   content mod in the copperbrew-test instance, and builds the bridge, which that instance then
-   plays. Start it from the Horizon launcher: instance copperbrew-test, Play.
+   content mod in the copperbrew-test instance, and gives it to the built game; the bridge is only
+   built again when its own code changed. A mod that keeps the others from starting is left out.
 
-Nothing in the folder is changed. The Fabric patched-class cache notices a changed mod list by
+None of the folder's jars is changed. The Fabric patched-class cache notices a changed mod list by
 itself, so the first start after a change is slower.
 """
 import argparse
+import concurrent.futures
 import json
+import msvcrt
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -34,6 +38,7 @@ PROJECT = REPO.parent
 DROP = PROJECT / "test-mods"
 CACHE = PROJECT / "cache"
 WORK = CACHE / "test-mods"
+SCAN = REPO / "target" / "release" / "copperbrew.exe"
 OLD = PROJECT / "old-builds" / "test-mods-removed"
 APPDATA = Path(os.environ.get("APPDATA", ""))
 INSTANCE = APPDATA / "horizon" / "instances" / "copperbrew-test"
@@ -59,15 +64,16 @@ README = """Copperbrew test mods
 ====================
 
 Put Fabric or NeoForge mod jars for Minecraft 26.3 in this folder. Take out the ones you do not
-want to test (keep a copy elsewhere if you want them later). Then:
+want to test (keep a copy elsewhere if you want them later). Then
+start the game. It sees that the folder changed, closes, gets the mods ready in a window of its own
+(a few minutes) and starts again by itself. "Mods report.txt" here then says which mods are in the
+game, and why any was left out.
 
-1. Close the game if it is open.
-2. Double-click "Build test game.bat". It takes about 10 to 20 minutes and says what it did.
-3. Double-click "Play test game.bat". Do not use the launcher's own Play button for this: since its
-   update of 20 December 2026 it starts plain Horizon, without the mods.
+Start it with the launcher's Play button (instance copperbrew-test) once the launcher is 0.2.126 or
+newer; older ones start plain Horizon, so use "Play test game.bat" until then.
 
 Mods often need other mods (a library, Fabric API, Balm, GlitchCore...): put those here too.
-The first start after a change is slower, because the Fabric mods' patches are worked out again.
+"Build test game.bat" does the same work without starting the game.
 """
 
 BAT = """@echo off
@@ -92,6 +98,55 @@ def loader_of(jar):
     if "META-INF/neoforge.mods.toml" in names:
         return "neoforge"
     return None
+
+
+class NotStarted(SystemExit):
+    """The mods did not start; `mods` are the ids the log blames, if it names any."""
+
+    def __init__(self, log):
+        super().__init__(1)
+        self.mods = set(re.findall(r"mixin/FATAL\] Mixin \w+ for mod (\S+) failed|Mod ID: '(\S+?)'", log))
+        self.mods = {name for pair in self.mods for name in pair if name}
+
+
+def mod_ids(jar):
+    with zipfile.ZipFile(jar) as z:
+        if "fabric.mod.json" in z.namelist():
+            return {json.loads(z.read("fabric.mod.json"), strict=False)["id"]}
+        return {m["modId"] for m in tomllib.loads(z.read("META-INF/neoforge.mods.toml").decode("utf-8"))["mods"]}
+
+
+def usable(jars, notes):
+    """The jars of one loader that can run here, as the analyser (`copperbrew scan`) reads them; why the
+    others cannot goes in `notes`. Leaving a library out leaves out what needs it, so it asks again."""
+    jars = list(jars)
+    while jars and SCAN.exists():
+        r = subprocess.run([str(SCAN), "scan", *map(str, jars), "--target", "26.3", "--json"], capture_output=True)
+        if r.returncode:
+            say(f"  the jars could not be checked: {r.stderr.decode(errors='replace')[-300:]}")
+            break
+        found = json.loads(r.stdout)
+        out = {}
+        for check in found["checks"]:
+            if check["era"]["kind"] in ("older", "newer"):
+                out[check["file"]] = f"made for Minecraft {check['era']['version']}, not 26.3"
+                continue
+            needs = [d for d in check["deps"] if d["required"] and d["status"]["kind"] in ("missing", "wrong-version")]
+            if needs:
+                out[check["file"]] = "needs " + ", ".join(
+                    f"{d['id']} {d['requirement']}" + (f" (found {d['status']['version']})" if "version" in d["status"] else "")
+                    for d in needs) + ": put that mod in the folder too"
+        # The same mod twice, once every jar left can run: the one added last is meant.
+        newest = {}
+        for jar in [] if out else sorted(jars, key=lambda j: j.stat().st_mtime, reverse=True):
+            for mod in next((j["mods"] for j in found["jars"] if j["file"] == jar.name), []):
+                if newest.setdefault(mod["id"], jar.name) != jar.name:
+                    out[jar.name] = f"another version of it is there: {newest[mod['id']]}"
+        if not out:
+            break
+        notes.update(out)
+        jars = [j for j in jars if j.name not in out]
+    return jars
 
 
 def unpack_bundled(jar, parent, out, mods):
@@ -167,7 +222,7 @@ def refresh_build():
     for part in ("assets", "data"):
         shutil.rmtree(built / part, ignore_errors=True)
         if (package / part).is_dir():
-            shutil.copytree(package / part, built / part)
+            shutil.copytree(package / part, built / part, copy_function=os.link)  # thousands of small files: linked, not copied
     shutil.copy2(package / "horizon-mod.toml", built / "horizon-mod.toml")
     return True
 
@@ -191,6 +246,9 @@ def run_export(command, cwd, export, label):
         r = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                            timeout=1800)
     lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    for l in lines:
+        if l.startswith("skipped patch "):
+            say(f"    {l[:200]}")
     summary = [l for l in lines if "Horizon export" in l or "entrypoints ran" in l or "mods loaded" in l]
     for l in summary[-3:]:
         say(f"    {l.strip()[:200]}")
@@ -198,7 +256,7 @@ def run_export(command, cwd, export, label):
         say(f"  {label} export failed (exit {r.returncode}); the end of {log}:")
         for l in lines[-25:]:
             say(f"    {l[:220]}")
-        sys.exit(1)
+        raise NotStarted("\n".join(lines))
 
 
 def main():
@@ -209,18 +267,23 @@ def main():
     ap.add_argument("--from-game", type=int, metavar="PID", help="the game found the folder changed: prepare it, "
                     "once that game has closed, and start the game again")
     args = ap.parse_args()
+    # The launcher told the game that starts this script where its instance is; the launcher itself must not hear it.
+    for name in [name for name in os.environ if name.startswith("HORIZON_")]:
+        del os.environ[name]
     if args.from_game:
         say("The mods in the folder changed. Getting them ready; the game then starts again by itself.\n")
         wait_for_exit(args.from_game)
         try:
             prepare(args)
+            play()
         except BaseException as e:  # the window must stay to be read
+            if isinstance(e, SystemExit) and not e.code:
+                raise
             if not isinstance(e, SystemExit):
                 import traceback
                 traceback.print_exc()
-            input("\nThe mods could not be made ready. Take out the jar named above and play again. Press Enter to close.")
+            input("\nThe game could not be started with these mods; the reason is above. Press Enter to close.")
             raise
-        play()
     if args.play:
         play()
     if args.setup or not DROP.exists():
@@ -234,25 +297,73 @@ def main():
 
 
 def prepare(args):
+    """`prepare_folder`, once at a time: a second start of the game while it runs leaves it to the first."""
+    WORK.mkdir(parents=True, exist_ok=True)
+    with open(WORK / "preparing.lock", "w") as alone:
+        try:
+            msvcrt.locking(alone.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            say("The mods are already being made ready in another window; the game starts from there.")
+            time.sleep(5)
+            sys.exit(0)
+        prepare_folder(args)
+
+
+def prepare_folder(args):
+    """Prepares the folder's mods; if they do not start with the jars added since last time, without those."""
     jars = jar_list(DROP)
+    record = INSTANCE / "copperbrew" / "mods_folder.json"
+    try:
+        before = json.loads(record.read_text(encoding="utf-8"))["jars"]
+    except (OSError, ValueError, KeyError):
+        before = jars
+    notes = {}
+    while True:
+        try:
+            played = prepare_jars(args, notes)
+            break
+        except NotStarted as e:
+            there = [name for name in jars if name not in notes]
+            blamed = [name for name in there if mod_ids(DROP / name) & e.mods]
+            blamed = blamed or [name for name in there if jars[name] != before.get(name)]
+            if not blamed:
+                raise
+            say("\nTrying again without " + ", ".join(blamed) + "\n")
+            notes.update({name: "it does not work with this Minecraft or with the other mods here" for name in blamed})
+    record.write_text(json.dumps({
+        "folder": str(DROP), "jars": jars, "command": [sys.executable, str(Path(__file__).resolve()), "--from-game"]}, indent=2),
+        encoding="utf-8")
+    report = f"In the game ({len(played)}):\n" + "".join(f"  {name}\n" for name in played)
+    if notes:
+        report += f"\nLeft out ({len(notes)}):\n" + "".join(f"  {name}: {why}\n" for name, why in sorted(notes.items()))
+    (DROP / "Mods report.txt").write_text(report, encoding="utf-8")
+    say("\n" + report)
+    say("Done.")
+
+
+def prepare_jars(args, notes):
+    """The work itself, leaving out the jars `notes` already names; answers the names of those in the game."""
     WORK.mkdir(parents=True, exist_ok=True)
     bundled = WORK / "bundled"
     bundled.mkdir(exist_ok=True)
 
     fabric, neoforge = [], []
     for jar in sorted(DROP.glob("*.jar"), key=lambda p: p.name.lower()):
+        if jar.name in notes:
+            continue
         kind = loader_of(jar)
         if kind == "fabric":
             fabric.append(jar)
         elif kind == "neoforge":
             neoforge.append(jar)
         else:
-            say(f"skipped {jar.name}: not a Fabric or NeoForge (26.x) mod")
+            notes[jar.name] = "not a Fabric or NeoForge mod for this Minecraft"
+    fabric, neoforge = usable(fabric, notes), usable(neoforge, notes)
     say(f"{len(fabric)} Fabric and {len(neoforge)} NeoForge mods")
     if not fabric and not neoforge:
         sys.exit(1)
 
-    loaders, bridges, exports = [], [], []
+    loaders, bridges, exports, starts = [], [], [], []
     # Fabric: the mod list and the bridge's Java command.
     if fabric:
         mods = []
@@ -272,7 +383,7 @@ def prepare(args):
         fabric_command = WORK / "bridge-fabric.json"
         fabric_command.write_text(json.dumps(command), encoding="utf-8")
         export = WORK / "export-fabric.json"
-        run_export(command, INSTANCE / "copperbrew", export, "Fabric")
+        starts.append((command, INSTANCE / "copperbrew", export, "Fabric"))
         loaders.append("fabric"); bridges.append(json.dumps(command)); exports.append(export)
 
     # NeoForge: the game's mods folder holds exactly the dropped jars (and the front end's own).
@@ -292,8 +403,12 @@ def prepare(args):
         shutil.copy2(NEO_FRONTEND / "mods" / FRONT_END_GAME_JAR, mods_dir / FRONT_END_GAME_JAR)
         command = json.loads(NEO_COMMAND.read_text(encoding="utf-8"))
         export = WORK / "export-neoforge.json"
-        run_export(command, NEO_GAME, export, "NeoForge")
+        starts.append((command, NEO_GAME, export, "NeoForge"))
         loaders.append("neoforge"); bridges.append(json.dumps(command)); exports.append(export)
+
+    with concurrent.futures.ThreadPoolExecutor() as both:
+        for run in [both.submit(run_export, *start) for start in starts]:
+            run.result()
 
     # One Horizon content mod with both, in the test instance.
     say("- packing the mods' blocks, items and assets into the copperbrew-test instance")
@@ -323,10 +438,7 @@ def prepare(args):
                                stdout=f, stderr=subprocess.STDOUT)
         if r.returncode:
             say(f"  the bridge build failed; see {log}"); sys.exit(1)
-    (INSTANCE / "copperbrew" / "mods_folder.json").write_text(json.dumps({
-        "folder": str(DROP), "jars": jars, "command": [sys.executable, str(Path(__file__).resolve()), "--from-game"]}, indent=2),
-        encoding="utf-8")
-    say('Done. Double-click "Play test game.bat" to play it (not the launcher\'s Play button).')
+    return [j.name for j in fabric + neoforge]
 
 
 if __name__ == "__main__":

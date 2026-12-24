@@ -398,6 +398,16 @@ server with it.) The causes, none special to the Twilight Forest:
   (every mod's client tick now runs without failing).
 - Jade, Visuality and Cloth Config start with the other mods; what they draw has not been checked.
 
+## Dropping in mods without a build (24 December 2026)
+
+- Tried in the game: adding jars, adding ones that cannot run, taking jars out, starting twice. The
+  game closes, prepares and comes back with the new set; nothing is compiled.
+- **Slow:** about 7 minutes from the click to the title when the folder changed. Most of it is the
+  launcher setting the changed game up twice, not the mods.
+- A Fabric mod's patch whose class this Minecraft no longer has is skipped and the mod runs on, where
+  Java stops (`SkipMissingTargets`). Not done for NeoForge, whose loader starts Mixin itself.
+- YUNG's Better End Island 4.1.0 (made for 26.1.2) cannot run: its patches do not fit 26.3's End.
+
 ## The launcher's Play button starts plain Horizon (24 December 2026)
 
 - Launcher 0.2.111 starts the plain nightly for an instance set to a Copperbrew build when its only
