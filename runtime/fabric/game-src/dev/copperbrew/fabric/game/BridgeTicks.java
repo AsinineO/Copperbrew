@@ -133,6 +133,31 @@ final class BridgeTicks {
         }
     }
 
+    /** One client tick of the mods' client side: key checks, HUD state, what they send the server. */
+    static void client(net.minecraft.client.Minecraft minecraft) {
+        for (String when : new String[] {"START_CLIENT_TICK", "END_CLIENT_TICK"}) {
+            try {
+                String hook = when.startsWith("START") ? "fireClientTickPre" : "fireClientTickPost";
+                Class.forName("net.neoforged.neoforge.client.ClientHooks").getMethod(hook).invoke(null);
+            } catch (ClassNotFoundException notNeoForge) {
+                // Another loader.
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                report(when, e.getCause());
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                report(when, e);
+            }
+            try {
+                Class<?> events = Class.forName("net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents");
+                Object[] found = new Object[2];
+                if (event(events, Class.forName("net.fabricmc.fabric.api.event.Event").getMethod("invoker"), found, when)) {
+                    fabric(found[0], (Method) found[1], minecraft);
+                }
+            } catch (ReflectiveOperationException | LinkageError notFabricApi) {
+                // Another loader.
+            }
+        }
+    }
+
     static void serverStart(MinecraftServer server) {
         look();
         neo("fireServerTickPre", new Class<?>[] {BooleanSupplier.class, MinecraftServer.class}, HAS_TIME, server);

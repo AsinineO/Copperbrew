@@ -357,12 +357,45 @@ next to it opens its menu, the Twilight Forest generates.
 - **Open: lighting a Twilight Forest portal inside the Twilight Forest** did nothing in testing
   (lighting one in the Overworld works); not looked into yet.
 
-## Creatures in the Twilight Forest do not move (found 20 December 2026)
+## The Twilight Forest runs far too slowly (found 20 December 2026, open)
 
-- **Open:** in the Twilight Forest dimension the mods' creatures stand still (deer, Bighorn Sheep,
-  a summoned Naga): their twins are not ticked there, while the same creatures summoned in the
-  overworld walk and are posed. Horizon may not be ticking the bodies in that dimension; to look
-  into next.
+**Open:** on 24 December the world's own clock (`/time query gametime`) advanced 0.1 to 0.6 ticks a
+second there, against 16 in the overworld with 87 mod creatures. (`horizon-ctl status` counts the
+client's ticks: do not measure the server with it.) Three causes were found and fixed, none special
+to the Twilight Forest, and at least one more remains. Not yet looked at: whether the creatures'
+code keeps asking for chunks that are not loaded (`loaded_for` answers `missing` and notes them for
+`load_wanted`, which generates them), since mod features were being placed during those ticks.
+
+
+- **Each block of a copied piece of world was named by itself.** `ServerBlocks` had no `state`/`name`,
+  so `section` took its slow path for each 16x16x16 piece the mods read: 4096 names.
+- **Each number of that piece was sent by itself.** `Link::send` formatted the message straight into
+  the pipe, one system call for each piece of text. With many creatures in fresh forest a tick took
+  over a second. The message is now built first and sent in one write.
+- **The mods' creatures there were never sent to their code.** Horizon finds an entity by its number
+  only in the level it has in place, and the bridge asked at the end of the whole server tick, after
+  the last level. Each dimension's creatures now tick at the end of that dimension's own tick
+  (`level_tick_post`, where NeoForge has `LevelTickEvent.Post`).
+- **Open:** `portals.rs` asks at the end of the server tick too, so a creature or item (not a player)
+  standing in a mod's portal inside a mod's dimension may not be sent through.
+
+## Clicks on vanilla blocks and creatures (24 December 2026)
+
+- The loaders' events for using, attacking and breaking a block and using or attacking an entity now
+  reach the mods (`BridgeClicks`, op `click`), and the mods' client tick runs (`BridgeTicks.client`).
+- **Open:** Carry On 2.12.4 starts, but sneaking and right-clicking a chest with empty hands does not
+  pick it up. Not yet known whether its key check, its packet or the event stops it. The other click
+  events have not been tried in the game.
+- **Open:** a mod's end-of-client-tick handler fails because the stand-in `Minecraft` has no
+  `gameRenderer` (logged once).
+- Jade, Visuality and Cloth Config start with the other mods; what they draw has not been checked.
+
+## The launcher's Play button starts plain Horizon (24 December 2026)
+
+- Since the launcher's update of 20 December (0.2.111), Play starts the plain nightly for an instance
+  set to a Copperbrew build, in its window and with `play --instance`; `--version` still works. The
+  cause is in the launcher, whose source is not in the Horizon repository. `Play test game.bat`
+  (`scripts/test_mods.py --play`) names the build.
 
 ## JEI (Fabric, added to the mixed test game 20 December 2026)
 

@@ -258,7 +258,7 @@ fn route(request: &Value) -> Route {
         return Route::One(0);
     }
     match request["op"].as_str().unwrap_or_default() {
-        "world" | "rules" | "save" | "tick" | "creatures" => return Route::All,
+        "world" | "rules" | "save" | "tick" | "creatures" | "server_end" => return Route::All,
         // Input waiting in the queue goes to the screen it was meant for, even if another
         // loader's screen opened since.
         "render" | "input" => {
@@ -461,7 +461,8 @@ impl Link {
     }
 
     fn send(&mut self, message: &Value) -> Option<()> {
-        writeln!(self.to, "{message}").ok()?;
+        // One write: formatted straight into the pipe, each of a section's 4096 numbers is its own.
+        self.to.write_all(format!("{message}\n").as_bytes()).ok()?;
         self.to.flush().ok()
     }
 
@@ -775,6 +776,15 @@ impl Blocks for ServerBlocks<'_> {
         let host = &mut *self.0;
         let level = host.level(self.1)?;
         level.block_state(host, pos).and_then(|s| host.block_state_string(s))
+    }
+
+    fn state(&mut self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
+        let host = &mut *self.0;
+        host.level(self.1)?.block_state(host, pos)
+    }
+
+    fn name(&mut self, state: mod_api::BlockState) -> Option<String> {
+        self.0.block_state_string(state)
     }
 
     fn light(&mut self, pos: [i32; 3]) -> Option<(i32, i32)> {
@@ -2135,6 +2145,35 @@ fn slow_client_call(request: &Value, started: std::time::Instant) {
 /// Java, not once a frame.
 static SCREEN_TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// A player's click on a block or an entity, told to every loader's mods before the game acts on
+/// it, until one answers it (anything but `Pass`).
+fn clicked(host: &mut dyn ServerHost, player: PlayerRef, mut request: Value) -> Option<InteractionResult> {
+    let dimension = player_dimension(host, player);
+    request["op"] = json!("click");
+    request["dim"] = json!(dimension);
+    for g in 0..group_count() {
+        request["player"] = player_json(host, player);
+        let Some(answer) = call_group(host, &dimension, g, &request) else { continue };
+        creatures::apply_entity_changes(host, &answer);
+        if let Some(result) = interaction_result(&answer).filter(|r| *r != InteractionResult::Pass) {
+            return Some(result);
+        }
+    }
+    None
+}
+
+/// [`clicked`] on an entity: Horizon's, with its saved data.
+fn clicked_entity(host: &mut dyn ServerHost, player: PlayerRef, id: i32, mut request: Value) -> Option<InteractionResult> {
+    let entity = host.entity(u32::try_from(id).ok()?)?;
+    let kind = entity.kind(host)?.id(host);
+    if kind == "minecraft:player" {
+        return None;
+    }
+    let nbt = entity.nbt(host)?;
+    request["entity"] = json!({ "id": id, "type": kind, "nbt": creatures::json_of(&mod_api::Tag::Compound(nbt)) });
+    clicked(host, player, request)
+}
+
 #[derive(Default)]
 struct Mod;
 
@@ -2208,6 +2247,14 @@ impl Hooks for Mod {
             if !waiting.is_empty() {
                 deliver(host, &Value::Array(waiting));
             }
+        }
+    }
+
+    /// Each dimension's own tick just ended, with that level in place: its creatures tick.
+    fn level_tick_post(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::LevelTickPostEvent) {
+        if let mod_api::HostSide::Server(host) = host {
+            let Some(dimension) = event.level.dimension().id(host) else { return };
+            creatures::level_tick(host, &dimension);
         }
     }
 
@@ -2498,12 +2545,60 @@ impl Hooks for Mod {
         call(host, json!({ "op": "save" }));
     }
 
-    /// A player starts breaking a mod's block: the block's own `playerWillDestroy` (a double block
+    /// A player right-clicks any block: the mods' listeners hear it before the block or the item
+    /// does anything, and may answer the click themselves.
+    fn right_click_block(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::RightClickBlockEvent<'_>) -> Flow {
+        let mod_api::HostSide::Server(host) = host else { return Flow::Continue };
+        let click = &event.click;
+        let off = matches!(click.hand, mod_api::client::first_person::Hand::Off);
+        let Some(player) = host.player(click.player) else { return Flow::Continue };
+        let answer = clicked(host, player, json!({
+            "kind": "use_block", "pos": click.pos, "hit": click.hit.point, "face": click.hit.face,
+            "inside": click.hit.inside, "hand": if off { "off" } else { "main" },
+        }));
+        match answer {
+            Some(result) => {
+                *event.cancellation_result = result;
+                Flow::Cancel
+            }
+            None => Flow::Continue,
+        }
+    }
+
+    fn left_click_block(&self, host: &mut dyn ServerHost, event: &mut mod_api::LeftClickBlockEvent) -> Flow {
+        let Some(player) = host.players().acting_player() else { return Flow::Continue };
+        match clicked(host, player, json!({ "kind": "attack_block", "pos": event.pos, "face": event.face })) {
+            Some(_) => Flow::Cancel,
+            None => Flow::Continue,
+        }
+    }
+
+    fn attack_entity(&self, host: &mut dyn ServerHost, event: &mut mod_api::AttackEntityEvent<'_>) -> Flow {
+        let Some(player) = host.players().acting_player() else { return Flow::Continue };
+        match clicked_entity(host, player, event.entity, json!({ "kind": "attack_entity" })) {
+            Some(_) => Flow::Cancel,
+            None => Flow::Continue,
+        }
+    }
+
+    fn entity_interact(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::EntityInteractEvent<'_>) -> Option<InteractionResult> {
+        let mod_api::HostSide::Server(host) = host else { return None };
+        let player = host.players().acting_player()?;
+        let off = matches!(event.hand, mod_api::client::first_person::Hand::Off);
+        clicked_entity(host, player, event.entity, json!({ "kind": "use_entity", "hand": if off { "off" } else { "main" } }))
+    }
+
+    /// A player starts breaking a block: the mods' listeners may keep it. Then a mod's block's own `playerWillDestroy` (a double block
     /// removing its other half) runs before Horizon destroys it.
     fn break_block(&self, host: &mut dyn ServerHost, event: &mut mod_api::BreakBlockEvent<'_>) -> Flow {
         let Some(state) = host.block_state_string(event.state) else {
             return Flow::Continue;
         };
+        if let Some(player) = host.players().acting_player() {
+            if clicked(host, player, json!({ "kind": "break_block", "pos": event.pos })).is_some() {
+                return Flow::Cancel;
+            }
+        }
         let block = state.split('[').next().unwrap_or_default();
         if !BRIDGED.get().is_some_and(|bridged| bridged.contains(block)) {
             return Flow::Continue;

@@ -103,6 +103,16 @@ public final class BridgeCreatures {
         return false;
     }
 
+    /** The mod creature whose body in Horizon has this entity id, or null. */
+    static LivingEntity twin(int body) {
+        for (var e : BODIES.entrySet()) {
+            if (e.getValue() == body) {
+                return TWINS.get(e.getKey());
+            }
+        }
+        return null;
+    }
+
     /**
      * One server tick of the creatures of one dimension: {@code creatures} are the bodies Horizon
      * ticked ({@code id}, {@code uuid}, {@code type}, {@code pos}, {@code rot}, {@code fresh}),

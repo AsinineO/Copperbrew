@@ -73,6 +73,10 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 /// Every dimension: vanilla's and the mods'.
 static DIMENSIONS: OnceLock<Vec<String>> = OnceLock::new();
 
+/// `COPPERBREW_DEBUG_CREATURES`: the log says which bodies join, which tick and where each
+/// dimension's creature tick goes.
+static DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("COPPERBREW_DEBUG_CREATURES").is_some());
+
 /// Every dimension, vanilla's and the mods'.
 pub(crate) fn dimensions() -> &'static [String] {
     DIMENSIONS.get().map(Vec::as_slice).unwrap_or(&[])
@@ -106,6 +110,9 @@ pub(super) fn any() -> bool {
 
 /// A body joins a level: fresh (spawned) or loaded with its chunk.
 pub(super) fn joined(dimension: &str, entity: u32, kind: &str, loaded_from_disk: bool) {
+    if *DEBUG {
+        log(&format!("debug: {kind} {entity} joined {dimension} (creature: {})", is_creature(kind)));
+    }
     if !is_creature(kind) {
         return;
     }
@@ -134,6 +141,10 @@ pub(super) fn tick_instead(entity: u32, kind: &str) -> bool {
     }
     with(|s| {
         if s.dying.contains(&entity) || !s.bodies.contains_key(&entity) {
+            if *DEBUG {
+                log(&format!("debug: {kind} {entity} ticks by Horizon (dying {}, body {})",
+                    s.dying.contains(&entity), s.bodies.contains_key(&entity)));
+            }
             return false;
         }
         s.ticked.push(entity);
@@ -167,26 +178,44 @@ pub(super) fn hurt(entity: u32, damage_type: &str, amount: f32, causing: i32) {
     with(|s| s.hurts.push((entity, damage_type.to_owned(), amount, causing)));
 }
 
-/// The end of a server tick: the twins of the bodies Horizon would have ticked tick, one
-/// request per dimension, and their bodies follow.
+/// Whether a dimension ticked in Java since the server tick began (its first carries the loaders'
+/// server tick start, and [`server_tick`] sends the end).
+static TICKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The end of a server tick, after every level's: the loaders' server tick end.
 pub(super) fn server_tick(host: &mut dyn ServerHost) {
-    let Some((ticked, hurts, gone, mut changed, mut unloaded)) = with(|s| {
-        (std::mem::take(&mut s.ticked), std::mem::take(&mut s.hurts), std::mem::take(&mut s.gone),
-         std::mem::take(&mut s.changed), std::mem::take(&mut s.unloaded))
+    if TICKING.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        super::call(host, json!({ "op": "server_end" }));
+    }
+}
+
+/// The end of `dimension`'s tick, while Horizon has that level in place (it finds an entity by
+/// its number only there): the twins of the bodies Horizon would have ticked tick, in one
+/// request, and their bodies follow. What concerns other dimensions waits for theirs.
+pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
+    let Some((ticked, hurts, gone, changed, unloaded)) = with(|s| {
+        let State { bodies, ticked, hurts, .. } = s;
+        let here = |id: &u32| bodies.get(id).is_some_and(|b| b.dimension == dimension);
+        let mine = ticked.extract_if(.., |id| here(id)).collect::<Vec<_>>();
+        ticked.retain(|id| bodies.contains_key(id));
+        let hit = hurts.extract_if(.., |h| here(&h.0)).collect::<Vec<_>>();
+        hurts.retain(|h| bodies.contains_key(&h.0));
+        (mine, hit, s.gone.remove(dimension).unwrap_or_default(),
+         s.changed.remove(dimension).unwrap_or_default(), s.unloaded.remove(dimension).unwrap_or_default())
     }) else {
         return;
     };
-    let mut by_dimension: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut creatures: Vec<Value> = Vec::new();
     for id in &ticked {
         let Some(entity) = host.entity(*id) else { continue };
         let (Some(pos), Some(rot)) = (entity.position(host), entity.rotation(host)) else { continue };
         let Some(uuid) = entity.uuid(host).map(uuid_string) else { continue };
-        let Some((dimension, kind, fresh, starting)) = with(|s| {
+        let Some((kind, fresh, starting)) = with(|s| {
             let body = s.bodies.get_mut(id)?;
             body.uuid = Some(uuid.clone());
             let fresh = std::mem::replace(&mut body.fresh, false);
             let starting = !std::mem::replace(&mut body.started, true);
-            Some((body.dimension.clone(), body.kind.clone(), fresh, starting))
+            Some((body.kind.clone(), fresh, starting))
         })
         .flatten() else {
             continue;
@@ -201,70 +230,67 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
                 }
             }
         }
-        by_dimension.entry(dimension).or_default().push(entry);
+        creatures.push(entry);
     }
-    let mut hurts_by_dimension: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut hits: Vec<Value> = Vec::new();
     for (id, damage_type, amount, causing) in hurts {
-        let Some((dimension, Some(uuid))) = with(|s| s.bodies.get(&id).map(|b| (b.dimension.clone(), b.uuid.clone()))).flatten() else {
-            continue;
-        };
+        let Some(Some(uuid)) = with(|s| s.bodies.get(&id).and_then(|b| b.uuid.clone())) else { continue };
         let attacker = (causing != 0)
             .then(|| host.entity(causing as u32))
             .flatten()
             .and_then(|e| e.uuid(host))
             .map(uuid_string);
-        hurts_by_dimension.entry(dimension).or_default().push(json!({
-            "uuid": uuid, "type": damage_type, "amount": amount, "attacker": attacker,
-        }));
+        hits.push(json!({ "uuid": uuid, "type": damage_type, "amount": amount, "attacker": attacker }));
     }
-    // Each dimension with creatures or players ticks in Java: its creatures, and the loaders' tick
+    if *DEBUG {
+        static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 101 == 0 {
+            log(&format!("debug: creature tick: {dimension}: {} bodies ticked, {} sent", ticked.len(), creatures.len()));
+        }
+    }
+    // A dimension with creatures or players ticks in Java: its creatures, and the loaders' tick
     // events (server, level, player) the mods listen to.
-    let mut dimensions: Vec<String> = Vec::new();
-    for d in DIMENSIONS.get().into_iter().flatten() {
-        let has_players = host.level(d).and_then(|l| l.online_players(host)).is_some_and(|p| !p.is_empty());
-        if has_players || by_dimension.contains_key(d) || gone.contains_key(d) {
-            dimensions.push(d.clone());
-        }
-    }
-    for d in by_dimension.keys().chain(gone.keys()) {
-        if !dimensions.contains(d) {
-            dimensions.push(d.clone());
-        }
-    }
-    let count = dimensions.len();
-    for (index, dimension) in dimensions.into_iter().enumerate() {
-        let online = host.level(&dimension).and_then(|level| level.online_players(host)).unwrap_or_default();
-        let entities = near(host, &dimension, &online);
-        let players: Vec<Value> = online.into_iter().map(|p| super::player_json(host, p)).collect();
-        let request = json!({
-            "op": "creatures", "dim": dimension, "players": players,
-            "creatures": by_dimension.remove(&dimension).unwrap_or_default(),
-            "hurts": hurts_by_dimension.remove(&dimension).unwrap_or_default(),
-            "gone": gone.get(&dimension).cloned().unwrap_or_default(),
-            "changed": changed.remove(&dimension).map(|c| c.into_iter().collect::<Vec<_>>()).unwrap_or_default(),
-            "unloaded": unloaded.remove(&dimension).unwrap_or_default(),
-            "world_seed": host.level(&dimension).and_then(|l| l.seed(host)),
-            "entities": entities,
-            "server_start": index == 0,
-            "server_end": index + 1 == count,
-            "made_block_entities": if index == 0 { super::drawn::take_made() } else { Vec::new() },
+    let online = host.level(dimension).and_then(|level| level.online_players(host)).unwrap_or_default();
+    if online.is_empty() && creatures.is_empty() && gone.is_empty() {
+        // Nothing to run: what changed is kept for the dimension's next tick in Java.
+        with(|s| {
+            s.changed.entry(dimension.to_owned()).or_default().extend(changed);
+            s.unloaded.entry(dimension.to_owned()).or_default().extend(unloaded);
         });
-        let started = std::time::Instant::now();
-        let Some(answer) = call_in(host, &dimension, request) else { continue };
-        report(&answer, started.elapsed());
-        super::drawn::learn(&answer);
-        for c in answer["creatures"].as_array().into_iter().flatten() {
-            let Some(entity) = c["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
-            follow(host, entity, c);
-        }
-        for e in answer["entities"].as_array().into_iter().flatten() {
-            let Some(entity) = e["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
-            if e["gone"].as_bool() == Some(true) {
-                entity.discard(host);
-            } else if let Some(mod_api::Tag::Compound(changed)) = e.get("nbt").map(tag) {
-                if !entity.merge_nbt(host, changed) {
-                    log("a mod's change to one of Horizon's entities could not be applied");
-                }
+        return;
+    }
+    let first = !TICKING.swap(true, std::sync::atomic::Ordering::Relaxed);
+    let entities = near(host, dimension, &online);
+    let players: Vec<Value> = online.into_iter().map(|p| super::player_json(host, p)).collect();
+    let request = json!({
+        "op": "creatures", "dim": dimension, "players": players,
+        "creatures": creatures, "hurts": hits, "gone": gone,
+        "changed": changed.into_iter().collect::<Vec<_>>(), "unloaded": unloaded,
+        "world_seed": host.level(dimension).and_then(|l| l.seed(host)),
+        "entities": entities,
+        "server_start": first,
+        "made_block_entities": if first { super::drawn::take_made() } else { Vec::new() },
+    });
+    let started = std::time::Instant::now();
+    let Some(answer) = call_in(host, dimension, request) else { return };
+    report(&answer, started.elapsed());
+    super::drawn::learn(&answer);
+    for c in answer["creatures"].as_array().into_iter().flatten() {
+        let Some(entity) = c["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
+        follow(host, entity, c);
+    }
+    apply_entity_changes(host, &answer);
+}
+
+/// What the mods' code changed on Horizon's own entities, or removed (see `near`).
+pub(super) fn apply_entity_changes(host: &mut dyn ServerHost, answer: &Value) {
+    for e in answer["entities"].as_array().into_iter().flatten() {
+        let Some(entity) = e["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
+        if e["gone"].as_bool() == Some(true) {
+            entity.discard(host);
+        } else if let Some(mod_api::Tag::Compound(changed)) = e.get("nbt").map(tag) {
+            if !entity.merge_nbt(host, changed) {
+                log("a mod's change to one of Horizon's entities could not be applied");
             }
         }
     }

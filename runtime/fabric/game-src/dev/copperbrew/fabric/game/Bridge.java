@@ -120,6 +120,7 @@ public final class Bridge {
                 case "placed" -> placed(request, done);
                 case "use" -> use(request, done);
                 case "use_item" -> useItem(request, done);
+                case "click" -> click(request, done);
                 case "bonemeal_target" -> bonemealTarget(request, done);
                 case "bonemeal_success" -> bonemealSuccess(request, done);
                 case "bonemeal" -> bonemeal(request, done);
@@ -128,6 +129,15 @@ public final class Bridge {
                 case "structure" -> BridgeDimensions.structure(request, done);
                 case "piece" -> piece(request, done);
                 case "creatures" -> creatures(request, done);
+                case "server_end" -> {
+                    // Every level has ticked: the end of the server's tick.
+                    quiet = true;
+                    try {
+                        BridgeTicks.serverEnd(server);
+                    } finally {
+                        quiet = false;
+                    }
+                }
                 case "portal" -> portal(request, done);
                 case "biomes" -> BridgeDimensions.biomes(request, done);
                 case "world" -> {
@@ -354,6 +364,47 @@ public final class Bridge {
         }
     }
 
+    /**
+     * A player clicks a block or an entity, vanilla's or a mod's, before the game acts on it: the
+     * loaders' events hear it, and an answer other than pass is the click's. A clicked entity is
+     * Horizon's, loaded from its saved data; what the mods change on it goes back.
+     */
+    private void click(JsonObject request, JsonObject done) {
+        BridgePlayer player = player(request);
+        var hand = request.has("hand") && "off".equals(request.get("hand").getAsString())
+                ? net.minecraft.world.InteractionHand.OFF_HAND : net.minecraft.world.InteractionHand.MAIN_HAND;
+        String kind = request.get("kind").getAsString();
+        if (request.has("entity")) {
+            JsonArray one = new JsonArray();
+            one.add(request.get("entity"));
+            BridgeCreatures.enter(java.util.List.of(player));
+            BridgeNeighbours.load(level, one);
+            try {
+                var id = request.getAsJsonObject("entity").get("id").getAsInt();
+                net.minecraft.world.entity.Entity entity = BridgeCreatures.twin(id);
+                if (entity == null && !BridgeNeighbours.all().isEmpty()) {
+                    entity = BridgeNeighbours.all().get(0);
+                }
+                if (entity != null) {
+                    done.addProperty("result", resultName("attack_entity".equals(kind)
+                            ? BridgeClicks.attackEntity(player, level, entity) : BridgeClicks.useEntity(player, level, hand, entity)));
+                    done.add("entities", BridgeNeighbours.changes());
+                }
+            } finally {
+                BridgeNeighbours.clear();
+                BridgeCreatures.enter(java.util.List.of());
+            }
+            return;
+        }
+        BlockPos pos = pos(request.getAsJsonArray("pos"));
+        BlockHitResult hit = hit(request, pos);
+        done.addProperty("result", resultName(switch (kind) {
+            case "attack_block" -> BridgeClicks.attackBlock(player, level, pos, hit.getDirection());
+            case "break_block" -> BridgeClicks.breakBlock(player, level, pos, level.getBlockState(pos));
+            default -> BridgeClicks.useBlock(player, level, hand, hit);
+        }));
+    }
+
     /** Where the player clicked ({@code hit}, {@code face}, {@code inside}), or the top's centre. */
     static BlockHitResult hit(JsonObject request, BlockPos pos) {
         var point = net.minecraft.world.phys.Vec3.atCenterOf(pos);
@@ -386,7 +437,7 @@ public final class Bridge {
     }
 
     /** Requests about a block a player acts on, which carry the player's dimension. */
-    private static final java.util.Set<String> PLAYER_BLOCK_OPS = java.util.Set.of("placed", "use", "use_item", "will_destroy");
+    private static final java.util.Set<String> PLAYER_BLOCK_OPS = java.util.Set.of("placed", "use", "use_item", "will_destroy", "click");
 
     private static final boolean DEBUG_USE = Boolean.getBoolean("copperbrew.debug.use");
 
@@ -528,7 +579,6 @@ public final class Bridge {
             // The tick as Minecraft's server runs it: the server's tick around the levels', each
             // level's around its world, each player's around the player.
             boolean first = request.has("server_start") && request.get("server_start").getAsBoolean();
-            boolean last = request.has("server_end") && request.get("server_end").getAsBoolean();
             if (first) {
                 BridgeTicks.serverStart(server);
             }
@@ -555,8 +605,8 @@ public final class Bridge {
                 BridgeTicks.playerEnd(p);
             }
             BridgeTicks.levelEnd(level);
-            if (last) {
-                BridgeTicks.serverEnd(server);
+            if (client != null && here.contains(client.serverPlayer())) {
+                BridgeTicks.client(net.minecraft.client.Minecraft.getInstance());
             }
             done.add("entities", BridgeNeighbours.changes());
         } finally {
