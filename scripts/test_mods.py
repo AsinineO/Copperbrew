@@ -62,7 +62,8 @@ want to test (keep a copy elsewhere if you want them later). Then:
 
 1. Close the game if it is open.
 2. Double-click "Build test game.bat". It takes about 10 to 20 minutes and says what it did.
-3. Open the Horizon launcher, pick the instance copperbrew-test and press Play.
+3. Double-click "Play test game.bat". Do not use the launcher's own Play button for this: since its
+   update of 20 December 2026 it starts plain Horizon, without the mods.
 
 Mods often need other mods (a library, Fabric API, Balm, GlitchCore...): put those here too.
 The first start after a change is slower, because the Fabric mods' patches are worked out again.
@@ -70,7 +71,7 @@ The first start after a change is slower, because the Fabric mods' patches are w
 
 BAT = """@echo off
 cd /d "%~dp0"
-python "{script}"
+python "{script}"{args}
 pause
 """
 
@@ -123,13 +124,24 @@ def setup():
                 shutil.copy2(src, DROP / name)
                 copied += 1
     (DROP / "README.txt").write_text(README, encoding="utf-8")
-    (DROP / "Build test game.bat").write_text(BAT.format(script=Path(__file__).resolve()), encoding="utf-8")
+    (DROP / "Build test game.bat").write_text(BAT.format(script=Path(__file__).resolve(), args=""), encoding="utf-8")
+    (DROP / "Play test game.bat").write_text(BAT.format(script=Path(__file__).resolve(), args=" --play"), encoding="utf-8")
     say(f"{DROP}: ready ({copied} jars copied from jars/)")
 
 
 def game_running():
     out = subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower()
     return "horizon-client" in out
+
+
+def play():
+    """Starts the test instance on its Copperbrew build, named outright: the launcher's Play ignores it."""
+    instances = json.loads((APPDATA / "horizon-launcher" / "instances.json").read_text(encoding="utf-8"))
+    version = instances["instances"].get(INSTANCE.name, {}).get("version") or ""
+    if not version.startswith("native-"):
+        say('There is no Copperbrew build to play yet. Run "Build test game.bat" first.'); sys.exit(1)
+    say(f"Starting {version} (the first start after a build takes a minute or two)")
+    sys.exit(subprocess.run([str(LAUNCHER), "play", "--instance", INSTANCE.name, "--version", version]).returncode)
 
 
 def run_export(command, cwd, export, label):
@@ -158,7 +170,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--setup", action="store_true", help="make the folder, with the mods tested so far")
     ap.add_argument("--no-native", action="store_true", help="skip the bridge build (Java side only)")
+    ap.add_argument("--play", action="store_true", help="start the test game on its Copperbrew build")
     args = ap.parse_args()
+    if args.play:
+        play()
     if args.setup or not DROP.exists():
         setup()
         if args.setup:
@@ -252,7 +267,7 @@ def main():
                                stdout=f, stderr=subprocess.STDOUT)
         if r.returncode:
             say(f"  the bridge build failed; see {log}"); sys.exit(1)
-    say("Done. Open the Horizon launcher, pick the instance copperbrew-test and press Play.")
+    say('Done. Double-click "Play test game.bat" to play it (not the launcher\'s Play button).')
 
 
 if __name__ == "__main__":
