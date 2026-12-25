@@ -89,7 +89,8 @@ def main():
         # The game side shared with the Fabric front end (the Horizon export and the bridge), but for
         # the files that speak to Fabric's own API.
         shared = [p for p in (HERE.parent / "fabric" / "game-src").rglob("*.java") if p.name not in FABRIC_ONLY]
-        sources = sorted(str(p) for p in [*(HERE / "game-src").rglob("*.java"), *shared])
+        sources = sorted(str(p) for p in [*(HERE / "game-src").rglob("*.java"), *shared,
+                                          *(HERE.parent / "translate" / "compat").rglob("*.java")])
         javac(sources, game_cp, classes)
         manifest = Path(classes) / "MANIFEST.MF"
         manifest.write_text("Manifest-Version: 1.0\nFMLModType: GAMELIBRARY\nAutomatic-Module-Name: copperbrew.neoforge.game\n")

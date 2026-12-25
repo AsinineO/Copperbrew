@@ -95,8 +95,7 @@ public final class BridgeClient {
         StandInSounds sounds = Allocate.instance(StandInSounds.class);
         sounds.client = this;
         set(Minecraft.class, minecraft, "soundManager", sounds);
-        StandInHud hud = Allocate.instance(StandInHud.class);
-        set(Gui.class, gui, "hud", hud);
+        set(Gui.class, gui, "hud", Allocate.instance(StandInHud.class));
         try {
             set(Gui.class, gui, "screenLayers", new java.util.Stack<>());
         } catch (NoSuchFieldException absent) {
@@ -105,6 +104,8 @@ public final class BridgeClient {
         com.mojang.blaze3d.platform.Window window = Allocate.instance(com.mojang.blaze3d.platform.Window.class);
         set(Minecraft.class, minecraft, "window", window);
         set(Minecraft.class, minecraft, "gameDirectory", new java.io.File(System.getProperty("copperbrew.gameDir", ".")));
+        // For mods that add packs of their own: nobody asks it for them yet.
+        set(Minecraft.class, minecraft, "resourcePackRepository", new net.minecraft.server.packs.repository.PackRepository());
         set(Minecraft.class, minecraft, "levelExtractor", Allocate.instance(StandInExtractor.class));
         set(ClientLevel.class, clientLevel, "levelExtractor", minecraft.levelExtractor);
         set(ClientLevel.class, clientLevel, "dragonParts", new java.util.ArrayList<>());
@@ -134,8 +135,28 @@ public final class BridgeClient {
         java.io.File optionsFolder = new java.io.File(System.getProperty("copperbrew.bridge.data", "."));
         set(Minecraft.class, minecraft, "options", new net.minecraft.client.Options(minecraft, optionsFolder));
         setFabricAddon(listener);
+        models();
+        set(ClientLevel.class, clientLevel, "connection", listener);
+        set(Minecraft.class, minecraft, "debugEntries", new net.minecraft.client.gui.components.debug.DebugScreenEntryList(
+                optionsFolder, net.minecraft.util.datafix.DataFixers.getDataFixer()));
+        Allocate.fill(clientLevel);
+        Allocate.fill(listener);
+        BridgeClientReload.runOnce(); // mods' overlays read what they loaded from the first frame
+        try {
+            // Minecraft's own constructor, with what the mods' hooks add to it: it needs the options.
+            set(Gui.class, gui, "hud", new StandInHud(minecraft));
+        } catch (RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: the HUD's stand-in was not constructed: " + e);
+        }
         resize(width, height);
         fireClientStarted();
+    }
+
+    /** The creatures' model shapes, which mods bake their own renderers from: once their layers are registered. */
+    static void models() throws ReflectiveOperationException {
+        var models = Allocate.instance(net.minecraft.client.resources.model.ModelManager.class);
+        set(net.minecraft.client.resources.model.ModelManager.class, models, "entityModelSet", net.minecraft.client.model.geom.EntityModelSet.vanilla());
+        set(Minecraft.class, Minecraft.getInstance(), "modelManager", models);
     }
 
     /**
@@ -288,14 +309,25 @@ public final class BridgeClient {
         }
         player.setPosRaw(serverPlayer.getX(), serverPlayer.getY(), serverPlayer.getZ());
         player.tickCount = serverPlayer.tickCount;
+        player.setYRot(serverPlayer.getYRot());
+        player.setXRot(serverPlayer.getXRot());
+        player.setYHeadRot(serverPlayer.getYRot());
+        player.setOldPosAndRot();
+        player.getFoodData().setFoodLevel(serverPlayer.getFoodData().getFoodLevel());
+        player.getFoodData().setSaturation(serverPlayer.getFoodData().getSaturationLevel());
+        player.getActiveEffectsMap().clear();
+        player.getActiveEffectsMap().putAll(serverPlayer.getActiveEffectsMap());
         try {
             set(net.minecraft.client.Camera.class, camera, "level", clientLevel);
             set(net.minecraft.client.Camera.class, camera, "entity", player);
             set(net.minecraft.client.Camera.class, camera, "position", serverPlayer.getEyePosition());
+            set(net.minecraft.client.Camera.class, camera, "yRot", serverPlayer.getYRot());
+            set(net.minecraft.client.Camera.class, camera, "xRot", serverPlayer.getXRot());
             set(net.minecraft.client.Camera.class, camera, "initialized", true);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
+        minecraft.gameMode.setLocalMode(serverPlayer.gameMode());
         player.experienceLevel = serverPlayer.experienceLevel;
         player.experienceProgress = serverPlayer.experienceProgress;
         player.totalExperience = serverPlayer.totalExperience;
@@ -486,6 +518,57 @@ public final class BridgeClient {
         if (screen != null) {
             screen.resize(width, height);
         }
+    }
+
+    /** What the player's crosshair is on, as Horizon's window sees it: a client's {@code hitResult}. */
+    void aim(JsonObject seen) {
+        var eyes = serverPlayer.getEyePosition();
+        var aim = seen.has("aim") ? seen.getAsJsonObject("aim") : null;
+        var entity = aim != null && aim.has("entity") ? clientLevel.getEntity(aim.get("entity").getAsInt()) : null;
+        minecraft.crosshairPickEntity = entity;
+        if (entity != null) {
+            JsonArray at = aim.getAsJsonArray("hit");
+            minecraft.hitResult = new net.minecraft.world.phys.EntityHitResult(entity, new net.minecraft.world.phys.Vec3(
+                    at.get(0).getAsDouble(), at.get(1).getAsDouble(), at.get(2).getAsDouble()));
+        } else if (aim != null && aim.has("pos")) {
+            JsonArray p = aim.getAsJsonArray("pos");
+            minecraft.hitResult = Bridge.hit(aim, new net.minecraft.core.BlockPos(
+                    p.get(0).getAsInt(), p.get(1).getAsInt(), p.get(2).getAsInt()));
+        } else {
+            var end = eyes.add(serverPlayer.getViewVector(1).scale(serverPlayer.blockInteractionRange()));
+            minecraft.hitResult = net.minecraft.world.phys.BlockHitResult.miss(end,
+                    serverPlayer.getDirection(), net.minecraft.core.BlockPos.containing(end));
+        }
+        mirror();
+    }
+
+    /**
+     * What the mods draw over the game: Minecraft's own HUD runs, with every mod's hooks and layers
+     * in it, and {@link BridgeGraphics#modsOnly} keeps the mods' part.
+     * shortcut: a mod that hides part of Minecraft's HUD does not hide Horizon's, until gui_layer_pre asks it.
+     */
+    JsonArray hud(JsonArray size) throws ReflectiveOperationException {
+        int w = size.get(0).getAsInt();
+        int h = size.get(1).getAsInt();
+        if (w != width || h != height) {
+            resize(w, h);
+        }
+        BridgeGraphics graphics = BridgeGraphics.create(this, w, h, -1, -1);
+        graphics.modsOnly = true;
+        try {
+            gui.hud.tick(false);
+            gui.hud.extractRenderState(graphics, minecraft.getDeltaTracker());
+        } catch (RuntimeException | LinkageError e) {
+            graphics.unwind();
+            if (FAILED_FRAMES.add("hud: " + e)) {
+                System.err.println("Copperbrew: the HUD failed partway through drawing: " + e);
+                StackTraceElement[] trace = e.getStackTrace();
+                for (int i = 0; i < Math.min(8, trace.length); i++) {
+                    System.err.println("    at " + trace[i]);
+                }
+            }
+        }
+        return graphics.ops();
     }
 
     /** One frame of the open screen: its draw ops. */
@@ -880,10 +963,8 @@ public final class BridgeClient {
 
     /** The in-game HUD, which the bridge does not draw: Horizon draws its own. */
     static class StandInHud extends net.minecraft.client.gui.Hud {
-        @SuppressWarnings("unused")
-        private StandInHud() {
-            super(null);
-            throw new AssertionError("allocated, never constructed");
+        private StandInHud(Minecraft minecraft) {
+            super(minecraft);
         }
 
         @Override

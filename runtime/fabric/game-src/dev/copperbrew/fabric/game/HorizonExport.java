@@ -115,17 +115,16 @@ public final class HorizonExport {
         net.minecraft.core.HolderLookup.Provider lookup;
         try {
             var lookups = net.minecraft.tags.TagLoader.buildUpdatedLookups(builtIn, tags);
-            RegistryAccess.Frozen world = net.minecraft.resources.RegistryDataLoader
-                    .load(data, lookups, worldRegistryList(), Runnable::run).join();
+            RegistryAccess.Frozen world = load(data, lookups, worldRegistryList(), warnings);
             worldRegistries = world;
             dataLookups = java.util.stream.Stream.concat(lookups.stream(), world.listRegistries()).toList();
             lookup = net.minecraft.core.HolderLookup.Provider.create(
                     java.util.stream.Stream.concat(builtIn.listRegistries(), world.listRegistries()));
             // The reloadable data registries too (block transformers...), which items' components name.
             try {
-                RegistryAccess.Frozen reloadable = net.minecraft.resources.RegistryDataLoader.load(data,
+                RegistryAccess.Frozen reloadable = load(data,
                         java.util.stream.Stream.concat(lookups.stream(), world.listRegistries()).toList(),
-                        net.minecraft.resources.RegistryDataLoader.RELOADABLE_REGISTRIES, Runnable::run).join();
+                        net.minecraft.resources.RegistryDataLoader.RELOADABLE_REGISTRIES, warnings);
                 lookup = net.minecraft.core.HolderLookup.Provider.create(java.util.stream.Stream.of(
                         builtIn.listRegistries(), world.listRegistries(), reloadable.listRegistries()).flatMap(x -> x));
             } catch (RuntimeException | LinkageError e) {
@@ -134,6 +133,7 @@ public final class HorizonExport {
             registries = new RegistryAccess.ImmutableRegistryAccess(
                     java.util.stream.Stream.concat(builtIn.registries(), world.registries())).freeze();
         } catch (RuntimeException | LinkageError e) {
+            e.printStackTrace();
             warnings.add("data registries not loaded from the packs (" + e + "); using vanilla's code-defined ones");
             net.minecraft.core.HolderLookup.Provider vanilla = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
             lookup = net.minecraft.core.HolderLookup.Provider.create(java.util.stream.Stream.concat(
@@ -148,6 +148,71 @@ public final class HorizonExport {
         }
         bound = lookup;
         return lookup;
+    }
+
+    /** What stands in for a broken file that others may name: one that does nothing. */
+    private static final java.util.Map<String, String> NOTHING = java.util.Map.of(
+            "enchantment", "{\"description\":\"\",\"supported_items\":[],\"weight\":1,\"max_level\":1,\"anvil_cost\":0,\"slots\":[],"
+                    + "\"min_cost\":{\"base\":0,\"per_level_above_first\":0},\"max_cost\":{\"base\":0,\"per_level_above_first\":0}}",
+            "loot_table", "{}",
+            "predicate", "{\"type\":\"minecraft:any_of\",\"terms\":[]}",
+            "item_modifier", "{\"type\":\"minecraft:sequence\",\"functions\":[]}",
+            "worldgen/feature", "{\"type\":\"minecraft:no_op\"}",
+            "worldgen/placed_feature", "{\"feature\":{\"type\":\"minecraft:no_op\"},\"placement\":[]}",
+            "worldgen/template_pool", "{\"fallback\":\"minecraft:empty\",\"elements\":[]}",
+            "worldgen/processor_list", "{\"processors\":[]}");
+    private static final java.util.regex.Pattern BROKEN = java.util.regex.Pattern
+            .compile("(?m)^\\s*([a-z0-9_.-]+:[a-z0-9_./-]+?)/([a-z0-9_.-]+:[a-z0-9_./-]+): (.*)$");
+    private static final java.util.regex.Pattern NAMED = java.util.regex.Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
+
+    /**
+     * Minecraft's own loading of data registries, but a file that cannot be read is left out, with a
+     * warning, rather than taking every other mod's with it: the next one below is used, else nothing.
+     */
+    private static RegistryAccess.Frozen load(BridgeResources data, List<net.minecraft.core.HolderLookup.RegistryLookup<?>> lookups,
+            List<net.minecraft.resources.RegistryDataLoader.RegistryData<?>> registries, List<String> warnings) {
+        for (int round = 0;; round++) {
+            try {
+                return net.minecraft.resources.RegistryDataLoader.load(data, lookups, registries, Runnable::run).join();
+            } catch (RuntimeException e) {
+                if (round == 9 || !leaveOut(e, data, warnings)) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private static boolean leaveOut(Throwable e, BridgeResources data, List<String> warnings) {
+        while (e != null && !(e instanceof net.minecraft.ReportedException)) {
+            e = e.getCause();
+        }
+        if (e == null) {
+            return false;
+        }
+        String report = ((net.minecraft.ReportedException) e).getReport().getDetails();
+        boolean some = false;
+        for (var m = BROKEN.matcher(report); m.find();) {
+            if (m.group(1).equals("minecraft:root")) {
+                // Named by others, but there is no such thing.
+                String registry = m.group(2);
+                int list = m.group(3).indexOf(": [");
+                for (var id = NAMED.matcher(list < 0 ? "" : m.group(3).substring(list)); id.find();) {
+                    some |= data.leaveOut(file(registry, id.group()), NOTHING.get(path(registry)), warnings, "missing");
+                }
+            } else {
+                some |= data.leaveOut(file(m.group(1), m.group(2)), NOTHING.get(path(m.group(1))), warnings, m.group(3));
+            }
+        }
+        return some;
+    }
+
+    private static String path(String id) {
+        return id.substring(id.indexOf(':') + 1);
+    }
+
+    private static Identifier file(String registry, String id) {
+        String folder = net.minecraft.core.registries.Registries.elementsDirPath(net.minecraft.resources.ResourceKey.createRegistryKey(Identifier.parse(registry)));
+        return Identifier.parse(id).withPath(p -> folder + "/" + p + ".json");
     }
 
     /** Minecraft's data-defined registries and the mods' own: NeoForge puts those in Minecraft's list, Fabric API keeps a list. */
@@ -445,9 +510,11 @@ public final class HorizonExport {
      */
     static synchronized net.minecraft.core.Registry<net.minecraft.world.level.dimension.LevelStem> levelStems() {
         if (dimensions == null) {
-            bindComponents(new ArrayList<>());
-            dimensions = net.minecraft.resources.RegistryDataLoader.load(new BridgeResources("data"), dataLookups,
-                    net.minecraft.resources.RegistryDataLoader.DIMENSION_REGISTRIES, Runnable::run).join();
+            List<String> warnings = new ArrayList<>();
+            bindComponents(warnings);
+            dimensions = load(new BridgeResources("data"), dataLookups,
+                    net.minecraft.resources.RegistryDataLoader.DIMENSION_REGISTRIES, warnings);
+            warnings.forEach(w -> System.err.println("Copperbrew: " + w));
         }
         return dimensions.lookupOrThrow(net.minecraft.core.registries.Registries.LEVEL_STEM);
     }

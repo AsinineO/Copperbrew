@@ -323,6 +323,79 @@ public class BridgePlayer extends ServerPlayer {
         bridge.tell(this, overlay ? "overlay" : "chat", message);
     }
 
+    /** Health and food as last agreed with Horizon: a difference after a call is the mods' doing. */
+    private float agreedHealth = Float.NaN;
+    private int agreedFood = -1;
+
+    /** Horizon's facing, health, food and effects for the player, before a call. */
+    void body(com.google.gson.JsonObject o) {
+        if (o.get("look") instanceof com.google.gson.JsonArray look) {
+            setYRot(look.get(0).getAsFloat());
+            setXRot(look.get(1).getAsFloat());
+            setYHeadRot(getYRot());
+        }
+        if (o.get("max_health") instanceof com.google.gson.JsonPrimitive most) {
+            getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH).setBaseValue(most.getAsDouble());
+        }
+        if (o.get("health") instanceof com.google.gson.JsonPrimitive health) {
+            setHealth(health.getAsFloat());
+            agreedHealth = getHealth();
+        }
+        if (o.get("food") instanceof com.google.gson.JsonArray food) {
+            getFoodData().setFoodLevel(agreedFood = food.get(0).getAsInt());
+            getFoodData().setSaturation(food.get(1).getAsFloat());
+        }
+        if (o.get("effects") instanceof com.google.gson.JsonArray effects) {
+            var active = getActiveEffectsMap();
+            active.clear();
+            for (var e : effects) {
+                var a = e.getAsJsonArray();
+                net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT.get(net.minecraft.resources.Identifier.parse(a.get(0).getAsString()))
+                        .ifPresent(effect -> active.put(effect, new net.minecraft.world.effect.MobEffectInstance(effect, a.get(1).getAsInt(),
+                                a.get(2).getAsInt(), a.get(3).getAsBoolean(), a.get(4).getAsBoolean(), a.get(5).getAsBoolean())));
+            }
+        }
+    }
+
+    /** After a call: health and food the mods' code changed go to Horizon's player. */
+    void reportVitals() {
+        boolean healed = !Float.isNaN(agreedHealth) && getHealth() != agreedHealth;
+        boolean fed = agreedFood >= 0 && getFoodData().getFoodLevel() != agreedFood;
+        if (healed || fed) {
+            bridge.toPlayer(this, "vitals", o -> {
+                if (healed) o.addProperty("health", agreedHealth = getHealth());
+                if (fed) o.addProperty("food", agreedFood = getFoodData().getFoodLevel());
+            });
+        }
+    }
+
+    /** An effect the mods' code gives the player: Horizon gives it, by its own rules. */
+    @Override
+    public boolean addEffect(net.minecraft.world.effect.MobEffectInstance effect, Entity source) {
+        bridge.toPlayer(this, "effect", o -> {
+            o.addProperty("id", effect.getEffect().unwrapKey().orElseThrow().identifier().toString());
+            o.addProperty("duration", effect.getDuration());
+            o.addProperty("amplifier", effect.getAmplifier());
+            o.addProperty("ambient", effect.isAmbient());
+            o.addProperty("visible", effect.isVisible());
+            o.addProperty("icon", effect.showIcon());
+        });
+        getActiveEffectsMap().put(effect.getEffect(), new net.minecraft.world.effect.MobEffectInstance(effect));
+        return true;
+    }
+
+    @Override
+    public boolean removeEffect(net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect> effect) {
+        if (getActiveEffectsMap().remove(effect) == null) {
+            return false;
+        }
+        bridge.toPlayer(this, "effect", o -> {
+            o.addProperty("id", effect.unwrapKey().orElseThrow().identifier().toString());
+            o.addProperty("gone", true);
+        });
+        return true;
+    }
+
     /** Horizon's experience for the player, before a call. */
     void experience(int level, float progress, int total) {
         experienceLevel = level;

@@ -1,0 +1,1 @@
+net/neoforged/neoforge/registries/DataPackRegistryEvent$NewRegistry net/neoforged/neoforge/registries/NewDatapackRegistryEvent

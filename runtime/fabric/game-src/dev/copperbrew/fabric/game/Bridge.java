@@ -265,6 +265,7 @@ public final class Bridge {
             done.addProperty("save_error", e.toString());
         }
 
+        players.values().forEach(BridgePlayer::reportVitals);
         JsonArray notesOut = new JsonArray();
         notes.forEach(notesOut::add);
         done.add("notes", notesOut);
@@ -549,7 +550,7 @@ public final class Bridge {
      * A server tick of the mods' creatures in one dimension ({@link BridgeCreatures#tick}), with
      * the dimension's players ({@code "players"}, as {@link #player} reads one).
      */
-    private void creatures(JsonObject request, JsonObject done) {
+    private void creatures(JsonObject request, JsonObject done) throws ReflectiveOperationException {
         String dim = request.get("dim").getAsString();
         BridgeDimensions.enter(dim, request.has("world_seed") ? request.get("world_seed").getAsLong() : BridgeLevel.seed);
         java.util.List<BridgePlayer> here = new java.util.ArrayList<>();
@@ -614,7 +615,14 @@ public final class Bridge {
                 if (request.has("keys")) {
                     BridgeKeys.update(request.getAsJsonObject("keys"));
                 }
+                boolean hud = request.has("hud") && request.get("hud").isJsonObject();
+                if (hud) {
+                    client.aim(request.getAsJsonObject("hud"));
+                }
                 BridgeTicks.client(net.minecraft.client.Minecraft.getInstance());
+                if (hud) {
+                    done.add("hud", client.hud(request.getAsJsonObject("hud").getAsJsonArray("size")));
+                }
             }
             done.add("entities", BridgeNeighbours.changes());
         } finally {
@@ -740,6 +748,7 @@ public final class Bridge {
                 : new net.minecraft.world.phys.Vec3(at.get(0).getAsDouble(), at.get(1).getAsDouble(), at.get(2).getAsDouble());
         player.update(position, o.has("sneaking") && o.get("sneaking").getAsBoolean(),
                 o.has("creative") && o.get("creative").getAsBoolean());
+        player.body(o);
         if (o.has("inventory") && o.get("inventory").isJsonArray()) {
             player.applyInventory(o.getAsJsonArray("inventory"));
         }

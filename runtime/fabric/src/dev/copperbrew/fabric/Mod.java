@@ -1,7 +1,9 @@
 package dev.copperbrew.fabric;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -12,26 +14,28 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import net.fabricmc.loader.api.ModContainer;
-import net.fabricmc.loader.api.Version;
-import net.fabricmc.loader.api.metadata.CustomValue;
 import net.fabricmc.loader.api.metadata.ModMetadata;
+import net.fabricmc.loader.api.metadata.ModOrigin;
+import net.fabricmc.loader.impl.metadata.DependencyOverrides;
+import net.fabricmc.loader.impl.metadata.ModMetadataParser;
+import net.fabricmc.loader.impl.metadata.ParseMetadataException;
+import net.fabricmc.loader.impl.metadata.VersionOverrides;
 
 /** One mod: its jar and what its {@code fabric.mod.json} says. */
-final class Mod implements ModContainer, ModMetadata {
+final class Mod implements ModContainer {
     final Path jar;
     final Map<String, Object> json;
     final List<Mod> contained = new ArrayList<>();
     Mod containing;
-    private final String id;
-    private final Version version;
+    private final ModMetadata metadata;
     private FileSystem fileSystem;
 
     @SuppressWarnings("unchecked")
-    Mod(Path jar, String jsonText) {
+    Mod(Path jar, String jsonText) throws ParseMetadataException {
         this.jar = jar;
         this.json = (Map<String, Object>) Json.parse(jsonText);
-        this.id = String.valueOf(json.get("id"));
-        this.version = SimpleVersion.lenient((String) json.get("version"));
+        this.metadata = ModMetadataParser.parseMetadata(new ByteArrayInputStream(jsonText.getBytes(StandardCharsets.UTF_8)),
+                jar.toString(), List.of(), new VersionOverrides(), new DependencyOverrides(jar.resolveSibling("none")), false);
     }
 
     /** The ids this mod's {@code depends} section names. */
@@ -85,7 +89,7 @@ final class Mod implements ModContainer, ModMetadata {
 
     @Override
     public ModMetadata getMetadata() {
-        return this;
+        return metadata;
     }
 
     @Override
@@ -127,70 +131,59 @@ final class Mod implements ModContainer, ModMetadata {
         return new ArrayList<>(contained);
     }
 
-    // ModMetadata
-
     @Override
-    public String getType() {
-        return containing == null ? "fabric" : "builtin";
-    }
-
-    @Override
-    public String getId() {
-        return id;
-    }
-
-    @Override
-    public Version getVersion() {
-        return version;
-    }
-
-    @Override
-    public String getName() {
-        Object n = json.get("name");
-        return n instanceof String s ? s : id;
-    }
-
-    @Override
-    public String getDescription() {
-        Object d = json.get("description");
-        return d instanceof String s ? s : "";
-    }
-
-    @Override
-    public Optional<String> getIconPath(int size) {
-        Object icon = json.get("icon");
-        if (icon instanceof String s) {
-            return Optional.of(s);
-        }
-        if (icon instanceof Map<?, ?> m && !m.isEmpty()) {
-            // The smallest size not below the one asked for, else the largest.
-            String best = null;
-            int bestSize = -1;
-            for (Map.Entry<?, ?> e : m.entrySet()) {
-                int s = Integer.parseInt(String.valueOf(e.getKey()));
-                boolean better = bestSize < size ? s > bestSize : s >= size && s < bestSize;
-                if (best == null || better) {
-                    best = String.valueOf(e.getValue());
-                    bestSize = s;
-                }
+    public ModOrigin getOrigin() {
+        return new ModOrigin() {
+            @Override
+            public Kind getKind() {
+                return containing == null ? Kind.PATH : Kind.NESTED;
             }
-            return Optional.ofNullable(best);
-        }
-        return Optional.empty();
+
+            @Override
+            public List<Path> getPaths() {
+                if (containing != null) {
+                    throw new UnsupportedOperationException("kind NESTED doesn't have paths");
+                }
+                return List.of(jar);
+            }
+
+            @Override
+            public String getParentModId() {
+                if (containing == null) {
+                    throw new UnsupportedOperationException("kind PATH doesn't have a parent mod");
+                }
+                return containing.getId();
+            }
+
+            @Override
+            public String getParentSubLocation() {
+                if (containing == null) {
+                    throw new UnsupportedOperationException("kind PATH doesn't have a parent sub-location");
+                }
+                return "META-INF/jars/" + jar.getFileName();
+            }
+        };
     }
 
     @Override
-    public boolean containsCustomValue(String key) {
-        return json.get("custom") instanceof Map<?, ?> c && c.containsKey(key);
+    @Deprecated
+    public Path getRootPath() {
+        return root();
     }
 
     @Override
-    public CustomValue getCustomValue(String key) {
-        return json.get("custom") instanceof Map<?, ?> c && c.containsKey(key) ? Cv.of(c.get(key)) : null;
+    @Deprecated
+    public Path getPath(String file) {
+        Path root = root();
+        return root == null ? null : root.resolve(file);
+    }
+
+    String getId() {
+        return metadata.getId();
     }
 
     @Override
     public String toString() {
-        return id + " " + version.getFriendlyString();
+        return getId() + " " + metadata.getVersion().getFriendlyString();
     }
 }

@@ -24,6 +24,11 @@ public final class NeoMain {
         // Minecraft's client there, so its stand-ins come first.
         dev.copperbrew.fabric.game.BridgeClient.installEarly();
         ServerModLoader.load(false);
+        try {
+            dev.copperbrew.compat.OldType.settle();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
         // The client's payload handlers (NeoForge's own, such as opening a menu's screen, and the
         // mods' client-only ones), which a client registers when it starts.
         try {

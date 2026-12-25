@@ -53,6 +53,12 @@ public class BridgeServer extends DedicatedServer {
         if (resources != null) {
             set(server, "resources", resources);
         }
+        // The world's settings, as a new world has them.
+        set(server, "worldData", new net.minecraft.world.level.storage.PrimaryLevelData(
+                new net.minecraft.world.level.LevelSettings("world", net.minecraft.world.level.GameType.SURVIVAL,
+                        net.minecraft.world.level.LevelSettings.DifficultySettings.DEFAULT, true,
+                        net.minecraft.world.level.WorldDataConfiguration.DEFAULT),
+                net.minecraft.world.level.storage.PrimaryLevelData.SpecialWorldProperty.NONE, com.mojang.serialization.Lifecycle.stable()));
         server.players = BridgePlayerList.create(bridge, server, folder);
         server.scoreboard = new net.minecraft.server.ServerScoreboard(server);
         server.folder = folder;

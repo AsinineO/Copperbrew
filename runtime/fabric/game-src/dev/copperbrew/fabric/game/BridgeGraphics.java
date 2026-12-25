@@ -110,8 +110,46 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
             pose.add(m.m21);
             o.add("pose", pose);
         }
-        ops.add(o);
+        if (!modsOnly || drawnByMod()) {
+            ops.add(o);
+        }
         return o;
+    }
+
+    /** The HUD: only what mods draw is kept, Horizon draws Minecraft's part itself. */
+    boolean modsOnly;
+
+    private static final String[] NOT_MODS = {"net.minecraft.", "com.mojang.", "java.", "jdk.", "net.fabricmc.",
+            "net.neoforged.", "dev.copperbrew.", "com.llamalad7.", "org.spongepowered."};
+
+    /** Whether the nearest caller that draws for itself is a mod's class, or a mod's hook merged into the HUD. */
+    private static boolean drawnByMod() {
+        return StackWalker.getInstance().walk(frames -> frames.map(f -> owner(f.getClassName(), f.getMethodName()))
+                .filter(java.util.Objects::nonNull).findFirst()).orElse(false);
+    }
+
+    /** Self-check of {@link #owner}: {@code java -ea -cp <this jar>;<Minecraft's classpath> ...BridgeGraphics}. */
+    public static void main(String[] args) {
+        String hud = "net.minecraft.client.gui.Hud";
+        assert !owner(hud, "extractFood") && owner(hud, "handler$zab000$appleskin$onFood");
+        assert owner(hud, "wrapOperation$abc000$fabric-rendering-v1$wrapChat") == null && owner(hud, "lambda$extractChat$0") == null;
+        assert owner("net.minecraft.client.gui.components.ChatComponent", "render") == null;
+        assert owner("snownee.jade.overlay.OverlayRenderer", "lambda$draw$0");
+        System.out.println("ok");
+    }
+
+    /** True for a mod's method, false for the HUD's own, null for helpers either may have called. */
+    static Boolean owner(String type, String method) {
+        // Mixin names a hook it merges "handler$xyz000$modid$name" ("wrapOperation$...", "redirect$...").
+        if (method.indexOf('$') > 0 && !method.startsWith("lambda$") && type.startsWith("net.minecraft.")) {
+            return method.contains("$fabric-") ? null : true;
+        }
+        for (String prefix : NOT_MODS) {
+            if (type.startsWith(prefix)) {
+                return type.equals("net.minecraft.client.gui.Hud") && !method.startsWith("lambda$") ? false : null;
+            }
+        }
+        return true;
     }
 
     private float[] at(float x, float y) {

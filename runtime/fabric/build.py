@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -35,8 +36,9 @@ def mixin_libs():
     maven.fabricmc.net; the front end builds against them and runs with them on the VM's classpath."""
     folder = REPO.parent / "cache" / "mixin-libs"
     libs = sorted(str(p) for p in folder.glob("*.jar"))
-    if not any("sponge-mixin" in p for p in libs) or not any("mixinextras" in p for p in libs):
-        sys.exit(f"Mixin and MixinExtras not found in {folder}")
+    if not any("sponge-mixin" in p for p in libs) or not any("mixinextras" in p for p in libs) \
+            or not any("fabric-loader-" in p for p in libs):
+        sys.exit(f"Mixin, MixinExtras or Fabric Loader not found in {folder}: run scripts/fetch_mixin_libs.py")
     return libs
 
 
@@ -50,6 +52,12 @@ def main():
         if result.returncode != 0:
             sys.exit("javac failed")
         shutil.copytree(HERE / "resources", classes, dirs_exist_ok=True)
+        # Fabric Loader's own classes (Apache-2.0), without its services, which would start it, and
+        # without FabricLoader itself, which is Copperbrew's.
+        with zipfile.ZipFile(next(p for p in libs if "fabric-loader-" in p)) as loader:
+            for name in loader.namelist():
+                if name.startswith(("net/", "LICENSE")) and not (Path(classes) / name).exists():
+                    loader.extract(name, classes)
         out.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run([tool("jar"), "cf", str(out), "-C", classes, "."], check=True)
     print(f"{len(sources)} sources -> {out}")
@@ -63,7 +71,9 @@ def build_game_side(out):
     and loaded by the game class loader, which reads copperbrew-fabric-game.jar beside the front
     end. The compiled classes hold only names from Minecraft, as any mod's classes do."""
     listing = REPO.parent / "cache" / "mc-26.3-classpath.txt"
-    sources = sorted(str(p) for p in (HERE / "game-src").rglob("*.java"))
+    # With the stand-ins that mods translated from an older Minecraft call (runtime/translate).
+    sources = sorted(str(p) for folder in (HERE / "game-src", HERE.parent / "translate" / "compat" / "minecraft")
+                     for p in folder.rglob("*.java"))
     if not listing.exists():
         print(f"game-side classes not built: {listing} not found")
         return

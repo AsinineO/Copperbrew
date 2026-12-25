@@ -42,6 +42,7 @@ mod recipes;
 mod portals;
 mod dimensions;
 mod drawn;
+mod hud;
 mod items;
 
 struct Link {
@@ -1202,6 +1203,11 @@ fn player_json(host: &dyn ServerHost, player: PlayerRef) -> Value {
         "sneaking": player.entity().is_shift_key_down(host).unwrap_or(false),
         "creative": player.is_creative(host).unwrap_or(false),
         "selected": player.selected_slot(host),
+        "look": player.entity().rotation(host),
+        "health": mod_api::LivingRef::new(player.entity()).health(host),
+        "max_health": mod_api::LivingRef::new(player.entity()).max_health(host),
+        "food": player.food(host).map(|f| json!([f.level, f.saturation])),
+        "effects": mod_api::LivingRef::new(player.entity()).effects(host).map(|all| all.iter().map(|e| json!([e.id.id(host), e.duration, e.amplifier, e.ambient, e.visible, e.show_icon])).collect::<Vec<_>>()),
         "xp": player.experience(host).map(|x| json!({ "level": x.level, "progress": x.progress, "total": x.total })),
     });
     if let Some((inventory, hash)) = inventory(host, player, &uuid) {
@@ -1639,6 +1645,27 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
                 // A mod's creature (or the mods' code) hurts the player, as its body.
                 let attacker = item["attacker"].as_str().and_then(parse_uuid).and_then(|u| host.entity_by_uuid(mod_api::EntityUuid(u)));
                 player.entity().hurt(host, item["type"].as_str().unwrap_or("minecraft:generic"), num(&item["amount"]), attacker, attacker);
+                continue;
+            }
+            "vitals" => {
+                // What the mods' code healed, fed or gave as an effect.
+                if let Some(health) = item["health"].as_f64() {
+                    mod_api::LivingRef::new(player.entity()).set_health(host, health as f32);
+                }
+                if let Some(food) = item["food"].as_i64() {
+                    player.set_food_level(host, food as i32);
+                }
+                continue;
+            }
+            "effect" => {
+                let Some(id) = item["id"].as_str().and_then(|id| host.effect_key(id)) else { continue };
+                if item["gone"].as_bool() == Some(true) {
+                    mod_api::LivingRef::new(player.entity()).remove_effect(host, id);
+                } else {
+                    let effect = mod_api::ActiveEffect::new(id, int(&item["duration"]), int(&item["amplifier"]),
+                        item["ambient"].as_bool().unwrap_or(false), item["visible"].as_bool().unwrap_or(true), item["icon"].as_bool().unwrap_or(true));
+                    mod_api::LivingRef::new(player.entity()).add_effect(host, &effect);
+                }
                 continue;
             }
             "xp" => {
@@ -2414,6 +2441,7 @@ impl Hooks for Mod {
         }
         send_input();
         keys::client_tick(host);
+        hud::client_tick(host);
         match SCREEN_WANTED.swap(0, Ordering::Relaxed) {
             SCREEN_OPEN => {
                 if host.mod_screen() != Some(SCREEN) {
@@ -2427,6 +2455,10 @@ impl Hooks for Mod {
             }
             _ => {}
         }
+    }
+
+    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut mod_api::RenderGuiPostEvent<'_>) {
+        hud::draw(host, &mut *event.draw);
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {

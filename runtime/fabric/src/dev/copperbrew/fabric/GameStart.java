@@ -70,6 +70,11 @@ final class GameStart {
      * bootstrap.
      */
     static void afterEntrypoints(boolean mixin) throws ReflectiveOperationException {
+        try {
+            call("dev.copperbrew.compat.OldType", "settle");
+        } catch (ClassNotFoundException e) {
+            // No game side: no translated mods either.
+        }
         if (mixin) {
             // Fabric API's BuiltInRegistriesMixin makes the second createContents() do nothing,
             // so this freezes and validates, as Fabric API's MainMixin does after the entrypoints.

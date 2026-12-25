@@ -1,16 +1,17 @@
 package net.fabricmc.loader.api;
 
+import java.io.File;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
 
 /**
- * Copperbrew's Fabric front end: the loader as mods see it. The methods are those mods call, with
- * Fabric Loader's names and descriptors; {@link dev.copperbrew.fabric.CopperbrewLoader} implements
- * them.
+ * Fabric Loader's own interface with Copperbrew's loader behind it. This one class takes the place
+ * of Fabric Loader's; the rest of its API is the real one ({@code scripts/fetch_mixin_libs.py}).
  */
 public interface FabricLoader {
     static FabricLoader getInstance() {
@@ -20,6 +21,10 @@ public interface FabricLoader {
     <T> List<T> getEntrypoints(String key, Class<T> type);
 
     <T> List<EntrypointContainer<T>> getEntrypointContainers(String key, Class<T> type);
+
+    <T> void invokeEntrypoints(String key, Class<T> type, Consumer<? super T> invoker);
+
+    ObjectShare getObjectShare();
 
     MappingResolver getMappingResolver();
 
@@ -33,11 +38,20 @@ public interface FabricLoader {
 
     EnvType getEnvironmentType();
 
+    String getRawGameVersion();
+
+    @Deprecated
     Object getGameInstance();
 
     Path getGameDir();
 
+    @Deprecated
+    File getGameDirectory();
+
     Path getConfigDir();
+
+    @Deprecated
+    File getConfigDirectory();
 
     String[] getLaunchArguments(boolean sanitize);
 }

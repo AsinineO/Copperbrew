@@ -1,5 +1,6 @@
 package dev.copperbrew.fabric;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
@@ -18,13 +19,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.LanguageAdapter;
+import net.fabricmc.loader.api.LanguageAdapterException;
 import net.fabricmc.loader.api.MappingResolver;
 import net.fabricmc.loader.api.ModContainer;
+import net.fabricmc.loader.api.ObjectShare;
 import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
+import net.fabricmc.loader.impl.metadata.ParseMetadataException;
 
 /**
  * Copperbrew's implementation of {@link FabricLoader}. The Rust side passes the mods as a list file
@@ -39,6 +45,8 @@ public final class CopperbrewLoader implements FabricLoader, MappingResolver {
     private final EnvType side;
     private final Path gameDir;
     private final List<String> warnings = new ArrayList<>();
+    private final Map<String, LanguageAdapter> adapters = new HashMap<>();
+    private final ObjectShare share = share();
 
     private CopperbrewLoader(EnvType side, Path gameDir) {
         this.side = side;
@@ -55,6 +63,16 @@ public final class CopperbrewLoader implements FabricLoader, MappingResolver {
             loader.discover(System.getProperty("copperbrew.fabric.mods"));
         }
         return instance;
+    }
+
+    private static ObjectShare share() {
+        try {
+            var made = Class.forName("net.fabricmc.loader.impl.ObjectShareImpl").getDeclaredConstructor();
+            made.setAccessible(true);
+            return (ObjectShare) made.newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new LinkageError("Fabric Loader's object share", e);
+        }
     }
 
     static void warn(String message) {
@@ -94,7 +112,7 @@ public final class CopperbrewLoader implements FabricLoader, MappingResolver {
             Mod mod;
             try {
                 mod = new Mod(jar, json);
-            } catch (RuntimeException e) {
+            } catch (ParseMetadataException | RuntimeException e) {
                 warn(jar.getFileName() + ": fabric.mod.json: " + e.getMessage());
                 continue;
             }
@@ -120,9 +138,13 @@ public final class CopperbrewLoader implements FabricLoader, MappingResolver {
         for (String[] builtin : new String[][] {{"java", System.getProperty("java.specification.version")},
                 {"fabricloader", "0.19.5"}, {"minecraft", System.getProperty("copperbrew.minecraft", "26.3")}}) {
             if (!mods.containsKey(builtin[0])) {
-                String json = "{\"id\":\"" + builtin[0] + "\",\"version\":\"" + builtin[1] + "\",\"name\":\""
+                String json = "{\"schemaVersion\":1,\"id\":\"" + builtin[0] + "\",\"version\":\"" + builtin[1] + "\",\"name\":\""
                         + builtin[0] + "\"}";
-                mods.put(builtin[0], new Mod(Paths.get(builtin[0]), json));
+                try {
+                    mods.put(builtin[0], new Mod("minecraft".equals(builtin[0]) ? gameJar() : Paths.get(builtin[0]), json));
+                } catch (ParseMetadataException e) {
+                    throw new IllegalStateException(e);
+                }
             }
         }
         // provides: other ids a mod answers to.
@@ -133,6 +155,11 @@ public final class CopperbrewLoader implements FabricLoader, MappingResolver {
                 }
             }
         }
+    }
+
+    /** Minecraft itself, whose data some mods read as they would a mod's: first of what the game runs with. */
+    private static Path gameJar() {
+        return Paths.get(System.getProperty("copperbrew.fabric.classpath", "minecraft").split(java.io.File.pathSeparator)[0]);
     }
 
     /** Every mod's access widener, read into one set of rules. */
@@ -199,15 +226,36 @@ public final class CopperbrewLoader implements FabricLoader, MappingResolver {
         out.add(mod);
     }
 
-    /** Creates the object a definition names: a class, or a class's static field. */
-    static <T> T create(String definition, Class<T> type) throws ReflectiveOperationException {
-        if (definition.indexOf(':') >= 0 && definition.indexOf("::") < 0) {
-            throw new UnsupportedOperationException("language adapter "
-                    + definition.substring(0, definition.indexOf(':')) + " is not supported yet");
-        }
+    /**
+     * Creates the object a definition names: a class, or a class's static field. One with an adapter
+     * ({@code kotlin:some.Entry}, as {@link Mod#entrypoints} writes it) is that adapter's to create.
+     */
+    <T> T create(Mod mod, String definition, Class<T> type) throws ReflectiveOperationException {
         ClassLoader loader = Thread.currentThread().getContextClassLoader();
         if (loader == null) {
             loader = ClassLoader.getSystemClassLoader();
+        }
+        int colon = definition.indexOf(':');
+        if (colon >= 0 && !definition.startsWith("::", colon)) {
+            String name = definition.substring(0, colon);
+            LanguageAdapter adapter = adapters.get(name);
+            if (adapter == null) {
+                for (Mod m : mods.values()) {
+                    if (m.json.get("languageAdapters") instanceof Map<?, ?> all && all.get(name) instanceof String c) {
+                        adapter = (LanguageAdapter) Class.forName(c, true, loader).getDeclaredConstructor().newInstance();
+                        adapters.put(name, adapter);
+                        break;
+                    }
+                }
+            }
+            if (adapter == null) {
+                throw new UnsupportedOperationException("no mod provides the language adapter " + name);
+            }
+            try {
+                return adapter.create(mod, definition.substring(colon + 1), type);
+            } catch (LanguageAdapterException e) {
+                throw new ReflectiveOperationException(e);
+            }
         }
         String className = definition;
         String member = null;
@@ -296,7 +344,7 @@ public final class CopperbrewLoader implements FabricLoader, MappingResolver {
             for (String definition : mod.entrypoints(key)) {
                 T value;
                 try {
-                    value = create(definition, type);
+                    value = create(mod, definition, type);
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                     // Fabric Loader throws here; a missing optional integration should not stop the
                     // others, so Copperbrew reports it and goes on.
@@ -322,6 +370,16 @@ public final class CopperbrewLoader implements FabricLoader, MappingResolver {
             }
         }
         return out;
+    }
+
+    @Override
+    public <T> void invokeEntrypoints(String key, Class<T> type, Consumer<? super T> invoker) {
+        getEntrypoints(key, type).forEach(invoker);
+    }
+
+    @Override
+    public ObjectShare getObjectShare() {
+        return share;
     }
 
     @Override
@@ -355,6 +413,24 @@ public final class CopperbrewLoader implements FabricLoader, MappingResolver {
     }
 
     @Override
+    public String getRawGameVersion() {
+        return mods.get("minecraft").getMetadata().getVersion().getFriendlyString();
+    }
+
+    @Override
+    @Deprecated
+    public File getGameDirectory() {
+        return getGameDir().toFile();
+    }
+
+    @Override
+    @Deprecated
+    public File getConfigDirectory() {
+        return getConfigDir().toFile();
+    }
+
+    @Override
+    @Deprecated
     public Object getGameInstance() {
         return null;
     }

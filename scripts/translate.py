@@ -1,0 +1,153 @@
+"""Mods made for Minecraft 26.1 or 26.2, rewritten so 26.3 can run them (scripts/test_mods.py asks for it).
+
+    python scripts/translate.py OLD-CLASSES.txt NEW-CLASSES.txt SHIMS.jar GONE.jar IN.jar OUT.jar [IN.jar OUT.jar ...]
+
+The code is done by runtime/translate, the data files by old_data.py. The mod's own jar is only
+read. Each classes file is one classpath, jars parted by ';'.
+"""
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+import zipfile
+from pathlib import Path
+
+import old_data
+
+ROOT = Path(__file__).resolve().parents[2]
+TRANSLATE = ROOT / "cache/translate"
+PACKS = ROOT / "cache/version-packs"
+# shortcut: 26.2's mods are compared with 26.1.2 too, give 26.2 its own when a mod of it does not fit
+OLD_GAME, OLD_NEOFORGE = "26.1.2", "26.1.2.130"
+
+
+def get(url):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "mod-downloader/1.0"}), timeout=100).read()
+
+
+def download(url, sha1, dest):
+    if not dest.exists():
+        content = get(url)
+        if hashlib.sha1(content).hexdigest() != sha1:
+            raise SystemExit(f"{url} arrived damaged; try again")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content)
+    return dest
+
+
+def old_game(loader):
+    """The old game's own classes, from Mojang and NeoForge, downloaded the first time."""
+    folder = PACKS / OLD_GAME
+    client = folder / "client.jar"
+    listing = folder / f"{OLD_GAME}.json"
+    if not listing.exists():
+        versions = json.loads(get("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"))["versions"]
+        version = next(v for v in versions if v["id"] == OLD_GAME)
+        download(version["url"], version["sha1"], listing)
+    version = json.loads(listing.read_text(encoding="utf-8"))
+    download(version["downloads"]["client"]["url"], version["downloads"]["client"]["sha1"], client)
+    # Mojang's own libraries changed with the game.
+    artifacts = [l["downloads"]["artifact"] for l in version["libraries"] if re.match(r"com\.mojang:(authlib|brigadier|datafixerupper):[^:]*$", l["name"])]
+    game = [client, *(download(a["url"], a["sha1"], folder / "libraries" / Path(a["path"]).name) for a in artifacts)]
+    if loader != "neoforge":
+        return game
+    url = f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{OLD_NEOFORGE}/neoforge-{OLD_NEOFORGE}-universal.jar"
+    universal = folder / "neoforge-universal.jar"
+    return [*game, universal if universal.exists() else download(url, get(url + ".sha1").decode().strip(), universal)]
+
+
+def holds(entry, now):
+    """Whether a pack's overlay is for the version `now`, (major, minor)."""
+    low, high = entry.get("min_format"), entry.get("max_format")
+    if low is None or high is None:
+        formats = entry.get("formats", 0)
+        if isinstance(formats, dict):
+            formats = [formats["min_inclusive"], formats["max_inclusive"]]
+        low, high = formats if isinstance(formats, list) else (formats, formats)
+    ends = lambda v, rest: (tuple(v) + (rest,))[:2] if isinstance(v, list) else (v, rest)
+    return ends(low, 0) <= now <= ends(high, float("inf"))
+
+
+def overlays(jar, version):
+    """A pack may keep files for some versions of the game in folders of their own. The files the old game
+    would have used, by the name they stand for, and the pack descriptions without those folders."""
+    files, names = {}, jar.namelist()
+    for meta in (n for n in names if n.rpartition("/")[2] == "pack.mcmeta"):
+        try:
+            pack = json.loads(jar.read(meta).decode("utf-8-sig"))
+            entries = pack.pop("overlays", {}).get("entries", [])
+            for entry in entries:
+                for kind in ("data", "assets"):
+                    if holds(entry, version[kind]):
+                        folder = meta[:-len("pack.mcmeta")] + entry["directory"] + "/"
+                        files.update({n.replace(folder, meta[:-len("pack.mcmeta")], 1): jar.read(n) for n in names
+                                      if n.startswith(folder + kind + "/") and not n.endswith("/")})
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            print(f"  {meta} stays as it is: {e!r}")
+            continue
+        if entries:
+            files[meta] = json.dumps(pack).encode()
+    return files
+
+
+def data(jar, version):
+    """The bytes of a jar, with its data files and those of the jars in it in 26.3's formats."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(jar)) as a, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as b:
+        instead = overlays(a, version)
+        for name in dict.fromkeys([*a.namelist(), *instead]):
+            content = instead[name] if name in instead else a.read(name)
+            if name.endswith(".jar"):
+                content = data(content, version)
+            elif name.endswith(".json") and "data/" in name:
+                try:
+                    name, value = old_data.convert(name, json.loads(content.decode("utf-8-sig")))
+                    content = json.dumps(value, ensure_ascii=False).encode()
+                except (ValueError, KeyError, TypeError, AttributeError) as e:  # the game says what is wrong with it
+                    print(f"  {name} stays as it is: {e!r}")
+            b.writestr(name, content)
+    return out.getvalue()
+
+
+def translate(java, old, new, shims, gone, jars):
+    """Rewrite each (in, out) of `jars`, mods for one old version, together."""
+    libraries = (TRANSLATE / "libraries.txt").read_text().strip()
+    subprocess.run([str(java), "-cp", os.pathsep.join([str(TRANSLATE / "translate.jar"), libraries]), "dev.copperbrew.translate.Translator",
+                    str(old), str(new), str(shims), str(gone), *(str(p) for pair in jars for p in pair)], check=True)
+    # Minecraft's own jar comes first in each list.
+    clients = [zipfile.ZipFile(Path(listed).read_text(encoding="utf-8").strip().split(";")[0]) for listed in (old, new)]
+    old_data.learn(*clients)
+    pack = json.loads(clients[0].read("version.json"))["pack_version"]
+    version = {"data": (pack["data_major"], pack["data_minor"]), "assets": (pack["resource_major"], pack["resource_minor"])}
+    for _, out in jars:
+        Path(out).write_bytes(data(Path(out).read_bytes(), version))
+
+
+def translated(jars, loader, java, old, new, out):
+    """`jars`, mods of one loader for the old game, rewritten into the folder `out` under their own names, and
+    the library of old classes they share. `old` and `new` list the libraries of each game besides Minecraft.
+    Done again only when a jar or the translator changed."""
+    out.mkdir(parents=True, exist_ok=True)
+    gone = out / f"copperbrew-old-classes-{loader}.jar"
+    made = [TRANSLATE / "translate.jar", TRANSLATE / f"shims-{loader}.jar", Path(__file__), Path(old_data.__file__), *old]
+    stamp = json.dumps([[str(p), p.stat().st_size, p.stat().st_mtime] for p in [*made, *jars]])
+    record = out / f"{loader}.json"
+    pairs = [(jar, out / jar.name) for jar in jars]
+    if not (record.exists() and record.read_text(encoding="utf-8") == stamp and all(p.exists() for p in (gone, *(b for _, b in pairs)))):
+        lists = [out / f"{loader}-{side}.txt" for side in ("old", "new")]
+        for listed, content in zip(lists, (old_game(loader) + old, new)):
+            listed.write_text(os.pathsep.join(map(str, content)), encoding="utf-8")
+        translate(java, *lists, TRANSLATE / f"shims-{loader}.jar", gone, pairs)
+        record.write_text(stamp, encoding="utf-8")
+    return [b for _, b in pairs], gone
+
+
+if __name__ == "__main__":
+    assert holds({"min_format": [101, 1], "max_format": 101}, (101, 1)) and holds({"formats": [71, 101]}, (101, 1))
+    assert not holds({"min_format": 107, "max_format": 150}, (101, 1)) and not holds({"formats": 48}, (101, 1))
+    a = sys.argv[1:]
+    translate("java", *a[:4], list(zip(a[4::2], a[5::2])))

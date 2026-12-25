@@ -115,10 +115,10 @@ public final class Launch {
             describe(e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e, report);
         }
         String sideKey = loader.getEnvironmentType() == EnvType.SERVER ? "server" : "client";
+        if (sideKey.equals("client")) {
+            GameStart.beforeClientEntrypoints(); // a client is there for the main ones too
+        }
         for (String key : new String[] {"main", sideKey}) {
-            if (key.equals("client")) {
-                GameStart.beforeClientEntrypoints();
-            }
             for (Mod mod : order) {
                 for (String definition : mod.entrypoints(key)) {
                     runOne(key, mod, definition, report, counts);
@@ -175,9 +175,9 @@ public final class Launch {
         long t = System.nanoTime();
         try {
             switch (key) {
-                case "main" -> CopperbrewLoader.create(definition, ModInitializer.class).onInitialize();
-                case "client" -> CopperbrewLoader.create(definition, ClientModInitializer.class).onInitializeClient();
-                default -> CopperbrewLoader.create(definition, DedicatedServerModInitializer.class).onInitializeServer();
+                case "main" -> CopperbrewLoader.instance().create(mod, definition, ModInitializer.class).onInitialize();
+                case "client" -> CopperbrewLoader.instance().create(mod, definition, ClientModInitializer.class).onInitializeClient();
+                default -> CopperbrewLoader.instance().create(mod, definition, DedicatedServerModInitializer.class).onInitializeServer();
             }
             counts[0]++;
             report.append(String.format("ok      %-6s %-24s %s (%d ms)%n", key, mod.getId(), definition,

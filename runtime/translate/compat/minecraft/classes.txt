@@ -1,0 +1,13 @@
+net/minecraft/world/item/SignItem net/minecraft/world/item/StandingAndWallBlockItem
+net/minecraft/world/item/HangingSignItem net/minecraft/world/item/StandingAndWallBlockItem
+net/minecraft/world/level/levelgen/feature/ConfiguredFeature net/minecraft/world/level/levelgen/feature/Feature
+net/minecraft/world/level/levelgen/feature/stateproviders/BlockStateProviderType dev/copperbrew/compat/OldType$StateProvider
+net/minecraft/world/level/levelgen/placement/PlacementModifierType dev/copperbrew/compat/OldType$Modifier
+net/minecraft/world/level/levelgen/structure/placement/StructurePlacementType dev/copperbrew/compat/OldType$Placement
+net/minecraft/world/level/levelgen/structure/templatesystem/StructureProcessorType dev/copperbrew/compat/OldType$Processor
+net/minecraft/world/level/levelgen/feature/FeaturePlaceContext dev/copperbrew/compat/FeaturePlaceContext
+net/minecraft/world/level/levelgen/feature/configurations/FeatureConfiguration dev/copperbrew/compat/FeatureConfiguration
+net/minecraft/world/level/levelgen/feature/configurations/NoneFeatureConfiguration dev/copperbrew/compat/NoneFeatureConfiguration
+extends net/minecraft/world/level/levelgen/feature/Feature dev/copperbrew/compat/OldFeature
+extends net/minecraft/world/level/levelgen/placement/PlacementModifier dev/copperbrew/compat/OldPlacementModifier
+extends net/minecraft/world/level/levelgen/structure/templatesystem/StructureProcessor dev/copperbrew/compat/OldStructureProcessor

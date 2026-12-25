@@ -1,11 +1,11 @@
 """Downloads the libraries Copperbrew's Fabric front end runs mods' mixins with: Fabric's Mixin,
-MixinExtras and ASM, at the versions a Fabric Loader release lists, from maven.fabricmc.net, into
+MixinExtras and ASM, and Fabric Loader itself for its API, at the versions a Loader release lists, from maven.fabricmc.net, into
 ../cache/mixin-libs. Each file is checked against the SHA-256 and size Fabric publishes and only
 saved if both match.
 
     python scripts/fetch_mixin_libs.py [LOADER_VERSION]   (default 0.19.5)
 
-These are open source (Mixin and MixinExtras MIT, ASM BSD-3-Clause); they stay in the cache and
+These are open source (Mixin and MixinExtras MIT, ASM BSD-3-Clause, Fabric Loader Apache-2.0); they stay in the cache and
 are not committed.
 """
 import hashlib
@@ -36,6 +36,14 @@ def main():
                 sys.exit(f"{name}: hash or size does not match what Fabric publishes; not saved")
             dest.write_bytes(data)
             print(f"{name}: {len(data)} bytes, hash matches")
+    dest = OUT / f"fabric-loader-{loader}.jar"
+    wanted = urllib.request.urlopen(url.replace(".json", ".jar.sha256")).read().decode().strip()
+    if not dest.exists() or hashlib.sha256(dest.read_bytes()).hexdigest() != wanted:
+        data = urllib.request.urlopen(url.replace(".json", ".jar")).read()
+        if hashlib.sha256(data).hexdigest() != wanted:
+            sys.exit(f"{dest.name}: hash does not match what Fabric publishes; not saved")
+        dest.write_bytes(data)
+    print(f"{dest.name}: hash matches")
 
 
 if __name__ == "__main__":

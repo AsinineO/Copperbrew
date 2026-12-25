@@ -282,6 +282,7 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
         "server_start": first,
         "made_block_entities": made,
         "keys": super::keys::now(),
+        "hud": super::hud::now(),
         "spawn": host.level("minecraft:overworld").and_then(|l| l.respawn_data(host))
             .map(|s| json!({ "dim": "minecraft:overworld", "pos": s.pos, "yaw": s.yaw, "pitch": s.pitch })),
     });
@@ -297,6 +298,7 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
             prepared.as_millis(), took.as_millis(), answer["java_us"]));
     }
     super::drawn::learn(&answer);
+    super::hud::learn(&answer);
     for c in answer["creatures"].as_array().into_iter().flatten() {
         let Some(entity) = c["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
         follow(host, entity, c);

@@ -46,6 +46,7 @@ public final class BridgeModels {
                 Class<?> event = Class.forName("net.neoforged.neoforge.client.event.EntityRenderersEvent$" + name);
                 post.invoke(null, event.getConstructor().newInstance());
             }
+            BridgeClient.models();
             addLayers(post);
         } catch (ClassNotFoundException notNeoForge) {
             // Fabric: already registered.

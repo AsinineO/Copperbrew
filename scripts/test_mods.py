@@ -7,7 +7,8 @@ Drop Fabric and NeoForge jars (for Minecraft 26.3) into PROJECT/test-mods, take 
 not want, and start the game: it runs this script when the folder changed (--from-game). It:
 
 1. sorts the jars by loader (fabric.mod.json or META-INF/neoforge.mods.toml) and leaves out those
-   that cannot run here (`copperbrew scan`), saying why in "Mods report.txt";
+   that cannot run here (`copperbrew scan`), saying why in "Mods report.txt"; mods for 26.1 and 26.2
+   are rewritten for 26.3 first, as copies in cache/test-mods/translated (scripts/translate.py);
 2. Fabric: copies the jars each mod bundles (META-INF/jars) to cache/test-mods/bundled and writes
    the Fabric front end's mod list and the bridge's Java command, cache/test-mods/bridge-fabric.json;
 3. NeoForge: makes cache/neoforge/game/mods hold exactly the folder's NeoForge jars (copies; a jar
@@ -21,6 +22,7 @@ itself, so the first start after a change is slower.
 """
 import argparse
 import concurrent.futures
+import filecmp
 import json
 import msvcrt
 import os
@@ -32,6 +34,8 @@ import time
 import tomllib
 import zipfile
 from pathlib import Path
+
+import translate
 
 REPO = Path(__file__).resolve().parent.parent
 PROJECT = REPO.parent
@@ -45,6 +49,7 @@ INSTANCE = APPDATA / "horizon" / "instances" / "copperbrew-test"
 LAUNCHER = Path(r"F:\horizon\Horizon Launcher\horizon-launcher.exe")
 NEO_GAME = CACHE / "neoforge" / "game"
 NEO_FRONTEND = CACHE / "neoforge-frontend"
+FABRIC_LOADER = CACHE / "fabric-frontend" / "copperbrew-fabric.jar"
 FABRIC_TEMPLATE = CACHE / "bridge-command5.json"
 NEO_COMMAND = CACHE / "bridge-command-tf.json"
 RECORD = INSTANCE / "copperbrew" / "mods_folder.json"  # the folder as last prepared; the game compares it
@@ -100,8 +105,8 @@ def loader_of(jar):
         return None
     if "fabric.mod.json" in names:
         return "fabric"
-    if "META-INF/neoforge.mods.toml" in names:
-        return "neoforge"
+    if "META-INF/neoforge.mods.toml" in names or "META-INF/jarjar/metadata.json" in names:
+        return "neoforge"  # or a jar that only holds others
     return None
 
 
@@ -118,6 +123,8 @@ def mod_ids(jar):
     with zipfile.ZipFile(jar) as z:
         if "fabric.mod.json" in z.namelist():
             return {json.loads(z.read("fabric.mod.json"), strict=False)["id"]}
+        if "META-INF/neoforge.mods.toml" not in z.namelist():
+            return set()
         return {m["modId"] for m in tomllib.loads(z.read("META-INF/neoforge.mods.toml").decode("utf-8"))["mods"]}
 
 
@@ -126,11 +133,7 @@ def usable(jars, notes):
     others cannot goes in `notes`. Leaving a library out leaves out what needs it, so it asks again."""
     jars = list(jars)
     while jars and SCAN.exists():
-        r = subprocess.run([str(SCAN), "scan", *map(str, jars), "--target", "26.3", "--json"], capture_output=True)
-        if r.returncode:
-            say(f"  the jars could not be checked: {r.stderr.decode(errors='replace')[-300:]}")
-            break
-        found = json.loads(r.stdout)
+        found = scan(jars)
         out = {}
         for check in found["checks"]:
             if check["era"]["kind"] in ("older", "newer"):
@@ -141,9 +144,10 @@ def usable(jars, notes):
                 out[check["file"]] = "needs " + ", ".join(
                     f"{d['id']} {d['requirement']}" + (f" (found {d['status']['version']})" if "version" in d["status"] else "")
                     for d in needs) + ": put that mod in the folder too"
+        added = lambda j: (DROP / j.name if (DROP / j.name).exists() else j).stat().st_mtime
         # The same mod twice, once every jar left can run: the one added last is meant.
         newest = {}
-        for jar in [] if out else sorted(jars, key=lambda j: j.stat().st_mtime, reverse=True):
+        for jar in [] if out else sorted(jars, key=added, reverse=True):
             for mod in next((j["mods"] for j in found["jars"] if j["file"] == jar.name), []):
                 if newest.setdefault(mod["id"], jar.name) != jar.name:
                     out[jar.name] = f"another version of it is there: {newest[mod['id']]}"
@@ -152,6 +156,52 @@ def usable(jars, notes):
         notes.update(out)
         jars = [j for j in jars if j.name not in out]
     return jars
+
+
+def scan(jars, minecraft="26.3"):
+    r = subprocess.run([str(SCAN), "scan", *map(str, jars), "--target", minecraft, "--json"], capture_output=True)
+    if r.returncode:
+        say(f"  the jars could not be checked: {r.stderr.decode(errors='replace')[-300:]}")
+        return {"checks": [], "jars": []}
+    return json.loads(r.stdout)
+
+
+def update_older(jars, loader, java, notes):
+    """`jars` with those for 26.1 and 26.2 rewritten for 26.3, and the library those need (or None).
+    Many say they run on both: the translator looks at what their code calls. Of a mod that is there
+    for 26.3 too, that one is used."""
+    if not jars or not SCAN.exists():
+        return jars, None
+    new, was = ({c["file"]: c["era"] for c in scan(jars, v)["checks"]} for v in ("26.3", translate.OLD_GAME))
+    version = lambda eras, jar: str(eras.get(jar.name, {}).get("version"))
+    native = [j for j in jars if was.get(j.name, {}).get("kind") == "newer" and version(was, j).startswith("26.3")]
+    old = [j for j in jars if j not in native and (new.get(j.name, {}).get("kind") != "older" or re.match(r"26\.[12]\b", version(new, j)))]
+    there = {mod for j in native for mod in mod_ids(j)}
+    twice = [j for j in old if mod_ids(j) & (there | {"fabric-api"})]
+    for jar in twice:
+        notes[jar.name] = "its version for 26.3 is used" if mod_ids(jar) & there else "put its version for 26.3 in the folder"
+    jars = [j for j in jars if j not in twice]
+    old = [j for j in old if j not in twice]
+    if not old:
+        return jars, None
+    say(f"- {len(old)} {loader} mods may be for Minecraft 26.1 or 26.2: copies of those that are get rewritten for 26.3")
+    work = WORK / "translated"
+    if loader == "fabric":
+        now = [Path(p) for p in MC_CLASSPATH.read_text(encoding="utf-8").strip().split(os.pathsep)] + [FABRIC_LOADER] + listed(native, work / "new")
+    else:
+        now = [Path(p) for p in (CACHE / "translate" / "neoforge-classpath.txt").read_text(encoding="utf-8").split(os.pathsep)] + native
+    done, gone = translate.translated(old, loader, java, listed(twice, work / "old"), now, work)
+    done = dict(zip(old, done))
+    return [done.get(j, j) for j in jars], gone
+
+
+def listed(jars, out):
+    """`jars` and the jars bundled in them, copied to `out`."""
+    out.mkdir(parents=True, exist_ok=True)
+    mods = []
+    for jar in jars:
+        unpack_bundled(jar.resolve(), None, out, mods)
+    return [jar for jar, _ in mods]
 
 
 def unpack_bundled(jar, parent, out, mods):
@@ -386,6 +436,9 @@ def prepare_jars(args, notes):
             neoforge.append(jar)
         else:
             notes[jar.name] = "not a Fabric or NeoForge mod for this Minecraft"
+    java = json.loads(FABRIC_TEMPLATE.read_text(encoding="utf-8"))[0]
+    fabric, fabric_old = update_older(fabric, "fabric", java, notes)
+    neoforge, neoforge_old = update_older(neoforge, "neoforge", java, notes)
     fabric, neoforge = usable(fabric, notes), usable(neoforge, notes)
     say(f"{len(fabric)} Fabric and {len(neoforge)} NeoForge mods")
     if not fabric and not neoforge:
@@ -395,7 +448,7 @@ def prepare_jars(args, notes):
     # Fabric: the mod list and the bridge's Java command.
     if fabric:
         mods = []
-        for jar in fabric:
+        for jar in [*fabric, *filter(None, [fabric_old])]:
             unpack_bundled(jar.resolve(), None, bundled, mods)
         mods = newest_only(mods)
         mod_list = WORK / "mods.txt"
@@ -419,15 +472,16 @@ def prepare_jars(args, notes):
     if neoforge:
         mods_dir = NEO_GAME / "mods"
         mods_dir.mkdir(parents=True, exist_ok=True)
-        wanted = {j.name for j in neoforge}
+        neoforge_jars = [*neoforge, *filter(None, [neoforge_old])]
+        wanted = {j.name for j in neoforge_jars}
         for old in mods_dir.glob("*.jar"):
             if old.name != FRONT_END_GAME_JAR and old.name not in wanted:
                 OLD.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(old), str(OLD / old.name))
                 say(f"  moved {old.name} out of the NeoForge game (to {OLD})")
-        for jar in neoforge:
+        for jar in neoforge_jars:
             dest = mods_dir / jar.name
-            if not (dest.exists() and dest.stat().st_size == jar.stat().st_size):
+            if not (dest.exists() and filecmp.cmp(jar, dest, shallow=False)):
                 shutil.copy2(jar, dest)
         shutil.copy2(NEO_FRONTEND / "mods" / FRONT_END_GAME_JAR, mods_dir / FRONT_END_GAME_JAR)
         command = json.loads(NEO_COMMAND.read_text(encoding="utf-8"))
