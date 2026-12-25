@@ -1,7 +1,6 @@
 # Minecraft 1.16.5 with Forge, on top of what 1.20.1 changed (see ../README.md).
 [*]
 net\.minecraft\.core\.registries\.BuiltInRegistries|\bBuiltInRegistries\b => net.minecraft.core.Registry
-^import net\.minecraft\.core\.registries\.Registries;\n =>
 (?:net\.minecraft\.core\.registries\.)?\bRegistries\.NOISE_SETTINGS\b => net.minecraft.core.Registry.NOISE_GENERATOR_SETTINGS_REGISTRY
 (?:net\.minecraft\.core\.registries\.)?\bRegistries\.([A-Z_]+)\b => net.minecraft.core.Registry.\1_REGISTRY
 net\.minecraft\.util\.RandomSource|(?<![.\w])RandomSource\b => java.util.Random
@@ -53,12 +52,15 @@ net\.minecraft\.world\.item\.crafting\.SmithingRecipe => net.minecraft.world.ite
 \.isRemoved\(\)(?= \|\|| && !dying|\) \{) => .removed
 
 [BridgeTicks.java]
+neo\("on(Pre|Post)ServerTick", .*, server\); => neo("on\1ServerTick", new Class<?>[0]);
+neo\("on(Pre|Post)LevelTick", .*, HAS_TIME\); => neo("on\1WorldTick", new Class<?>[] {Level.class}, level);
 "net\.minecraftforge\.event\.ForgeEventFactory" => "net.minecraftforge.fml.hooks.BasicEventHooks"
 
 [HorizonExport.java]
+^( +)root\.add\("item_ids", itemIds\); => \1root.add("item_ids", itemIds);\n\1OldBiomes.export(root);
 ^    private final RegistryOps<JsonElement> ops;.*\n => 
 ^import net\.minecraft\.resources\.RegistryOps;\n => 
-^        ops = .*\n =>         bindComponents(warnings);\n
+^        ops = .*\n =>         serverResources(); // binds the tags\n        bindComponents(warnings);\n
 ^        dataLookups = .*\n => 
 OldData\.all\(data, worldRegistries\) => worldRegistries
 net\.minecraft\.core\.HolderLookup\.Provider => RegistryAccess
@@ -140,8 +142,10 @@ getFluidTicks => getLiquidTicks
 ^    @Override\n    public int getSeaLevel =>     @Override\n    public int getCenterX() {\n        return center.x;\n    }\n\n    @Override\n    public int getCenterZ() {\n        return center.z;\n    }\n\n    @Override\n    public java.util.stream.Stream<? extends net.minecraft.world.level.levelgen.structure.StructureStart<?>> startsForFeature(\n            net.minecraft.core.SectionPos section, net.minecraft.world.level.levelgen.feature.StructureFeature<?> feature) {\n        return java.util.stream.Stream.empty();\n    }\n\n    @Override\n    public int getSeaLevel
 
 [Bridge.java]
+private void feature\(JsonObject request, JsonObject done\) \{ => private void feature(JsonObject request, JsonObject done) throws ReflectiveOperationException {
+if \(feature == null && placed == null\) \{ => if (feature == null && placed == null && !id.getPath().startsWith("code/")) {
 net\.minecraft\.core\.Registry\.PLACED_FEATURE_REGISTRY => net.minecraft.core.Registry.CONFIGURED_FEATURE_REGISTRY
-placed != null \? placed\.placeWithBiomeCheck\(region, generator, featureRandom, at\)\n +: => \n
+placed != null \? placed\.placeWithBiomeCheck\(region, generator, featureRandom, at\)\n +: => \n                    id.getPath().startsWith("code/") ? OldBiomes.place(id.toString(), region, generator, featureRandom, at, String.valueOf(BridgeDimensions.requestedDimension())) :\n                    placed != null ? placed.place(region, generator, featureRandom, at) :
 new net\.minecraft\.world\.level\.chunk\.LevelChunkSection\(\n.*; => new net.minecraft.world.level.chunk.LevelChunkSection(sy << 4);
 return BlockStateParser\.parseForBlock\(.*?, (Later\.earlier\(state\)), false\)\.blockState\(\); => return new BlockStateParser(new com.mojang.brigadier.StringReader(\1), false).parse(false).getState();
 
@@ -165,6 +169,7 @@ public List<ServerPlayer> getPlayers\(ChunkPos pos, boolean edgeOnly\) \{\n     
 drop generator
 
 [BridgeChunks.java]
+^    private java\.util\.Map<Long, BridgeChunk> copies; =>     @Override\n    public boolean isEntityTickingChunk(net.minecraft.world.level.ChunkPos pos) {\n        return true;\n    }\n\n    @Override\n    public boolean isEntityTickingChunk(net.minecraft.world.entity.Entity entity) {\n        return true;\n    }\n\n    @Override\n    public boolean isTickingChunk(net.minecraft.core.BlockPos pos) {\n        return true;\n    }\n\n    private java.util.Map<Long, BridgeChunk> copies;
 super\(null, null, null, null, null, null, 0, 0, false, null, null, null\) => super(null, null, null, null, null, null, 0, false, null, null)
 ^            var settings = switch(?:.*\n)*?        \}\);\n =>             var noise = registries.registryOrThrow(net.minecraft.core.Registry.NOISE_GENERATOR_SETTINGS_REGISTRY);\n            var plains = registries.registryOrThrow(net.minecraft.core.Registry.BIOME_REGISTRY).get(net.minecraft.world.level.biome.Biomes.PLAINS);\n            return new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(new net.minecraft.world.level.biome.FixedBiomeSource(plains), BridgeLevel.seed,\n                    () -> noise.get(new net.minecraft.resources.ResourceLocation(dimension.equals("the_nether") ? "nether" : dimension.equals("the_end") ? "end" : "overworld")));\n        });\n
 
@@ -195,12 +200,12 @@ vector\(org\.joml\.Vector3f v => vector(com.mojang.math.Vector3f v
 put polygons => static void polygons(ModelPart.Cube cube, JsonArray polygons) {\n        try {\n            for (Object side : (Object[]) OldDraw.find(cube.getClass(), cube, "polygons")) {\n                JsonArray vertices = new JsonArray();\n                for (Object corner : (Object[]) OldDraw.find(side.getClass(), side, "vertices")) {\n                    JsonObject vertex = new JsonObject();\n                    vertex.add("pos", vector((com.mojang.math.Vector3f) OldDraw.find(corner.getClass(), corner, "pos"), 1));\n                    vertex.addProperty("u", (float) OldDraw.find(corner.getClass(), corner, "u"));\n                    vertex.addProperty("v", (float) OldDraw.find(corner.getClass(), corner, "v"));\n                    vertices.add(vertex);\n                }\n                JsonObject polygon = new JsonObject();\n                polygon.add("vertices", vertices);\n                polygon.add("normal", vector((com.mojang.math.Vector3f) OldDraw.find(side.getClass(), side, "normal"), 1));\n                polygons.add(polygon);\n            }\n        } catch (ReflectiveOperationException e) {\n            throw new IllegalStateException(e);\n        }\n    }\n\n    /** A way of showing an item, as model files name it. */\n    static String display(net.minecraft.client.renderer.block.model.ItemTransforms.TransformType type) {\n        return type.name().toLowerCase(java.util.Locale.ROOT).replace("person_", "person").replace("first_", "first").replace("third_", "third").replace("t_hand", "thand").replace("person", "person_");\n    }
 
 [OldDraw.java]
-RenderStateShard\$EmptyTextureStateShard => RenderStateShard$TextureStateShard
-"cutoutTexture" => "texture"
+^( +)var read = Names\.declaredMethod\(Class\.forName\(.*\n.*\n.*read\.invoke\(find\(state, "textureState"\)\)\) => \1texture = (ResourceLocation) ((Optional<?>) find(find(state, "textureState"), "texture"))
 VertexFormat\.Mode mode = => int mode =
 VertexFormat\.Mode\.QUADS => 7
 VertexFormat\.Mode\.TRIANGLES => 4
 ^import com\.mojang\.blaze3d\.vertex\.VertexFormat;\n => 
+^            int width = .*\n            int height = .*\n            var stitched = (.*)\n =>             var stitched = \1\n            var any = (TextureAtlasSprite) stitched.values().iterator().next();\n            int width = Math.round(any.getWidth() / (any.getU1() - any.getU0()));\n            int height = Math.round(any.getHeight() / (any.getV1() - any.getV0()));\n
 sprite\.width\(\) => sprite.getWidth()
 sprite\.height\(\) => sprite.getHeight()
 ^( +)for \(Object each : stitched\.values\(\)\) \{\n( +)var sprite = \(TextureAtlasSprite\) each; => \1for (Object each : stitched.values()) {\n\2var sprite = (TextureAtlasSprite) each;\n\2int left = Math.round(sprite.getU0() * width), top = Math.round(sprite.getV0() * height);
@@ -239,6 +244,9 @@ getDataVersion\(\)\.getVersion\(\) => getWorldVersion()
 p\.sendSystemMessage\(message, overlay\) => p.sendMessage(message, type, from)
 
 [BridgeServer.java]
+^            Object bus = (.*)\n(.*)\n\n( +)for \(String name : new String\[\] \{"ServerStartingEvent" => \3net.minecraftforge.fml.LogicalSidedProvider.setServer(() -> this);\n\3Object bus = \1\n\2\n\3for (String name : new String[] {"FMLServerAboutToStartEvent", "FMLServerStartingEvent"
+"ServerStartedEvent" => "FMLServerStartedEvent"
+"net\.minecraftforge\.event\.server\." => "net.minecraftforge.fml.event.server."
 ^import net\.minecraft\.core\.HolderLookup;\n => 
 HolderLookup\.Provider lookup => RegistryAccess lookup
 super\(null, null, null, null, null, null, null, null\) => super(null, null, null, null, null, null, null, null, null, null, null, null)

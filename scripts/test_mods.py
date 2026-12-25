@@ -133,14 +133,41 @@ def mod_ids(jar):
         return set()
 
 
+def runs_on(version, engine):
+    """Whether a mod for Minecraft `version` runs in the engine of a later one: 1.16.3 in 1.16.5's, not 1.19 in 1.20.1's."""
+    v, e = ([int(n) for n in re.findall(r"\d+", x)[:3]] for x in (version, engine))
+    return v[:2] == e[:2] and v <= e
+
+
 def by_engine(jars, notes):
     """Of `jars`, those made for a Minecraft that has an engine of its own (runtime/old), by its version."""
     versions = {p.parent.name for p in OLD_ENGINES.glob("*/command.json")}
     found = {}
     for check in scan(jars)["checks"] if jars and versions and SCAN.exists() else []:
-        if check["era"]["kind"] == "older" and check["era"]["version"] in versions:
-            found.setdefault(check["era"]["version"], []).append(next(j for j in jars if j.name == check["file"]))
-    return {version: usable(sorted(those), notes, version) for version, those in found.items()}
+        engine = check["era"]["kind"] == "older" and next((v for v in versions if runs_on(check["era"]["version"], v)), None)
+        if engine:
+            found.setdefault(engine, []).append(next(j for j in jars if j.name == check["file"]))
+    newest = sorted(found, key=lambda v: [int(n) for n in v.split(".")], reverse=True)
+    return {version: usable(sorted(found[version]), notes, version) for version in newest}
+
+
+def without_newer(engines, jars, notes):
+    """`engines` without the mods that are there for a newer Minecraft too (`jars` are 26.3's), unless another
+    mod of their own version needs them; and, of those left, the ones whose newer version the game shows."""
+    there = {mod for jar in jars for mod in mod_ids(jar)}
+    left, shown = {}, []
+    for version, those in engines.items():
+        while True:
+            needed = {d["id"] for c in scan(those, version)["checks"] for d in c["deps"] if d["required"]} if those else set()
+            twice = [j for j in those if mod_ids(j) and mod_ids(j) <= there and not mod_ids(j) & needed]
+            if not twice:
+                break
+            notes.update({j.name: "its version for a newer Minecraft is there too" for j in twice})
+            those = [j for j in those if j not in twice]
+        left[version] = those
+        shown += [j for j in those if not mod_ids(j) or not mod_ids(j) <= there]
+        there |= {mod for jar in those for mod in mod_ids(jar)}
+    return left, shown
 
 
 def place(jars, mods_dir):
@@ -158,6 +185,12 @@ def place(jars, mods_dir):
             shutil.copy2(jar, dest)
 
 
+def bridge_jar(engine, command):
+    """Puts the bridge's own classes in an old engine's mods folder, where its loader takes them from there."""
+    if not any(a.startswith("-Dcopperbrew.game=") for a in command):
+        shutil.copy2(engine / "game.jar", engine / "game" / "mods" / "copperbrew-game.jar")
+
+
 def usable(jars, notes, minecraft="26.3"):
     """The jars of one loader that can run here, as the analyser (`copperbrew scan`) reads them; why the
     others cannot goes in `notes`. Leaving a library out leaves out what needs it, so it asks again."""
@@ -166,7 +199,7 @@ def usable(jars, notes, minecraft="26.3"):
         found = scan(jars, minecraft)
         out = {}
         for check in found["checks"]:
-            if check["era"]["kind"] in ("older", "newer"):
+            if check["era"]["kind"] in ("older", "newer") and not (minecraft != "26.3" and runs_on(check["era"]["version"], minecraft)):
                 out[check["file"]] = f"made for Minecraft {check['era']['version']}, not {minecraft}"
                 continue
             needs = [d for d in check["deps"] if d["required"] and d["status"]["kind"] in ("missing", "wrong-version")]
@@ -477,6 +510,7 @@ def prepare_jars(args, notes):
     fabric, fabric_old = update_older(fabric, "fabric", java, notes)
     neoforge, neoforge_old = update_older(neoforge, "neoforge", java, notes)
     fabric, neoforge = usable(fabric, notes), usable(neoforge, notes)
+    engines, shown = without_newer(engines, [*fabric, *neoforge], notes)
     say(f"{len(fabric)} Fabric and {len(neoforge)} NeoForge mods" + "".join(f", {len(those)} for {v}" for v, those in engines.items()))
     if not fabric and not neoforge and not any(engines.values()):
         sys.exit(1)
@@ -522,13 +556,13 @@ def prepare_jars(args, notes):
             continue
         engine = OLD_ENGINES / version
         place(those, engine / "game" / "mods")
-        shutil.copy2(engine / "game.jar", engine / "game" / "mods" / "copperbrew-game.jar")
         command = [a.replace("{game}", str(engine / "game")) for a in json.loads((engine / "command.json").read_text(encoding="utf-8"))]
+        bridge_jar(engine, command)
         command[1:1] = ["-Dcopperbrew.bridge=true", "-Dcopperbrew.bridge.data=.", f"-Dcopperbrew.gameDir={engine / 'game'}"]
         export = WORK / f"export-{version}.json"
         starts.append((command, engine / "game", export, version))
         loaders.append(version); bridges.append(json.dumps(command)); exports.append(export)
-        assets += translate.layers(those, engine / "client" / "versions" / version / f"{version}.jar",
+        assets += translate.layers([j for j in those if j in shown], engine / "client" / "versions" / version / f"{version}.jar",
                                    MC_CLASSPATH.read_text(encoding="utf-8").split(os.pathsep)[0], WORK / "layers" / version)
 
     with concurrent.futures.ThreadPoolExecutor() as both:

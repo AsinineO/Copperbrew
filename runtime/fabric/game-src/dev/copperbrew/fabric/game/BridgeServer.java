@@ -325,7 +325,7 @@ public class BridgeServer extends DedicatedServer {
                         .getConstructor(net.minecraft.world.entity.player.Player.class).newInstance(player));
             } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                 Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
-                System.err.println("Copperbrew: PlayerLoggedInEvent failed: " + cause);
+                System.err.println("Copperbrew: PlayerLoggedInEvent failed: " + cause + " at " + (cause.getStackTrace().length > 0 ? cause.getStackTrace()[0] : null));
             }
         } catch (ClassNotFoundException notNeoForge) {
             // Fabric's below.

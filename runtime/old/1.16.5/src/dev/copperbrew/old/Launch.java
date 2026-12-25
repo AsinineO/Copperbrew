@@ -1,7 +1,7 @@
 package dev.copperbrew.old;
 
 import cpw.mods.modlauncher.api.ITransformingClassLoader;
-import java.nio.file.Path;
+import cpw.mods.modlauncher.api.ITransformingClassLoaderBuilder;
 import java.util.concurrent.Callable;
 import net.minecraftforge.fml.loading.FMLClientLaunchProvider;
 
@@ -25,13 +25,11 @@ public final class Launch extends FMLClientLaunchProvider {
         return "copperbrewclient"; // Mixin reads the side from this name
     }
 
-    /** Minecraft's jars and Copperbrew's game side: what is loaded with the mods' changes. */
+    /** Copperbrew's game side is loaded as Minecraft is, with the mods' changes. */
     @Override
-    public Path[] getPaths() {
-        Path[] theirs = super.getPaths();
-        Path[] all = java.util.Arrays.copyOf(theirs, theirs.length + 1);
-        all[theirs.length] = java.nio.file.Paths.get(System.getProperty("copperbrew.game"));
-        return all;
+    public void configureTransformationClassLoader(ITransformingClassLoaderBuilder builder) {
+        super.configureTransformationClassLoader(builder);
+        builder.addTransformationPath(java.nio.file.Paths.get(System.getProperty("copperbrew.game")));
     }
 
     @Override

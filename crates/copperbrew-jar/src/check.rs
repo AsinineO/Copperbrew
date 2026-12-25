@@ -97,7 +97,19 @@ fn version_hint(r: &JarReport) -> Option<String> {
             _ => {}
         }
     }
-    None
+    forge_generation(r)
+}
+
+/// The last Minecraft of the generation a Forge mod's code belongs to, when only its code tells:
+/// `func_1234_a` names ended with 1.16.5, `mcmod.info` with 1.12.2, the `cpw.mods.fml` package with 1.7.10.
+fn forge_generation(r: &JarReport) -> Option<String> {
+    let v = match r.loader {
+        Loader::Forge if r.naming == Naming::Srg => "1.16.5",
+        Loader::LegacyForge if r.cpw_classes > 0 => "1.7.10",
+        Loader::LegacyForge => "1.12.2",
+        _ => return None,
+    };
+    Some(v.into())
 }
 
 fn era(r: &JarReport, target: &str) -> Era {
@@ -111,7 +123,7 @@ fn era(r: &JarReport, target: &str) -> Era {
     };
     if req.contains('$') {
         // An unexpanded build placeholder such as `$mcversion`.
-        return if obfuscated { Era::Older { version: "an older version (not declared)".into() } } else { Era::Unknown };
+        return if let Some(v) = version_hint(r) { classify(&v, target) } else if obfuscated { Era::Older { version: "an older version (not declared)".into() } } else { Era::Unknown };
     }
     // Old Forge's mcversion is the exact version, not a minimum.
     let fits = if r.loader == Loader::LegacyForge { compare(target, &req) == Ordering::Equal } else { meets(r.loader, target, &req) };

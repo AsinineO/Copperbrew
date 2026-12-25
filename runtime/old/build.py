@@ -271,8 +271,16 @@ def mojang_names(minecraft, client, base):
 def renamed(client, source, out, names, back, *beside):
     """`source` with its Minecraft members renamed by `names` (`back`: from the numbers to Mojang's)."""
     fart = fetched("https://maven.minecraftforge.net/net/minecraftforge/ForgeAutoRenamingTool/0.1.22/ForgeAutoRenamingTool-0.1.22-all.jar")
-    subprocess.run([tool("java"), "-jar", str(fart), "--input", str(source), "--output", str(out), "--map", str(names),
+    subprocess.run([tool("java"), "-jar", str(fart), "--input", str(source), "--output", str(out), "--map", str(names), "--strip-sigs",
                     *(["--reverse"] if back else []), *(a for b in beside for a in ("--lib", str(b)))], check=True, stdout=subprocess.DEVNULL)
+
+
+def numbered_as(java, jar, out):
+    """The jar with its classes' version numbers those of this Java."""
+    with zipfile.ZipFile(jar) as made, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as written:
+        for name in made.namelist():
+            data = made.read(name)
+            written.writestr(name, data[:6] + bytes([0, java + 44]) + data[8:] if name.endswith(".class") else data)
 
 
 def check():
@@ -317,11 +325,10 @@ def main(minecraft):
     if numbered:
         written = base / "game-named.jar"
         # The renaming tool reads classes up to Java 17's; ours differ from those in their number alone.
-        with zipfile.ZipFile(game) as made, zipfile.ZipFile(written, "w", zipfile.ZIP_DEFLATED) as out:
-            for name in made.namelist():
-                data = made.read(name)
-                out.writestr(name, data[:6] + bytes([0, 61]) + data[8:] if name.endswith(".class") else data)
+        numbered_as(17, game, written)
         renamed(client, written, game, names, False, *patched)
+        game.replace(written)
+        numbered_as(int(RELEASE), written, game)
     java, beside = tool("java"), []
     if minecraft in JAVA_8:
         beside = [f"-Dcopperbrew.game={game}", f"-Dcopperbrew.later.java={java}"]

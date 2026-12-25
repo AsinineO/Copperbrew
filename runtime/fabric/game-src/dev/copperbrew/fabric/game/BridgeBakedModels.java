@@ -89,8 +89,12 @@ final class BridgeBakedModels {
         try {
             work.run();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
-            warnings.add(what + ": its model was not baked: " + cause);
+            Throwable cause = e;
+            while (cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            StackTraceElement[] trace = cause.getStackTrace();
+            warnings.add(what + ": its model was not baked: " + cause + (trace.length > 0 ? " at " + trace[0] : ""));
         }
     }
 

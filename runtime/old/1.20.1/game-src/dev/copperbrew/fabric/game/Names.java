@@ -15,6 +15,8 @@ import java.util.Map;
  * ({@code m_123_}, {@code field_123}): {@code names.tsrg}, which build.py packs beside this class.
  */
 public final class Names {
+    private static final java.util.regex.Pattern CLASS = java.util.regex.Pattern.compile("L([^;]+);");
+
     /** For each class, its fields by name and its methods by name and parameters. */
     private static final Map<String, Map<String, String>> NUMBERS = read();
 
@@ -34,14 +36,25 @@ public final class Names {
         Map<String, Map<String, String>> all = new HashMap<>();
         try (var in = new BufferedReader(new InputStreamReader(Names.class.getResourceAsStream("/names.tsrg"), StandardCharsets.UTF_8))) {
             Map<String, String> inside = null;
-            for (String line; (line = in.readLine()) != null;) {
+            java.util.List<String> lines = in.lines().collect(java.util.stream.Collectors.toList());
+            // Before 1.17 the running classes have names of the loader's own, too.
+            Map<String, String> classes = new HashMap<>();
+            for (String line : lines) {
+                String[] parts = line.strip().split(" ");
+                if (!line.startsWith("\t") && !parts[0].equals(parts[1])) {
+                    classes.put(parts[0], parts[1]);
+                }
+            }
+            for (String line : lines) {
                 String[] parts = line.strip().split(" ");
                 if (!line.startsWith("\t")) {
-                    all.put(parts[0].replace('/', '.'), inside = new HashMap<>());
+                    all.put(parts[1].replace('/', '.'), inside = new HashMap<>());
                 } else if (parts.length == 2) {
                     inside.put(parts[0], parts[1]);
                 } else {
-                    inside.put(parts[0] + parts[1].substring(0, parts[1].indexOf(')') + 1), parts[2]);
+                    String takes = parts[1].substring(0, parts[1].indexOf(')') + 1);
+                    inside.put(parts[0] + (classes.isEmpty() ? takes : CLASS.matcher(takes).replaceAll(m ->
+                            java.util.regex.Matcher.quoteReplacement("L" + classes.getOrDefault(m.group(1), m.group(1)) + ";"))), parts[2]);
                 }
             }
         } catch (IOException e) {

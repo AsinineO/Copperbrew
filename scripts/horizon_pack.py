@@ -142,6 +142,26 @@ def java_features(jar, mod, ids=None):
     return count
 
 
+def code_features(export, mod):
+    """What old mods' code adds to biomes (the export asked it): features the bridge places by that code, and spawns."""
+    for one in export.get("code_features", []):
+        ns, path = one["id"].split(":", 1)
+        write_json(mod / "data" / ns / "worldgen" / "placed_feature" / f"{path}.json",
+                   {"feature": {"type": "copperbrew_bridge:java_placed", "feature": one["id"]}, "placement": []})
+        write_json(mod / "data" / ns / "neoforge" / "biome_modifier" / f"{path}.json",
+                   {"type": "neoforge:add_features", "biomes": one["biomes"], "features": one["id"], "step": one["step"]})
+    spawns = {}
+    for one in export.get("code_spawns", []):
+        spawns.setdefault(json.dumps(one["biomes"]), []).append({k: v for k, v in one.items() if k != "biomes"})
+    for n, (biomes, spawners) in enumerate(spawns.items()):
+        ns = next(s["type"].split(":")[0] for s in spawners)
+        if ns == "minecraft":
+            ns = "copperbrew_bridge"
+        write_json(mod / "data" / ns / "neoforge" / "biome_modifier" / "code_spawns" / f"{n}.json",
+                   {"type": "neoforge:add_spawns", "biomes": json.loads(biomes), "spawners": spawners})
+    return len(export.get("code_features", []))
+
+
 # Placed features of Minecraft's namespace a mod replaced with placement of its own, and the
 # bridge's Java-run copy that the mods' biomes name instead.
 PLACED_REDIRECTS = {}
@@ -859,6 +879,32 @@ def install_bridge(home, target, export, groups):  # noqa: C901
     print(f"{target}: native bridge, {len(block_items)} block items run their block's own placement code")
 
 
+def without_twice(exports):
+    """The exports without what a later one has of a mod an earlier one has too (the mod for a newer Minecraft,
+    kept in the older one for the mods that need it there): one game has each id once."""
+    had = {"minecraft", "c"}
+    for export in exports:
+        twice = had & set(export.get("namespaces", [])) - {"minecraft", "c"}
+        ours = lambda name: not (isinstance(name, str) and name.split(":")[0].lstrip("#") in twice)
+
+        def left(value):
+            if isinstance(value, dict):
+                return {k: v for k, v in value.items() if ours(k) or ":" not in k}
+            if isinstance(value, list):
+                return [v for v in value if not isinstance(v, dict) or ours(v.get("id"))]
+            return value
+        if twice:
+            for key in export:
+                if key != "block_properties":
+                    export[key] = left(export[key])
+            for kind in ("blocks", "items"):
+                if kind in export.get("baked_models", {}):
+                    export["baked_models"][kind] = left(export["baked_models"][kind])
+            export["namespaces"] = [ns for ns in export["namespaces"] if ns not in twice]
+        had |= set(export.get("namespaces", []))
+    return exports
+
+
 def merge_exports(exports):
     """One export from several (one per loader: Fabric's mods and NeoForge's run in two
     processes): their lists side by side, their tables together, the first export's value for
@@ -904,7 +950,7 @@ def main():
                     help="the loader of each export (fabric, neoforge), when there are several")
     args = ap.parse_args()
 
-    exports = [json.loads(Path(e).read_text(encoding="utf-8")) for e in args.export]
+    exports = without_twice([json.loads(Path(e).read_text(encoding="utf-8")) for e in args.export])
     if len(exports) > 1 and (len(args.bridge) != len(exports) or len(args.loader) != len(exports)):
         ap.error("several exports need one --bridge and one --loader each, in the same order")
     export = merge_exports(exports)
@@ -944,6 +990,7 @@ def main():
     counts["common_tags"] = common_tags(export, mod)
 
     if args.bridge:
+        counts["java_features"] = code_features(export, mod)
         for jar in args.jar:
             counts["java_features"] = counts.get("java_features", 0) + java_features(jar, mod, group_of(jar)["ids"])
 

@@ -71,6 +71,18 @@ def item_definitions(names):
             yield f"assets/{found[1]}/items/{found[2]}.json", {"model": {"type": "minecraft:model", "model": f"{found[1]}:item/{found[2]}"}}
 
 
+def model_textures(models):
+    """The textures models name outside the folders every model's texture is in now; before 1.19.3 any would do."""
+    found = set()
+    for model in models:
+        try:
+            textures = json.loads(model.decode("utf-8-sig")).get("textures", {})
+            found |= {t for t in textures.values() if isinstance(t, str) and not t.startswith("#")}
+        except (ValueError, AttributeError):
+            continue  # broken in the jar
+    return sorted(t for t in found if not plain(t).startswith(("block/", "item/")))
+
+
 def names(value):
     """Blocks, items, attributes and common tags under the names they have now."""
     if isinstance(value, dict):
@@ -196,6 +208,8 @@ def recipe(o):
         return {**recipe(o["recipes"][0]["recipe"]), "neoforge:conditions": forges(o["recipes"][0]["conditions"])}
     if (o.get("type") or "").split(":")[0] not in ("minecraft", kind):
         return o  # a mod's own kind: its own code reads that
+    if kind == "smithing":  # before 1.20: without a template
+        o = {**o, "type": "minecraft:smithing_transform"}
     o = {k: ingredient(v) if k in ("ingredient", "base", "addition", "template", "input", "material") else v for k, v in o.items()}
     if isinstance(o.get("ingredients"), list):
         o["ingredients"] = [ingredient(i) for i in o["ingredients"]]
@@ -345,4 +359,5 @@ if __name__ == "__main__":
                 {"enchantments": "minecraft:silk_touch", "levels": {"min": 1}}]}}}]}]})
     assert numbers({"a": {"type": "minecraft:uniform", "value": {"min_inclusive": 1}}}) == {"a": {"type": "minecraft:uniform", "min_inclusive": 1}}
     assert dict(item_definitions(["assets/a/models/item/b.json"])) == {"assets/a/items/b.json": {"model": {"type": "minecraft:model", "model": "a:item/b"}}}
+    assert model_textures([b'{"textures": {"a": "m:blocks/x", "b": "m:block/y", "c": "#a"}}', b"{"]) == ["m:blocks/x"]
     print("ok")

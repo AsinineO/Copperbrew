@@ -92,6 +92,8 @@ pub struct JarReport {
     /// Highest class file version, as a Java release (52 is Java 8, 65 Java 21, 69 Java 25).
     pub java: Option<u16>,
     pub naming: Naming,
+    /// Classes referring to Forge's own package before 1.8, `cpw.mods.fml`.
+    pub cpw_classes: usize,
     pub native_libraries: Vec<String>,
     /// Classes referring to LWJGL OpenGL directly (old rendering).
     pub opengl_classes: usize,
@@ -193,6 +195,7 @@ fn analyse<R: Read + Seek>(name: &str, zip: &mut zip::ZipArchive<R>, depth: u32)
         classes: 0,
         java: None,
         naming: Naming::None,
+        cpw_classes: 0,
         native_libraries: vec![],
         opengl_classes: 0,
         blaze3d_classes: 0,
@@ -312,6 +315,9 @@ fn analyse<R: Read + Seek>(name: &str, zip: &mut zip::ZipArchive<R>, depth: u32)
             srg += 1;
         } else if contains(&b, b"net/minecraft/world/") || contains(&b, b"net/minecraft/core/") || contains(&b, b"net/minecraft/resources/") {
             mojang += 1;
+        }
+        if contains(&b, b"cpw/mods/fml/") {
+            r.cpw_classes += 1;
         }
         if contains(&b, b"org/lwjgl/opengl/") {
             r.opengl_classes += 1;

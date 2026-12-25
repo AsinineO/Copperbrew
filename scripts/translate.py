@@ -104,7 +104,7 @@ def data(jar, version, far=False):
         for name in dict.fromkeys([*a.namelist(), *instead]):
             content = instead[name] if name in instead else a.read(name)
             if far:
-                if name.endswith((".jar", ".class")):
+                if name.endswith((".jar", ".class", "/")):
                     continue
                 if not name.endswith(".json"):
                     name = older_data.moved(name)
@@ -124,6 +124,11 @@ def data(jar, version, far=False):
             b.writestr(name, content)
         for name, value in older_data.item_definitions(set(a.namelist())) if far else ():
             b.writestr(name, json.dumps(value))
+        atlas = "assets/minecraft/atlases/blocks.json"
+        if far and atlas not in a.namelist():
+            sprites = older_data.model_textures(a.read(n) for n in a.namelist() if "/models/" in n and n.endswith(".json"))
+            if sprites:
+                b.writestr(atlas, json.dumps({"sources": [{"type": "minecraft:single", "resource": t} for t in sprites]}))
     return out.getvalue()
 
 
@@ -140,8 +145,10 @@ def layers(jars, old_client, new_client, out):
             return [out / name for name in made["files"]]
     with zipfile.ZipFile(old_client) as old, zipfile.ZipFile(new_client) as new:
         old_data.learn(old, new)
-        pack = json.loads(old.read("version.json"))["pack_version"]
-    version = {"data": (pack["data"], 0), "assets": (pack["resource"], 0)}
+        # One number for both before 1.17, and no such file before 1.14.
+        pack = json.loads(old.read("version.json"))["pack_version"] if "version.json" in old.namelist() else 3
+    data_format, assets_format = (pack["data"], pack["resource"]) if isinstance(pack, dict) else (pack, pack)
+    version = {"data": (data_format, 0), "assets": (assets_format, 0)}
     files = {}
 
     def add(name, content):

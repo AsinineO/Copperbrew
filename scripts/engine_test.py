@@ -12,12 +12,13 @@ import argparse
 import collections
 import json
 import re
-import shutil
 import subprocess
 import tempfile
 import time
 import uuid
 from pathlib import Path
+
+import test_mods
 
 CACHE = Path(__file__).resolve().parents[2] / "cache"
 WORK = CACHE / "test-mods"
@@ -38,7 +39,7 @@ class Engine:
         folder = old / "game" if old.exists() else CACHE / "neoforge" / "game" if loader == "neoforge" else CACHE / "engine-test"
         folder.mkdir(parents=True, exist_ok=True)
         if old.exists():
-            shutil.copy2(old / "game.jar", folder / "mods" / "copperbrew-game.jar")
+            test_mods.bridge_jar(old, command)
         self.log = open(log, "w", encoding="utf-8", errors="replace")
         self.process = subprocess.Popen(command, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
                                         encoding="utf-8", errors="replace")
