@@ -47,8 +47,8 @@ final class OldData {
 
     /** Recipes, loot, tags and the rest a server loads; its tags become the game's. */
     static ServerResources server() {
-        ServerResources made = ServerResources.loadResources(java.util.List.of(new BridgePack()),
-                net.minecraft.commands.Commands.CommandSelection.DEDICATED, 2, Runnable::run, Runnable::run).join();
+        ServerResources made = Queued.run(later -> ServerResources.loadResources(java.util.List.of(new BridgePack()),
+                net.minecraft.commands.Commands.CommandSelection.DEDICATED, 2, later, later));
         made.updateGlobals();
         return made;
     }

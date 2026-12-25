@@ -532,7 +532,7 @@ public class BridgeLevel extends ServerLevel {
                 }
             }
             if (entity == null) {
-                entity = entityBlock.newBlockEntity(key, state);
+                entity = made(entityBlock, key, state);
             }
             if (entity != null) {
                 entity.setLevel(this);
@@ -550,6 +550,36 @@ public class BridgeLevel extends ServerLevel {
             }
         }
         return entity;
+    }
+
+    /**
+     * The block's block entity. Mods that give a block of theirs vanilla's (a sign's) or another mod's tell its type so
+     * through their loader; where that was not heard, the type hears it here.
+     */
+    private BlockEntity made(EntityBlock block, BlockPos pos, BlockState state) {
+        try {
+            return block.newBlockEntity(pos, state);
+        } catch (IllegalStateException refused) {
+            var named = java.util.regex.Pattern.compile("^Invalid block entity (\\S+) ").matcher(String.valueOf(refused.getMessage()));
+            var type = named.find() ? net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE
+                    .getValue(net.minecraft.resources.Identifier.parse(named.group(1))) : null;
+            if (type == null || type.isValid(state)) {
+                throw refused;
+            }
+            try {
+                for (var field : net.minecraft.world.level.block.entity.BlockEntityType.class.getDeclaredFields()) {
+                    if (field.getType() == java.util.Set.class && !java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                        field.setAccessible(true);
+                        var blocks = new java.util.HashSet<Object>((java.util.Set<?>) field.get(type));
+                        blocks.add(state.getBlock());
+                        field.set(type, blocks);
+                    }
+                }
+            } catch (ReflectiveOperationException e) {
+                throw refused;
+            }
+            return block.newBlockEntity(pos, state);
+        }
     }
 
     /** The loaders' {@code BlockEntity.onLoad}: told once, before its first tick, when what is around it can be asked about. */
@@ -633,8 +663,12 @@ public class BridgeLevel extends ServerLevel {
     void madeBlockEntities(java.util.Collection<BlockPos> made, java.util.List<? extends net.minecraft.world.entity.player.Player> players) {
         for (BlockPos pos : made) {
             if (near(players, pos)) {
-                if (getBlockState(pos).hasBlockEntity()) {
-                    getBlockEntity(pos);
+                try {
+                    if (getBlockState(pos).hasBlockEntity()) {
+                        getBlockEntity(pos);
+                    }
+                } catch (RuntimeException | LinkageError e) {
+                    System.err.println("Copperbrew: block entity at " + pos.toShortString() + " not made: " + e);
                 }
             } else {
                 if (farBlockEntities == null) {

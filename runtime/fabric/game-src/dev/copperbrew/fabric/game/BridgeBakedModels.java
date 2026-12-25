@@ -54,12 +54,25 @@ final class BridgeBakedModels {
         BridgeBakedModels self = new BridgeBakedModels(warnings);
         JsonObject blocks = new JsonObject();
         JsonObject items = new JsonObject();
-        var states = BridgeItemModels.load(
-                net.minecraft.client.resources.model.BlockStateModelLoader.loadBlockStates(self.assets, Runnable::run).join());
+        var states = BridgeItemModels.blockStates();
         for (Block block : BuiltInRegistries.BLOCK) {
             Identifier id = BuiltInRegistries.BLOCK.getKey(block);
             if (namespaces.contains(id.getNamespace()) && self.own(id.withPath("blockstates/" + id.getPath() + ".json"))) {
                 self.guarded("block " + id, () -> blocks.add(id.toString(), self.block(block, states.models())));
+            }
+            if (namespaces.contains(id.getNamespace()) && block instanceof net.minecraft.world.level.block.LiquidBlock) {
+                self.guarded("fluid " + id, () -> {
+                    JsonObject looks = new JsonObject();
+                    for (BlockState state : block.getStateDefinition().getPossibleStates()) {
+                        JsonObject look = BridgeFluids.model(state);
+                        if (look != null) {
+                            looks.addProperty(name(state), self.numbered(look));
+                        }
+                    }
+                    if (!looks.entrySet().isEmpty()) {
+                        blocks.add(id.toString(), looks);
+                    }
+                });
             }
         }
         for (var item : BuiltInRegistries.ITEM) {
@@ -222,6 +235,33 @@ final class BridgeBakedModels {
             }
         }
         return parts.isEmpty() || parts.getFirst().useAmbientOcclusion();
+    }
+
+    /** {@code ModelManager.getBlockStateModelSet}: every block's models, baked when first asked for. */
+    static final class BlockModels extends net.minecraft.client.renderer.block.BlockStateModelSet {
+        private final Map<BlockState, BlockStateModel> baked = new java.util.concurrent.ConcurrentHashMap<>();
+
+        BlockModels() {
+            super(Map.of(), (BlockStateModel) Allocate.nothing(BlockStateModel.class));
+        }
+
+        @Override
+        public BlockStateModel get(BlockState state) {
+            BlockStateModel known = baked.get(state);
+            if (known == null) {
+                known = missingModel();
+                try {
+                    var root = BridgeItemModels.blockStates().models().get(state);
+                    if (root != null) {
+                        known = root.bake(state, BridgeItemModels.baker());
+                    }
+                } catch (RuntimeException | LinkageError e) {
+                    System.err.println("Copperbrew: the model of " + state + " was not baked: " + e);
+                }
+                baked.put(state, known);
+            }
+            return known;
+        }
     }
 
     private static Method method(Class<?> owner, String name, int parameters) {
@@ -410,6 +450,10 @@ final class BridgeBakedModels {
         model.add("textures", faces.textures);
         model.addProperty("ambientocclusion", ambientOcclusion);
         model.add("quads", faces.quads);
+        return numbered(model);
+    }
+
+    private int numbered(JsonObject model) {
         return known.computeIfAbsent(model, m -> {
             models.add(m);
             return models.size() - 1;

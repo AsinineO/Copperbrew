@@ -117,6 +117,16 @@ fn forge_generation(r: &JarReport) -> Option<String> {
     Some(v.into())
 }
 
+/// What an undeclared Fabric jar's code was built for at the latest: the last classes of 1.20.1 and of 1.21.1.
+fn fabric_generation(r: &JarReport) -> Option<String> {
+    match r.nested.iter().map(|n| n.newest_class).fold(r.newest_class, u32::max) {
+        _ if r.loader != Loader::Fabric => None,
+        1..=8587 => Some("1.20.1".into()),
+        8588..=9830 => Some("1.21.1".into()),
+        _ => None,
+    }
+}
+
 fn era(r: &JarReport, target: &str) -> Era {
     if let Some(until) = r.code_until.filter(|v| compare(target, v) == Ordering::Greater) {
         let named = r.minecraft.as_deref().and_then(named_version).or_else(|| version_hint(r));
@@ -126,9 +136,10 @@ fn era(r: &JarReport, target: &str) -> Era {
     if let Some(since) = r.code_since.filter(|v| compare(target, v) == Ordering::Less) {
         return Era::Newer { version: since.into() };
     }
-    let obfuscated = matches!(r.naming, Naming::Intermediary | Naming::Srg);
+    let inner = r.nested.iter().filter(|_| r.loader == Loader::Fabric).map(|n| n.naming); // a jar of jars
+    let obfuscated = inner.chain([r.naming]).any(|n| matches!(n, Naming::Intermediary | Naming::Srg));
     let Some(req) = r.minecraft.clone().or_else(|| r.nested.iter().find_map(|n| n.minecraft.clone())) else {
-        return match version_hint(r) {
+        return match version_hint(r).or_else(|| fabric_generation(r)) {
             Some(_) if r.code_until.is_some() => Era::Native,
             Some(v) => classify(&v, target),
             None if obfuscated => Era::Older { version: "an older version (not declared)".into() },
@@ -137,7 +148,7 @@ fn era(r: &JarReport, target: &str) -> Era {
     };
     if req.contains('$') {
         // An unexpanded build placeholder such as `$mcversion`.
-        return if let Some(v) = version_hint(r) { classify(&v, target) } else if obfuscated { Era::Older { version: "an older version (not declared)".into() } } else { Era::Unknown };
+        return if let Some(v) = version_hint(r).or_else(|| fabric_generation(r)) { classify(&v, target) } else if obfuscated { Era::Older { version: "an older version (not declared)".into() } } else { Era::Unknown };
     }
     // Old Forge's mcversion is the exact version, not a minimum.
     let fits = if r.loader == Loader::LegacyForge { compare(target, &req) == Ordering::Equal } else { meets(r.loader, target, &req) };
@@ -154,7 +165,11 @@ fn era(r: &JarReport, target: &str) -> Era {
         if r.loader == Loader::LegacyForge && req != "*" {
             return Era::Native; // named exactly, so its generation's code has nothing to add
         }
-        return match version_hint(r) {
+        // An old Fabric mod for "1.20 or later" runs on 1.20's versions, not on 1.21's.
+        let line = |v: &str| v.split('.').take(2).collect::<Vec<_>>().join(".");
+        let made = fabric_generation(r).filter(|_| compare(target, "26.1") == Ordering::Less);
+        let least = if made.as_deref() == Some(target) { None } else { made.and_then(|m| named_version(&req).or(Some(m))).filter(|v| line(v) != line(target)) };
+        return match version_hint(r).or(least) {
             Some(v) if compare(&v, target) != Ordering::Equal => classify(&v, target),
             _ => Era::Native,
         };
@@ -201,11 +216,12 @@ pub fn check(reports: &[JarReport], target: &str) -> Vec<JarCheck> {
                 .iter()
                 .filter(|d| !r.mods.iter().any(|m| m.id == d.id))
                 .map(|d| {
+                    // Fabric's API made for Forge names its parts fabric_api, fabric_biome_api_v1.
                     let id = if d.id == "fabric" { "fabric-api" } else { d.id.as_str() };
                     let status = if HOST_IDS.contains(&id) || r.loader == Loader::LegacyForge && HOST_IDS.contains(&id.to_ascii_lowercase().as_str()) {
                         DepStatus::Host
                     } else {
-                        let candidates: Vec<_> = provided.iter().filter(|(pid, _, _)| pid == id || r.loader == Loader::LegacyForge && pid.eq_ignore_ascii_case(id)).collect();
+                        let candidates: Vec<_> = provided.iter().filter(|(pid, _, _)| pid == id || pid.replace('_', "-") == id || r.loader == Loader::LegacyForge && pid.eq_ignore_ascii_case(id)).collect();
                         match candidates.iter().find(|(_, v, _)| meets(r.loader, v, &d.requirement)) {
                             Some((_, v, f)) => DepStatus::Found { file: f.clone(), version: v.clone() },
                             None => match candidates.first() {

@@ -144,9 +144,9 @@ public final class Pictures {
         @SuppressWarnings("unchecked")
         Atlas(ResourceLocation name) {
             map = (TextureMap) Minecraft.getMinecraft().renderEngine.getTexture(name);
-            TextureAtlasSprite any = map.missingImage;
-            width = Math.round(any.getIconWidth() / (any.getMaxU() - any.getMinU()));
-            height = Math.round(any.getIconHeight() / (any.getMaxV() - any.getMinV()));
+            int[] size = size(map.getGlTextureId()); // not from a sprite's corners: this game keeps them 0.01 pixel inside
+            width = size[0];
+            height = size[1];
             across = width / CELL + 1;
             down = height / CELL + 1;
             cells = new TextureAtlasSprite[across * down];

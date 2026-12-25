@@ -115,7 +115,7 @@ fn wake_helper(g: usize) {
     std::thread::spawn(move || {
         let Some(group) = self::group(g) else { return };
         let helper = &group.helpers[i];
-        let link = start(&group.helper_command, group.dir.as_deref(), g).and_then(|mut link| link.wait_ready().map(|_| link));
+        let link = start(&own_folder(&group.helper_command, i), group.dir.as_deref(), g).and_then(|mut link| link.wait_ready().map(|_| link));
         match link {
             Some(link) => {
                 if let Ok(mut slot) = helper.slot.lock() {
@@ -208,9 +208,9 @@ fn start_groups(config: &Value) {
             name: entry["name"].as_str().unwrap_or("java").to_owned(),
             link: Mutex::new(start(&entry["command"], dir, g)),
             helpers: (0..helpers)
-                .map(|_| {
+                .map(|i| {
                     // With many loaders most have no part in most worlds' generation: theirs start when asked.
-                    let link = if listed.len() > 2 { None } else { start(&helper, dir, g) };
+                    let link = if listed.len() > 2 { None } else { start(&own_folder(&helper, i), dir, g) };
                     Helper {
                         state: AtomicU8::new(if link.is_some() { HELPER_RUNNING } else { HELPER_STOPPED }),
                         slot: Mutex::new((link, 0)),
@@ -419,6 +419,69 @@ const JAVA_MEMORY: &[&str] = &[
     "-XX:ReservedCodeCacheSize=160m",
     "-Xss1m",
 ];
+
+/// A helper's command with a game folder of its own beside the main process's ("game-helper1"): two
+/// processes in one folder fight over the files mods keep open there (a native library written at
+/// each start). Only this function's folder is written to.
+/// shortcut: only games started with `--gameDir` (the old versions); 26.x keeps a large class cache
+/// in its folder, worth sharing until a mod there trips over it.
+fn own_folder(command: &Value, helper: usize) -> Value {
+    let mut out = command.clone();
+    let Some(args) = out.as_array_mut() else { return out };
+    let Some(game) = args.iter().position(|a| a == "--gameDir").and_then(|i| args.get(i + 1)?.as_str().map(str::to_owned)) else {
+        return out;
+    };
+    let own = format!("{}-helper{}", game.trim_end_matches(['/', '\\']), helper + 1);
+    if let Err(e) = mirror(std::path::Path::new(&game), std::path::Path::new(&own), true) {
+        log(&format!("a helper shares its game's folder: {own}: {e}"));
+        return out;
+    }
+    for arg in args.iter_mut() {
+        if arg.as_str() == Some(&game) {
+            *arg = json!(own);
+        } else if arg.as_str() == Some(&format!("-Dcopperbrew.gameDir={game}")) {
+            *arg = json!(format!("-Dcopperbrew.gameDir={own}"));
+        }
+    }
+    out
+}
+
+/// Makes `to` hold what `from` does: jars linked, not copied; jars no longer in `from` taken out.
+fn mirror(from: &std::path::Path, to: &std::path::Path, top: bool) -> std::io::Result<()> {
+    let is_jar = |p: &std::path::Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("jar"));
+    std::fs::create_dir_all(to)?;
+    for old in std::fs::read_dir(to)? {
+        let old = old?.path();
+        if is_jar(&old) && !old.file_name().is_some_and(|n| from.join(n).exists()) {
+            std::fs::remove_file(old)?;
+        }
+    }
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (path, name) = (entry.path(), entry.file_name());
+        let there = to.join(&name);
+        if entry.file_type()?.is_dir() {
+            // The world's data, the assets and what is only written stay where they are.
+            if !(top && ["logs", "saves", "crash-reports", "bridge", "assets"].iter().any(|n| name == *n)) {
+                mirror(&path, &there, false)?;
+            }
+        } else if is_jar(&path) {
+            let new = entry.metadata()?;
+            let same = there.metadata().is_ok_and(|old| old.len() == new.len() && old.modified().ok() == new.modified().ok());
+            if !same {
+                if there.exists() {
+                    std::fs::remove_file(&there)?;
+                }
+                if std::fs::hard_link(&path, &there).is_err() {
+                    std::fs::copy(&path, &there)?;
+                }
+            }
+        } else {
+            let _ = std::fs::copy(&path, &there); // a file in use is one the helper makes itself
+        }
+    }
+    Ok(())
+}
 
 fn start(command: &Value, dir: Option<&str>, group: usize) -> Option<Link> {
     let command: Vec<String> = command.as_array()?.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
@@ -3074,3 +3137,22 @@ impl Hooks for Mod {
     }
 }
 
+#[cfg(test)]
+mod helper_folder {
+    #[test]
+    fn a_helper_gets_the_games_mods_in_its_own_folder() {
+        let game = std::env::temp_dir().join(format!("copperbrew-own-folder-{}", std::process::id())).join("game");
+        std::fs::create_dir_all(game.join("mods")).unwrap();
+        std::fs::create_dir_all(game.join("logs")).unwrap();
+        std::fs::write(game.join("mods/a.jar"), "a").unwrap();
+        std::fs::write(game.join("mods/a.toml"), "x").unwrap();
+        let command = serde_json::json!(["java", "--gameDir", game.to_str().unwrap()]);
+        let own = std::path::PathBuf::from(super::own_folder(&command, 0)[2].as_str().unwrap());
+        assert!(own.ends_with("game-helper1") && own.join("mods/a.jar").exists() && own.join("mods/a.toml").exists());
+        assert!(!own.join("logs").exists());
+        std::fs::rename(game.join("mods/a.jar"), game.join("mods/b.jar")).unwrap();
+        super::own_folder(&command, 0);
+        assert!(own.join("mods/b.jar").exists() && !own.join("mods/a.jar").exists());
+        std::fs::remove_dir_all(game.parent().unwrap()).unwrap();
+    }
+}

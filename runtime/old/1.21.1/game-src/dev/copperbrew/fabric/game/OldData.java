@@ -30,6 +30,17 @@ final class OldData {
         RegistryAccess.Frozen builtIn = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
         RegistryAccess.Frozen all = new RegistryAccess.ImmutableRegistryAccess(
                 Stream.concat(builtIn.registries(), world.registries())).freeze();
+        try {
+            // The tags come with the world's other data, as in the game: a mod may take part in their loading only
+            // once for each time the registries were read.
+            ReloadableServerResources loaded = load(data, world);
+            loaded.updateRegistryTags();
+            server = loaded;
+            serverOf = world;
+            return all;
+        } catch (RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: the world's data did not load, only its tags do: " + e);
+        }
         TagManager tags = new TagManager(all);
         tags.reload(new net.minecraft.server.packs.resources.PreparableReloadListener.PreparationBarrier() {
             @Override
@@ -65,12 +76,22 @@ final class OldData {
                 .reload(layers(world), new BridgeResources("data"), Runnable::run).join().compositeAccess());
     }
 
+    private static ReloadableServerResources server;
+    private static RegistryAccess.Frozen serverOf;
+
     static ReloadableServerResources server(BridgeResources data, RegistryAccess.Frozen world) {
-        ReloadableServerResources made = ReloadableServerResources.loadResources(data, layers(world),
-                net.minecraft.world.flag.FeatureFlags.REGISTRY.allFlags(),
-                net.minecraft.commands.Commands.CommandSelection.DEDICATED, 2, Runnable::run, Runnable::run).join();
+        if (server != null && serverOf == world) {
+            return server;
+        }
+        ReloadableServerResources made = load(data, world);
         made.updateRegistryTags();
         return made;
+    }
+
+    private static ReloadableServerResources load(BridgeResources data, RegistryAccess.Frozen world) {
+        return Queued.run(later -> ReloadableServerResources.loadResources(data, layers(world),
+                net.minecraft.world.flag.FeatureFlags.REGISTRY.allFlags(),
+                net.minecraft.commands.Commands.CommandSelection.DEDICATED, 2, later, later));
     }
 
     /** Minecraft's list of data-pack registries with the mods' own, which each loader keeps in its own place. */

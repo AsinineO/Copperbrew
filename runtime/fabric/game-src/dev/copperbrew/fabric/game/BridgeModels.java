@@ -42,9 +42,28 @@ public final class BridgeModels {
             Class<?> loader = Class.forName("net.neoforged.fml.ModLoader");
             var post = loader.getMethod("postEvent", Class.forName("net.neoforged.bus.api.Event"));
             // Their model layers first (NeoForge keeps them for vanilla's model set), then the renderers.
-            for (String name : List.of("RegisterLayerDefinitions", "RegisterRenderers")) {
-                Class<?> event = Class.forName("net.neoforged.neoforge.client.event.EntityRenderersEvent$" + name);
-                post.invoke(null, event.getConstructor().newInstance());
+            for (String name : List.of("event.EntityRenderersEvent$RegisterLayerDefinitions", "event.EntityRenderersEvent$CreateSkullModels",
+                    "event.EntityRenderersEvent$RegisterRenderers", "renderstate.RegisterRenderStateModifiersEvent")) {
+                Class<?> event = Class.forName("net.neoforged.neoforge.client." + name);
+                Object[] with = {};
+                Map<Object, Object> faces = new HashMap<>(); // filled apart: a mod may have put its own there itself by now
+                if (name.endsWith("SkullModels")) {
+                    Field heads = Class.forName("net.neoforged.neoforge.client.ClientHooks").getDeclaredField("skullModelsByType");
+                    heads.setAccessible(true);
+                    with = new Object[] {heads.get(null), faces};
+                }
+                try {
+                    post.invoke(null, event.getConstructors()[0].newInstance(with));
+                } catch (java.lang.reflect.InvocationTargetException e) {
+                    System.err.println("Copperbrew: a mod's part in " + name + " failed: " + e.getCause());
+                }
+                if (!faces.isEmpty()) {
+                    Field skins = net.minecraft.client.renderer.blockentity.SkullBlockRenderer.class.getDeclaredField("SKIN_BY_TYPE");
+                    skins.setAccessible(true);
+                    @SuppressWarnings("unchecked")
+                    var all = (Map<Object, Object>) skins.get(null);
+                    faces.forEach(all::putIfAbsent);
+                }
             }
             BridgeClient.models();
             addLayers(post);
@@ -106,6 +125,22 @@ public final class BridgeModels {
             Field resources = EntityRendererProvider.Context.class.getDeclaredField("resourceManager");
             resources.setAccessible(true);
             resources.set(made, new BridgeResources("assets"));
+            Field blocks = EntityRendererProvider.Context.class.getDeclaredField("blockModelResolver");
+            blocks.setAccessible(true);
+            blocks.set(made, new net.minecraft.client.renderer.block.BlockModelResolver(modelManager()));
+            Field skins = EntityRendererProvider.Context.class.getDeclaredField("playerSkinRenderCache");
+            skins.setAccessible(true);
+            skins.set(made, skins());
+            var armour = new net.minecraft.client.resources.model.EquipmentAssetManager();
+            net.minecraft.server.packs.resources.SimpleReloadInstance.of(new BridgeResources("assets"), List.of(armour), Runnable::run, Runnable::run,
+                    java.util.concurrent.CompletableFuture.completedFuture(net.minecraft.util.Unit.INSTANCE)).done().join();
+            Field assets = EntityRendererProvider.Context.class.getDeclaredField("equipmentAssets");
+            assets.setAccessible(true);
+            assets.set(made, armour);
+            Field worn = EntityRendererProvider.Context.class.getDeclaredField("equipmentRenderer");
+            worn.setAccessible(true);
+            // shortcut: no palettes, so armour with a trim is not drawn; mix them when a mod's mob wears one
+            worn.set(made, new net.minecraft.client.renderer.entity.layers.EquipmentLayerRenderer(armour, null));
             context = made;
         }
         return context;
@@ -382,6 +417,64 @@ public final class BridgeModels {
         return dispatcher;
     }
 
+    private static net.minecraft.client.renderer.PlayerSkinRenderCache skins;
+
+    /** Players' skins for the mods' renderers: Minecraft's own default ones, as before a skin is downloaded. */
+    static synchronized net.minecraft.client.renderer.PlayerSkinRenderCache skins() throws ReflectiveOperationException {
+        if (skins == null) {
+            skins = new net.minecraft.client.renderer.PlayerSkinRenderCache(null, Allocate.instance(StandInSkins.class),
+                    (net.minecraft.server.players.ProfileResolver) Allocate.nothing(net.minecraft.server.players.ProfileResolver.class));
+        }
+        return skins;
+    }
+
+    /** The client's textures and skins, and what the player's account allows (nothing asked of Mojang). */
+    static void pictures(net.minecraft.client.Minecraft client) throws ReflectiveOperationException {
+        for (var each : Map.of("textureManager", Allocate.instance(StandInTextures.class), "skinManager", Allocate.instance(StandInSkins.class),
+                "playerSkinRenderCache", skins(), "userPropertiesFuture", java.util.concurrent.CompletableFuture.completedFuture(
+                        com.mojang.authlib.minecraft.UserApiService.OFFLINE_PROPERTIES)).entrySet()) {
+            Field field = net.minecraft.client.Minecraft.class.getDeclaredField(each.getKey());
+            field.setAccessible(true);
+            field.set(client, each.getValue());
+        }
+    }
+
+    /** Horizon has the pictures: here none is loaded. */
+    // shortcut: those a mod's code makes are not passed on, do as the 1.12.2 engine does when one is seen to be missing
+    static final class StandInTextures extends net.minecraft.client.renderer.texture.TextureManager {
+        @SuppressWarnings("unused")
+        private StandInTextures() {
+            super(null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public void registerAndLoad(net.minecraft.resources.Identifier id, net.minecraft.client.renderer.texture.ReloadableTexture texture) {
+        }
+
+        @Override
+        public void register(net.minecraft.resources.Identifier id, net.minecraft.client.renderer.texture.AbstractTexture texture) {
+        }
+
+        @Override
+        public void release(net.minecraft.resources.Identifier id) {
+        }
+    }
+
+    static final class StandInSkins extends net.minecraft.client.resources.SkinManager {
+        @SuppressWarnings("unused")
+        private StandInSkins() {
+            super(null, null, null, null);
+            throw new AssertionError("allocated, never constructed");
+        }
+
+        @Override
+        public java.util.concurrent.CompletableFuture<java.util.Optional<net.minecraft.world.entity.player.PlayerSkin>> get(
+                com.mojang.authlib.GameProfile of) {
+            return java.util.concurrent.CompletableFuture.completedFuture(java.util.Optional.empty());
+        }
+    }
+
     private static StandInModels models;
 
     /**
@@ -392,6 +485,13 @@ public final class BridgeModels {
     static synchronized net.minecraft.client.resources.model.ModelManager modelManager() throws ReflectiveOperationException {
         if (models == null) {
             models = Allocate.instance(StandInModels.class);
+            try {
+                Field standalone = net.minecraft.client.resources.model.ModelManager.class.getDeclaredField("bakedStandaloneModels");
+                standalone.setAccessible(true);
+                standalone.set(models, standalone.getType().getConstructor(Map.class).newInstance(new BridgeItemModels.Standalone()));
+            } catch (NoSuchFieldException absent) {
+                // NeoForge's, for models that belong to no block or item.
+            }
         }
         return models;
     }
@@ -413,6 +513,26 @@ public final class BridgeModels {
         @Override
         public net.minecraft.client.renderer.item.ClientItem.Properties getItemProperties(net.minecraft.resources.Identifier id) {
             return BridgeItemModels.properties(id);
+        }
+
+        private BridgeBakedModels.BlockModels blocks;
+        private net.minecraft.client.renderer.block.BlockModelSet placed;
+
+        @Override
+        public synchronized net.minecraft.client.renderer.block.BlockStateModelSet getBlockStateModelSet() {
+            if (blocks == null) {
+                blocks = new BridgeBakedModels.BlockModels();
+            }
+            return blocks;
+        }
+
+        @Override
+        public synchronized net.minecraft.client.renderer.block.BlockModelSet getBlockModelSet() {
+            if (placed == null) {
+                placed = new net.minecraft.client.renderer.block.BlockModelSet(getBlockStateModelSet(), Map.of(),
+                        net.minecraft.client.Minecraft.getInstance().getBlockColors());
+            }
+            return placed;
         }
 
         @Override
@@ -463,6 +583,29 @@ public final class BridgeModels {
         private Dispatcher() {
             super(null, null, null, null, null, null, null, null, null, null, null);
             throw new AssertionError("allocated, never constructed");
+        }
+
+        /** Mods' renderers that draw something else than their own creature: as a player, or as another mod's. */
+        @Override
+        @SuppressWarnings("unchecked")
+        public <S extends net.minecraft.client.renderer.entity.state.EntityRenderState> net.minecraft.client.renderer.entity.EntityRenderer<?, ? super S> getRenderer(S state) {
+            return state instanceof net.minecraft.client.renderer.entity.state.AvatarRenderState player
+                    ? (net.minecraft.client.renderer.entity.EntityRenderer<?, ? super S>) (Object) getRenderer(player)
+                    : (net.minecraft.client.renderer.entity.EntityRenderer<?, ? super S>) entityRenderer(state.entityType);
+        }
+
+        @Override
+        public net.minecraft.client.renderer.entity.player.AvatarRenderer<?> getRenderer(net.minecraft.client.renderer.entity.state.AvatarRenderState state) {
+            try {
+                Field players = net.minecraft.client.renderer.entity.EntityRenderDispatcher.class.getDeclaredField("playerRenderers");
+                players.setAccessible(true);
+                if (players.get(this) == null) {
+                    players.set(this, net.minecraft.client.renderer.entity.EntityRenderers.createAvatarRenderers(context()));
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+            return super.getRenderer(state);
         }
 
         /**

@@ -36,6 +36,7 @@ public final class Launch extends FMLClientLaunchProvider {
     public Callable<Void> launchService(String[] args, ITransformingClassLoader loader) {
         return () -> {
             beforeStart(loader);
+            Patches.mayMiss();
             loader.addTargetPackageFilter(getPackagePredicate());
             Class<?> main = Class.forName("dev.copperbrew.old.game.Main", true, loader.getInstance());
             try {

@@ -98,9 +98,31 @@ public final class BridgeCreatures {
                 entity.setId(entity.level().getNextEntityId());
             }
             TWINS.put(entity.getUUID(), entity);
+            inWorld(entity, true);
             return true;
         }
         return false;
+    }
+
+    /**
+     * Tells an entity it is in the world, or no longer, as Forge and NeoForge do: a mod asks
+     * {@code isAddedToWorld()} before it adds a creature's parts again. Fabric has no such calls.
+     */
+    private static void inWorld(Entity entity, boolean in) {
+        if (entity == null) {
+            return;
+        }
+        for (String name : in ? new String[] {"onAddedToLevel", "onAddedToWorld"} : new String[] {"onRemovedFromLevel", "onRemovedFromWorld"}) {
+            try {
+                entity.getClass().getMethod(name).invoke(entity);
+                return;
+            } catch (NoSuchMethodException next) {
+                // another version's name
+            } catch (ReflectiveOperationException | LinkageError e) {
+                System.err.println("Copperbrew: " + name + " of " + entity.getClass().getName() + ": " + (e.getCause() == null ? e : e.getCause()));
+                return;
+            }
+        }
     }
 
     /** The mod creature whose body in Horizon has this entity id, or null. */
@@ -125,7 +147,7 @@ public final class BridgeCreatures {
         String dim = request.get("dim").getAsString();
         for (JsonElement g : request.getAsJsonArray("gone")) {
             UUID uuid = UUID.fromString(g.getAsString());
-            TWINS.remove(uuid);
+            inWorld(TWINS.remove(uuid), false);
             BODIES.remove(uuid);
             DIMENSION.remove(uuid);
             Mirrors.gone(uuid);
@@ -170,6 +192,7 @@ public final class BridgeCreatures {
                     }
                 }
                 TWINS.put(uuid, twin);
+                inWorld(twin, true);
             }
             BODIES.put(uuid, c.get("id").getAsInt());
             DIMENSION.put(uuid, dim);

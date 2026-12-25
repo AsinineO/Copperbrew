@@ -66,6 +66,24 @@ CENTRAL = "https://repo1.maven.org/maven2/"
 DOWNGRADER = CENTRAL + "xyz/wagyourtail/jvmdowngrader/"
 
 
+# Fabric's mods in the engines of Forge and NeoForge: Sinytra's Connector and its port of Fabric's API.
+MODRINTH = "https://cdn.modrinth.com/data/"
+CONNECTOR = {
+    "1.20.1": {"u58R1TMW/versions/1MQDrKN7/Connector-1.0.0-beta.49%2B1.20.1.jar": "2b167110353c0622939a674b80ae35b1ed6b5625",
+               "Aqlf1Shp/versions/g0MxcWXy/fabric-api-0.92.6%2B1.11.15%2B1.20.1.jar": "a37689ff8da8a32f82304ea4a1011873bb4c7eca"},
+    "1.21.1": {"u58R1TMW/versions/IITF0PRC/connector-2.0.0-beta.17%2B1.21.1-full.jar": "15e652d3628b1bcb644b93576fcab154496f770a",
+               "Aqlf1Shp/versions/C4eskNuR/forgified-fabric-api-0.116.15%2B2.3.6%2B1.21.1.jar": "1fe1ca9f440cd30c86186e42505694b70ececc11"}}
+
+
+def connector(minecraft):
+    """Those jars beside the engine; scripts/test_mods.py puts them with the mods when a Fabric mod is there."""
+    for url, sha1 in CONNECTOR.get(minecraft, {}).items():
+        file = OLD / minecraft / "connector" / url.rsplit("/", 1)[1].replace("%2B", "+")
+        if not file.exists():
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(get(MODRINTH + url, sha1))
+
+
 def java_8(jar, classpath):
     """The jar's classes rewritten to run on Java 8."""
     made = jar.with_name("new-" + jar.name)
@@ -333,6 +351,7 @@ def main(minecraft):
         return legacy.main(sys.modules[__name__], minecraft)
     base = OLD / minecraft
     client = base / "client"
+    connector(minecraft)
     version = install(minecraft, client)
     folder = client / "libraries"
     loader = [folder / library["downloads"]["artifact"]["path"] for library in version["libraries"]]
@@ -343,7 +362,7 @@ def main(minecraft):
     classpath = loader + [p for p in libraries(minecraft, client) if p.name not in names]
     launch, game = base / "launch.jar", base / "game.jar"
     src = HERE / minecraft
-    jar(launch, sorted((src / "src").rglob("*.java")), src / "src", classpath, RELEASE)
+    jar(launch, sorted([*(src / "src").rglob("*.java"), *(HERE / "patches").rglob("*.java")]), src / "src", classpath, RELEASE)
     patched = [p for kind in ("net/minecraft/client", "net/neoforged/neoforge", "net/minecraftforge/forge") for p in (folder / kind).rglob("*.jar") if "slim" not in p.name]
     patched.sort(key=lambda p: ("srg" in p.name, "universal" in p.name))  # what the loader changed first
     numbered = (folder / "de").exists() and minecraft != "1.21.1"

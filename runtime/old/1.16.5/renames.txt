@@ -164,6 +164,7 @@ drop vanillaDisplay
 poseParts\(Matrix4f m\) \{ => poseParts(Matrix4f pose) {\n        org.joml.Matrix4f m = dev.copperbrew.since.Joml.of(pose);
 
 [BridgeChunkMap.java]
+net\.minecraft\.server\.level\.ChunkMap\$TrackedEntity => net.minecraft.world.server.ChunkManager$EntityTracker
 @Override\n    public net\.minecraft\.server\.level\.DistanceManager getDistanceManager => public net.minecraft.server.level.DistanceManager tickets
 watching\.add\(p\.connection\) => watching.add(p)
 31, bridgeLevel, null, null, null => 31, null, null, null
@@ -302,7 +303,8 @@ drop scheduleTick
 chunk\.getSection\(getSectionIndex\(pos\.getY\(\)\)\) => ((BridgeChunk) chunk).section(pos.getY() >> 4)
 getMinBuildHeight\(\), all => 0, all
 block instanceof EntityBlock entityBlock => state.hasTileEntity()
-entityBlock\.newBlockEntity\(key, state\) => state.createTileEntity(this)
+made\(entityBlock, key, state\) => made(null, key, state)
+put made => private BlockEntity made(EntityBlock block, BlockPos pos, BlockState state) {\n        return state.createTileEntity(this);\n    }\n\n    /** Horizon keeps which chunk an entity is in; the chunks here have no lists of them. */\n    @Override\n    public void updateChunkPos(net.minecraft.world.entity.Entity entity) {\n    }
 BlockEntity\.loadStatic\(key, state, saved\) => BlockEntity.loadStatic(state, saved)
 setLevelAndPosition\(this, pos\);\n                if => setLevelAndPosition(this, key);\n                if
 entity\.load\(data\) => entity.load(entity.getBlockState(), data)
@@ -363,3 +365,5 @@ getNonDefaultValues\(\) => getAll()
 DataValue<\?> => DataItem<?>
 [BridgeNeighbours.java]
 entity\.level\(\) != level => entity.level != level
+[BridgeFluids.java]
+put look => static Look look(FluidState fluid) {\n        var look = fluid.getType().getAttributes();\n        return look.getStillTexture() == null ? null : new Look(look.getStillTexture(), look.getFlowingTexture() == null ? look.getStillTexture() : look.getFlowingTexture(), look.getColor());\n    }

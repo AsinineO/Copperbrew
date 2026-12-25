@@ -97,6 +97,8 @@ pub struct JarReport {
     /// The Minecraft versions the code itself fits, from what it calls Minecraft's classes and members.
     pub code_since: Option<&'static str>,
     pub code_until: Option<&'static str>,
+    /// The highest `class_1234` the code names: Fabric's numbers only grow from one Minecraft to the next.
+    pub newest_class: u32,
     pub native_libraries: Vec<String>,
     /// Classes referring to LWJGL OpenGL directly (old rendering).
     pub opengl_classes: usize,
@@ -131,6 +133,23 @@ fn has_numbered_member(b: &[u8]) -> bool {
             && w[3].is_ascii_digit()
             && b[i + 2..].iter().position(|c| !c.is_ascii_digit()).is_some_and(|end| end >= 3 && b[i + 2 + end] == b'_')
     })
+}
+
+fn newest_class(b: &[u8]) -> u32 {
+    let name = b"/class_";
+    let numbers = b.windows(name.len()).enumerate().filter(|(_, w)| w == name);
+    numbers
+        .filter_map(|(i, _)| {
+            let digits: String = b[i + name.len()..].iter().take(6).take_while(|c| c.is_ascii_digit()).map(|c| *c as char).collect();
+            digits.parse().ok()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn the_newest_class_is_the_highest_number() {
+    assert_eq!(newest_class(b"\x01Lnet/minecraft/class_9331;net/minecraft/class_1297$class_2 my/class_name"), 9331);
 }
 
 /// The narrowest span all of a jar's marks agree on. Marks that contradict each other (code for several
@@ -251,6 +270,7 @@ fn analyse<R: Read + Seek>(name: &str, zip: &mut zip::ZipArchive<R>, depth: u32)
         cpw_classes: 0,
         code_since: None,
         code_until: None,
+        newest_class: 0,
         native_libraries: vec![],
         opengl_classes: 0,
         blaze3d_classes: 0,
@@ -268,6 +288,7 @@ fn analyse<R: Read + Seek>(name: &str, zip: &mut zip::ZipArchive<R>, depth: u32)
     let mut nested_paths: Vec<String> = vec![];
 
     if let Some(text) = read_text(zip, "fabric.mod.json") {
+        let text = text.replace(char::is_control, " "); // Fabric takes line breaks inside its texts
         r.loader = Loader::Fabric;
         read_fabric(&text, &mut r, &mut mixin_files, &mut nested_paths);
     } else if let Some(text) = read_text(zip, "quilt.mod.json") {
@@ -367,6 +388,7 @@ fn analyse<R: Read + Seek>(name: &str, zip: &mut zip::ZipArchive<R>, depth: u32)
         }
         if contains(&b, b"net/minecraft/class_") || contains(&b, b"method_") && contains(&b, b"net/minecraft/") {
             inter += 1;
+            r.newest_class = r.newest_class.max(newest_class(&b));
         } else if contains(&b, b"func_") || contains(&b, b"field_") && contains(&b, b"net/minecraft") {
             srg += 1;
         } else if contains(&b, b"net/minecraft/world/") || contains(&b, b"net/minecraft/core/") || contains(&b, b"net/minecraft/resources/") {

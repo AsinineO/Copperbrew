@@ -129,6 +129,20 @@ def data(jar, version, far=False):
     return out.getvalue()
 
 
+def gone_pictures(old_client, new_client):
+    """The old Minecraft's models and pictures that 26.3 no longer has under those names (its doors', the
+    dirt path's, a blaze's), which old mods still name: a layer made from the player's own copy of it."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(old_client) as old, zipfile.ZipFile(new_client) as new, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        there, mod = set(new.namelist()), "copperbrew_mc" + Path(old_client).stem.replace(".", "")
+        z.writestr("META-INF/neoforge.mods.toml", f'[[mods]]\nmodId = "{mod}"\nversion = "1"\n')
+        for name in old.namelist():
+            if name.startswith(("assets/minecraft/models/", "assets/minecraft/textures/")) and not name.startswith("assets/minecraft/textures/font/") \
+                    and name not in there and not name.endswith("/"):
+                z.writestr(name, old.read(name))
+    return out.getvalue()
+
+
 def layers(jars, old_client, new_client, out):
     """The files of mods for a far older Minecraft (`old_client`, its jar) as Horizon reads them: a copy in `out`,
     without code, of each jar and each jar in it that has any. Done again when a jar or the rules changed."""
@@ -146,7 +160,7 @@ def layers(jars, old_client, new_client, out):
         pack = json.loads(old.read("version.json"))["pack_version"] if "version.json" in old.namelist() else 3
     data_format, assets_format = (pack["data"], pack["resource"]) if isinstance(pack, dict) else (pack, pack)
     version = {"data": (data_format, 0), "assets": (assets_format, 0)}
-    files = {}
+    files = {f"minecraft-{Path(old_client).stem}.jar": gone_pictures(old_client, new_client)}
 
     def add(name, content):
         with zipfile.ZipFile(io.BytesIO(content)) as z:

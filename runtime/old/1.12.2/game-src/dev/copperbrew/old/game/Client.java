@@ -129,7 +129,11 @@ public final class Client {
                 manager = minecraft.networkManager = null;
             }
             minecraft.integratedServer = null; // or it would wait for that to stop itself
-            minecraft.loadWorld(null);
+            try {
+                minecraft.loadWorld(null);
+            } catch (RuntimeException | LinkageError e) { // a mod's loading screen, which has nothing to show here
+                System.err.println("Copperbrew: a mod failed as the world was left: " + e);
+            }
             minecraft.integratedServer = BridgeServer.current;
             minecraft.currentScreen = null;
             DRAWN.clear();

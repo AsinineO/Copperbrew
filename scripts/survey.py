@@ -2,7 +2,7 @@
 
     python scripts/survey.py old2           then in game: /reload, /function survey:b0, survey:b1, ..., survey:m0, ...
 
-A page's blocks are 2 apart on a floor at X, Y, Z (16 along x, 12 along z), in the order of survey.json next to
+Fluids come last: they flow. A page's blocks are 2 apart on a floor at X, Y, Z (16 along x, 12 along z), in the order of survey.json next to
 the functions; survey:check says which of the page's blocks are no longer there. Mobs stand 6 apart, 6 by 4.
 """
 import json
@@ -13,7 +13,7 @@ from pathlib import Path
 
 CACHE = Path(__file__).resolve().parents[2] / "cache"
 SAVES = Path(os.environ["APPDATA"]) / "horizon" / "instances" / "copperbrew-test" / "saves"
-X, Y, Z = 40, 150, 40
+X, Y, Z = 0, 200, 0
 ACROSS, DOWN = 16, 12
 
 
@@ -38,15 +38,23 @@ def main():
     out = pack / "data" / "survey" / "function"
     out.mkdir(parents=True, exist_ok=True)
     (pack / "pack.mcmeta").write_text(json.dumps({"pack": {"description": "survey", "min_format": 1, "max_format": 999, "pack_format": 100, "supported_formats": [1, 999]}}))
-    blocks, mobs = [], []
+    blocks, mobs, fluids, taken = [], [], [], set()
     for e in exports():
-        blocks += [state(b) for b in e["blocks"] if b.get("template") not in ("minecraft:water", "minecraft:lava") and not b.get("java_portal")]
+        name = lambda thing: thing["id"].split(":")[0]
+        e["blocks"] = [b for b in e["blocks"] if name(b) not in taken]  # a newer version of the mod has the names
+        e["creatures"] = [c for c in e.get("creatures", []) if name(c) not in taken]
+        taken |= {name(thing) for thing in [*e["blocks"], *e["creatures"]]}
+        for b in e["blocks"]:
+            flows = b.get("template") in ("minecraft:water", "minecraft:lava") or "fluid" in b.get("java_class", "").lower()
+            if not b.get("java_portal"):
+                (fluids if flows else blocks).append(state(b))
         mobs += [c["id"] for c in e.get("creatures", []) if c.get("living") and c.get("summonable")]
-    blocks, mobs = list(dict.fromkeys(blocks)), list(dict.fromkeys(mobs))
+    blocks, mobs = list(dict.fromkeys(blocks + fluids)), list(dict.fromkeys(mobs))
     x1, z1 = X + ACROSS * 2, Z + DOWN * 2
     clear = [f"kill @e[type=!player,x={X - 20},y={Y - 20},z={Z - 20},dx=90,dy=60,dz=80]"] + [
         f"fill {X - 1} {y} {Z - 1} {x1} {y + 3} {z1} air strict" for y in range(Y + 1, Y + 13, 4)] + [
         f"fill {X - 1} {Y} {Z - 1} {x1} {Y} {z1} smooth_stone strict"]
+    (out / "clear.mcfunction").write_text("\n".join(clear))
     for n, page in enumerate(pages(blocks, ACROSS * DOWN)):
         at = [(X + i % ACROSS * 2, Y + 1, Z + i // ACROSS * 2) for i in range(len(page))]
         (out / f"b{n}.mcfunction").write_text("\n".join(clear + [f"setblock {x} {y} {z} {b} strict" for (x, y, z), b in zip(at, page)]))

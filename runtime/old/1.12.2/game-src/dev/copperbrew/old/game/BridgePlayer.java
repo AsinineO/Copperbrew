@@ -345,6 +345,7 @@ final class BridgePlayer extends EntityPlayerMP {
     static final class Deaf extends Connection {
         Deaf(MinecraftServer server, EntityPlayerMP player) {
             super(server, new NetworkManager(EnumPacketDirection.SERVERBOUND), player);
+            netManager.channel = new io.netty.channel.embedded.EmbeddedChannel(); // Forge asks it which mods the other end has
         }
 
         @Override

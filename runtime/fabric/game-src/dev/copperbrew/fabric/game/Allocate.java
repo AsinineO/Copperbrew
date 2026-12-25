@@ -45,7 +45,7 @@ final class Allocate {
     }
 
     /** A service that knows nothing: no result, an empty one where the method promises one. */
-    private static Object nothing(Class<?> type) {
+    static Object nothing(Class<?> type) {
         return java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, (self, method, with) -> {
             Class<?> back = method.getReturnType();
             return switch (method.getName()) {
@@ -68,6 +68,9 @@ final class Allocate {
         }
         if (type == long[].class) {
             return new long[100]; // the times of the last hundred ticks, the only such field there is
+        }
+        if (type == net.minecraft.util.RandomSource.class) {
+            return net.minecraft.util.RandomSource.create();
         }
         if (type == java.util.UUID.class) {
             return java.util.UUID.randomUUID();

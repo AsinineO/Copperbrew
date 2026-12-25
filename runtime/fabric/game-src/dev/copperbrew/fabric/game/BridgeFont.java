@@ -26,6 +26,37 @@ final class BridgeFont {
     private static final float MISSING = 6;
 
     private final Map<Integer, Float> advances = new HashMap<>();
+    /** Where each character's picture is: its file, its corners there (0 to 1), and its place on a line. */
+    private final Map<Integer, Place> places = new HashMap<>();
+    private static BridgeFont inWorld;
+
+    record Place(String texture, float u0, float v0, float u1, float v1, float up, float width, float height) {
+    }
+
+    interface Drawn {
+        void glyph(Place place, float x, float y, int color);
+    }
+
+    /** Text drawn in the world (a sign's), a character at a time from (x, y); a style's own colour comes before {@code color}. */
+    static synchronized void draw(net.minecraft.util.FormattedCharSequence text, float x, float y, int color, Drawn out) {
+        if (inWorld == null) {
+            inWorld = new BridgeFont();
+            try {
+                inWorld.load("minecraft", "default");
+            } catch (IOException e) {
+                System.err.println("Copperbrew: no text in the world: " + e);
+            }
+        }
+        float[] at = {x};
+        text.accept((index, style, codepoint) -> {
+            Place place = inWorld.places.get(codepoint);
+            if (place != null) {
+                out.glyph(place, at[0], y, style.getColor() == null ? color : style.getColor().getValue() | color & 0xFF000000);
+            }
+            at[0] += inWorld.width(codepoint, style);
+            return true;
+        });
+    }
 
     private BridgeFont() {
     }
@@ -137,6 +168,11 @@ final class BridgeFont {
                     continue;
                 }
                 int lit = litWidth(image, c * cellW, r * cellH, cellW, cellH);
+                if (lit > 0) {
+                    places.put(codepoint, new Place((file.length == 2 ? file[0] + ":" + file[1] : file[0]).replace("minecraft:", "").replace(".png", ""),
+                            (float) c / codepoints[0].length, (float) r / codepoints.length, (float) (c + 1) / codepoints[0].length,
+                            (float) (r + 1) / codepoints.length, 7 - provider.get("ascent").getAsInt(), cellW * scale, height));
+                }
                 advances.put(codepoint, (float) ((int) (0.5 + lit * scale) + 1));
             }
         }

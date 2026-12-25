@@ -121,6 +121,7 @@ public final class BridgeClient {
         // shortcut: always at the start of a tick, advance it if a mod's drawing between ticks looks jerky
         set(Minecraft.class, minecraft, "deltaTracker", new net.minecraft.client.DeltaTracker.Timer(20, 0, millis -> millis));
         set(Minecraft.class, minecraft, "atlasManager", BridgeAtlas.manager());
+        BridgeModels.pictures(minecraft);
         StandInGameMode gameMode = Allocate.instance(StandInGameMode.class);
         gameMode.client = this;
         set(net.minecraft.client.multiplayer.MultiPlayerGameMode.class, gameMode, "minecraft", minecraft);
@@ -297,6 +298,7 @@ public final class BridgeClient {
                 set(net.minecraft.client.renderer.GameRenderer.class, renderer, "gameRenderState",
                         new net.minecraft.client.renderer.state.GameRenderState());
                 set(Minecraft.class, minecraft, "gameRenderer", renderer);
+                BridgeModels.dispatcher().camera = camera;
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(e);
             }

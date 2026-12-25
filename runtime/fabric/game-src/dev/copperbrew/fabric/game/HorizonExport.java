@@ -346,6 +346,14 @@ public final class HorizonExport {
      * colour registration). Vanilla's kinds are named for Horizon to evaluate itself; a mod's own
      * source is given as the colour it answers without a world, with a warning.
      */
+    private static boolean fluidDrawn(BlockState state) {
+        try {
+            return state.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock && BridgeFluids.look(state.getFluidState()) != null;
+        } catch (RuntimeException | LinkageError e) {
+            return false; // told where its model is made
+        }
+    }
+
     private JsonObject blockTints() {
         JsonObject out = new JsonObject();
         net.minecraft.client.color.block.BlockColors colors;
@@ -366,6 +374,7 @@ public final class HorizonExport {
         kinds.put(net.minecraft.client.color.block.BlockTintSources.waterParticles().getClass(), "WaterParticles");
         kinds.put(net.minecraft.client.color.block.BlockTintSources.redstone().getClass(), "Redstone");
         kinds.put(net.minecraft.client.color.block.BlockTintSources.stem().getClass(), "Stem");
+        BridgeClientReload.runOnce(); // mods read their colours from pictures of theirs
         Class<?> constant = net.minecraft.client.color.block.BlockTintSources.constant(0).getClass();
         Class<?> split = net.minecraft.client.color.block.BlockTintSources.constant(0, 0).getClass();
         for (Block block : BuiltInRegistries.BLOCK) {
@@ -375,6 +384,14 @@ public final class HorizonExport {
             }
             BlockState state = block.defaultBlockState();
             java.util.List<net.minecraft.client.color.block.BlockTintSource> sources = colors.getTintSources(state);
+            if (fluidDrawn(state)) {
+                JsonObject layer = new JsonObject();
+                layer.addProperty("constant", BridgeFluids.look(state.getFluidState()).tint());
+                JsonArray layers = new JsonArray();
+                layers.add(layer);
+                out.add(id.toString(), layers);
+                continue;
+            }
             if (sources == null || sources.isEmpty()) {
                 continue;
             }
@@ -571,11 +588,11 @@ public final class HorizonExport {
                 }
                 BridgeResources data = new BridgeResources("data");
                 var under = layers;
-                var managers = patiently(data, new ArrayList<>(), () -> net.minecraft.server.ReloadableServerResources.loadResources(data, under, List.of(),
+                var managers = patiently(data, new ArrayList<>(), () -> java.util.concurrent.CompletableFuture.completedFuture(Queued.run(later -> net.minecraft.server.ReloadableServerResources.loadResources(data, under, List.of(),
                         net.minecraft.world.flag.FeatureFlags.REGISTRY.allFlags(),
                         net.minecraft.commands.Commands.CommandSelection.DEDICATED,
                         net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER,
-                        Runnable::run, Runnable::run));
+                        later, later))));
                 // As MinecraftServer's constructor does: what each station's slots take.
                 managers.getRecipeManager().finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
                 // MinecraftServer.ReloadableResources: private in vanilla, public in NeoForge.
@@ -586,6 +603,7 @@ public final class HorizonExport {
                 serverResources = made.newInstance(data, managers);
             } catch (RuntimeException | LinkageError | ReflectiveOperationException e) {
                 System.err.println("Copperbrew: the world's data did not load as a server's: " + e);
+                e.printStackTrace();
                 return null;
             }
         }
@@ -808,7 +826,7 @@ public final class HorizonExport {
         if (!def.canOcclude()) {
             p.addProperty("occludes", false);
         }
-        if (def.getRenderShape() != RenderShape.MODEL) {
+        if (def.getRenderShape() != RenderShape.MODEL && !fluidDrawn(def)) {
             p.addProperty("render_shape", def.getRenderShape().name());
         }
         p.addProperty("push_reaction", def.getPistonPushReaction().name());

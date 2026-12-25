@@ -47,15 +47,14 @@ final class BridgeItemModels {
 
     /** The item model types, properties and tint sources (vanilla's, then the mods' as NeoForge posts them), and the item definitions. */
     private static void load() {
-        load(new net.minecraft.client.resources.model.BlockStateModelLoader.LoadedModels(Map.of()));
+        blockStates();
     }
 
-    /**
-     * With the models these block states name, too ({@link BridgeBakedModels}); the first call
-     * decides. The block states as the mods' plugins leave them.
-     */
-    static synchronized net.minecraft.client.resources.model.BlockStateModelLoader.LoadedModels load(
-            net.minecraft.client.resources.model.BlockStateModelLoader.LoadedModels blockStates) {
+    private static net.minecraft.client.resources.model.BlockStateModelLoader.LoadedModels blockStates;
+    private static Map<?, ?> standalone = Map.of();
+
+    /** The block states' models as the mods' plugins leave them, read with the items'. */
+    static synchronized net.minecraft.client.resources.model.BlockStateModelLoader.LoadedModels blockStates() {
         if (loaded) {
             return blockStates;
         }
@@ -80,15 +79,23 @@ final class BridgeItemModels {
             Executor now = Runnable::run;
             Object plugins = fabricPlugins(resources, now);
             var infos = modified(plugins, "modifyItemModelsOnLoad", ClientItemInfoLoader.scheduleLoad(resources, now).join());
-            blockStates = modified(plugins, "modifyBlockModelsOnLoad", blockStates);
+            blockStates = modified(plugins, "modifyBlockModelsOnLoad",
+                    net.minecraft.client.resources.model.BlockStateModelLoader.loadBlockStates(resources, now).join());
             Class<?> manager = net.minecraft.client.resources.model.ModelManager.class;
             Method loadBlockModels = manager.getDeclaredMethod("loadBlockModels",
                     net.minecraft.server.packs.resources.ResourceManager.class, Executor.class);
             loadBlockModels.setAccessible(true);
             Object blockModels = modified(plugins, "modifyModelsOnLoad", ((CompletableFuture<?>) loadBlockModels.invoke(null, resources, now)).join());
-            Method discover = manager.getDeclaredMethod("discoverModelDependencies", Map.class,
-                    net.minecraft.client.resources.model.BlockStateModelLoader.LoadedModels.class,
-                    ClientItemInfoLoader.LoadedClientInfos.class);
+            Object alone = null;
+            try {
+                alone = ((CompletableFuture<?>) Class.forName("net.neoforged.neoforge.client.model.standalone.StandaloneModelLoader")
+                        .getMethod("load", Executor.class).invoke(null, now)).join();
+                standalone = (Map<?, ?>) alone.getClass().getMethod("models").invoke(alone);
+            } catch (ClassNotFoundException e) {
+                // Not NeoForge.
+            }
+            Method discover = java.util.Arrays.stream(manager.getDeclaredMethods()).filter(m -> m.getName().equals("discoverModelDependencies"))
+                    .max(java.util.Comparator.comparingInt(Method::getParameterCount)).orElseThrow();
             discover.setAccessible(true);
             // The models the plugins add are found through this, as Fabric's hook in there does.
             @SuppressWarnings("unchecked")
@@ -98,7 +105,7 @@ final class BridgeItemModels {
             }
             Object resolved;
             try {
-                resolved = discover.invoke(null, blockModels, blockStates, infos);
+                resolved = alone == null ? discover.invoke(null, blockModels, blockStates, infos) : discover.invoke(null, blockModels, blockStates, infos, alone);
             } finally {
                 if (current != null) {
                     current.remove();
@@ -197,6 +204,33 @@ final class BridgeItemModels {
         return new ItemModel.BakingContext(new Baker(), net.minecraft.client.model.geom.EntityModelSet.vanilla(),
                 id -> BridgeAtlas.sprite(id.atlasLocation(), id.texture()), null,
                 (net.minecraft.client.renderer.item.MissingItemModel) missingItem(), item.registrySwapper());
+    }
+
+    /** NeoForge's models of no block or item, by their keys, each baked when first asked for. */
+    static final class Standalone extends java.util.AbstractMap<Object, Object> {
+        private final Map<Object, Object> baked = new HashMap<>();
+
+        @Override
+        public synchronized Object get(Object key) {
+            load();
+            Object model = baked.get(key);
+            if (model == null && standalone.get(key) instanceof Object unbaked) {
+                try {
+                    net.minecraft.client.resources.model.ModelDebugName name = key::toString;
+                    model = Class.forName("net.neoforged.neoforge.client.model.standalone.UnbakedStandaloneModel")
+                            .getMethod("bake", ModelBaker.class, net.minecraft.client.resources.model.ModelDebugName.class).invoke(unbaked, new Baker(), name);
+                    baked.put(key, model);
+                } catch (ReflectiveOperationException e) {
+                    System.err.println("Copperbrew: model " + key + " was not baked: " + (e.getCause() == null ? e : e.getCause()));
+                }
+            }
+            return model;
+        }
+
+        @Override
+        public java.util.Set<Entry<Object, Object>> entrySet() {
+            return baked.entrySet();
+        }
     }
 
     static ModelBaker baker() {

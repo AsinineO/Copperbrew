@@ -265,6 +265,11 @@ drop dispatcher
 drop dispatcher
 drop models
 drop modelManager
+drop skins
+drop skins
+drop StandInSkins
+drop StandInTextures
+drop pictures
 drop StandInModels
 drop StandInBaker
 drop Dispatcher
@@ -288,8 +293,9 @@ drop LayerModel
 drop layerCollector
 drop textureOf
 [BridgeBakedModels.java]
+drop BlockModels
 ^import .*(?:Field|Method|BlockAndTintGetter|BlockStateModel|BlockStateModelPart|ItemStackRenderState|BakedQuad|BlockPos|RandomSource|ItemDisplayContext);\n =>
-^        var states = BridgeItemModels\.load\((?:.*\n)*?.*\)\);\n =>
+^        var states = BridgeItemModels\.blockStates\(\);\n =>
 self\.own\(id\.withPath\("blockstates/" \+ id\.getPath\(\) \+ "\.json"\)\)\) => (OldModels.own(block.defaultBlockState()) || self.own(id.withPath("blockstates/" + id.getPath() + ".json"))))
 self\.block\(block, states\.models\(\)\) => self.block(block)
 self\.own\(id\.withPath\("items/" \+ id\.getPath\(\) \+ "\.json"\)\)\) => self.ownItem(id, item))
@@ -306,6 +312,7 @@ private static final class Faces \{ => private static final class Faces implemen
 ^        private float (?:near|far) = .*\n =>
 ^\s*/\*\* No thicker(?:.*\n)*?        \}\n =>
 [BridgeClient.java]
+^        BridgeModels\.pictures\(minecraft\);\n =>
 boolean overrideLimiter, boolean alwaysShow,\n +double x => boolean always, double x
 addParticle\(particle, (false|true), \1, => addParticle(particle, \1,
 ^import net\.minecraft\.client\.input\..*\n =>
@@ -413,3 +420,5 @@ cooldown\.cooldownGroup\(\) => net.minecraft.core.registries.BuiltInRegistries.I
 [Mirrors.java]
 if \(server\.isSwinging\(\) && !mirror\.isSwinging\(\)\) \{\n[^\n]*\n        \} => mirror.swinging = server.swinging;\n        mirror.swingTime = server.swingTime;\n        mirror.attackAnim = server.attackAnim;\n        mirror.oAttackAnim = server.oAttackAnim;
 startRiding\(carrier, true, false\) => startRiding(carrier, true)
+[BridgeFluids.java]
+put look => static Look look(FluidState fluid) {\n        var look = net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtensions.of(fluid);\n        return look.getStillTexture() == null ? null : new Look(look.getStillTexture(), look.getFlowingTexture() == null ? look.getStillTexture() : look.getFlowingTexture(), look.getTintColor());\n    }

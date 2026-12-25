@@ -101,6 +101,12 @@ def say(text):
     print(text, flush=True)
 
 
+def for_forge_too(jar):
+    """Whether a Fabric jar is a Forge or NeoForge mod as well."""
+    with zipfile.ZipFile(jar) as z:
+        return bool({"META-INF/neoforge.mods.toml", "META-INF/mods.toml"} & set(z.namelist()))
+
+
 def loader_of(jar):
     try:
         with zipfile.ZipFile(jar) as z:
@@ -123,8 +129,10 @@ class NotStarted(SystemExit):
 
     def __init__(self, log):
         super().__init__(1)
-        self.mods = set(re.findall(r"mixin/FATAL\] Mixin \w+ for mod (\S+) failed|Mod ID: '(\S+?)'", log))
-        self.mods = {name for pair in self.mods for name in pair if name}
+        self.mods = set(re.findall(r"mixin/FATAL\] Mixin \w+ for mod (\S+) failed|Mod ID: '(\S+?)'"
+                                   r"|provided by '(\S+?)'|from mod (\S+?) fail", log))
+        self.mods = {name for found in self.mods for name in found if name}
+        self.files = set(re.findall(r"Error transforming file (.+?\.jar)", log))
 
 
 def mod_ids(jar):
@@ -160,13 +168,28 @@ def by_engine(jars, notes):
     fits = {v: {c["file"] for c in scan(left, v)["checks"] if c["era"]["kind"] in ("native", "unknown")} for v in engines} if left else {}
     found = {}
     for jar in left:
-        # Forge and NeoForge parted ways after 1.20.1.
-        own = [v for v in engines if loader_of(jar) == "neoforge" or [int(n) for n in v.split(".")] <= [1, 20, 1]]
+        # Forge and NeoForge parted ways after 1.20.1. Fabric's run where Connector does.
+        kind = loader_of(jar)
+        if kind == "fabric" and not for_forge_too(jar):
+            own = [v for v in engines if connector(v)]
+        else:
+            own = [v for v in engines if kind != "forge" or [int(n) for n in v.split(".")] <= [1, 20, 1]]
         engine = next((v for v in own if jar.name in fits[v]), None) or next((v for v in own if runs_on(old[jar.name], v)), None)
         if engine:
             found.setdefault(engine, []).append(jar)
     newest = sorted(found, key=lambda v: [int(n) for n in v.split(".")], reverse=True)
-    return {version: usable(sorted(found[version]), notes, version) for version in newest}
+    for version in newest:
+        if any(loader_of(j) == "fabric" and not for_forge_too(j) for j in found[version]):
+            for jar in [j for j in found[version] if mod_ids(j) == {"fabric-api"}]:
+                notes[jar.name] = "Copperbrew brings its own copy for that Minecraft"
+                found[version].remove(jar)
+            found[version] += connector(version)
+    return {version: usable(sorted(found[version], key=lambda j: j.name), notes, version) for version in newest}
+
+
+def connector(version):
+    """The jars that let an old engine run Fabric's mods (runtime/old/build.py fetches them)."""
+    return sorted((OLD_ENGINES / version / "connector").glob("*.jar"))
 
 
 def engine_command(engine, game="game"):
@@ -204,6 +227,8 @@ def place(jars, mods_dir):
     wanted = {j.name for j in jars}
     # Old mods fetch their libraries into a folder in there: those are asked for anew.
     for old in [*mods_dir.glob("*.jar"), *mods_dir.glob("*/*.jar")]:
+        if old.parent.name == ".connector":
+            continue  # Connector's rewritten copies of the Fabric mods, which it checks itself
         if old.parent != mods_dir or old.name not in wanted and not old.name.startswith("copperbrew-"):
             OLD.mkdir(parents=True, exist_ok=True)
             shutil.move(str(old), str(OLD / old.name))
@@ -495,7 +520,7 @@ def prepare_folder(args):
             break
         except NotStarted as e:
             there = [name for name in jars if name not in notes]
-            blamed = [name for name in there if mod_ids(DROP / name) & e.mods]
+            blamed = [name for name in there if name in e.files or mod_ids(DROP / name) & e.mods]
             blamed = blamed or [name for name in there if jars[name] != before.get(name)]
             if not blamed:
                 raise
@@ -531,11 +556,12 @@ def prepare_jars(args, notes):
             forge.append(jar)
         else:
             notes[jar.name] = "not a Fabric, NeoForge or Forge mod"
-    engines = by_engine([*neoforge, *forge], notes)
+    engines = by_engine([*neoforge, *forge, *fabric], notes)
+    taken = {j.name for those in engines.values() for j in those}
     for jar in forge:
         if not any(jar in those for those in engines.values()):
             notes.setdefault(jar.name, "Forge mods of its Minecraft version do not run here yet")
-    neoforge = [j for j in neoforge if not any(j in those for those in engines.values()) and j.name not in notes]
+    neoforge, fabric = ([j for j in those if j.name not in taken and j.name not in notes] for those in (neoforge, fabric))
     java = json.loads(FABRIC_TEMPLATE.read_text(encoding="utf-8"))[0]
     fabric, fabric_old = update_older(fabric, "fabric", java, notes)
     neoforge, neoforge_old = update_older(neoforge, "neoforge", java, notes)
@@ -641,7 +667,7 @@ def prepare_jars(args, notes):
                                stdout=f, stderr=subprocess.STDOUT)
         if r.returncode:
             say(f"  the bridge build failed; see {log}"); sys.exit(1)
-    return [j.name for j in [*fabric, *neoforge, *(j for those in engines.values() for j in those)]]
+    return [j.name for j in [*fabric, *neoforge, *(j for those in engines.values() for j in those if j.parent.name != "connector")]]
 
 
 if __name__ == "__main__":

@@ -124,7 +124,7 @@ drop components
 import net\.minecraft\.server\.ReloadableServerRegistries; =>
 drop loot
 layers\(world\), => layers(world).compositeAccess(),
-updateRegistryTags\(\) => updateRegistryTags(all(data, world))
+updateRegistryTags\(\) => updateRegistryTags(layers(world).compositeAccess())
 [Then.java]
 import net\.minecraft\.world\.ItemInteractionResult; =>
 SUCCESS, SUCCESS_NO_ITEM_USED => SUCCESS

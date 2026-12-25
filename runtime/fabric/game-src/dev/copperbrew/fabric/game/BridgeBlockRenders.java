@@ -60,7 +60,7 @@ final class BridgeBlockRenders {
         }
         BlockEntityRenderer<?, ?> made = null;
         var id = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(type);
-        if (id != null && !"minecraft".equals(id.getNamespace())) {
+        if (id != null) {
             try {
                 BridgeModels.registerOnce();
                 Field field = net.minecraft.client.renderer.blockentity.BlockEntityRenderers.class.getDeclaredField("PROVIDERS");
@@ -89,8 +89,10 @@ final class BridgeBlockRenders {
             } catch (RuntimeException | LinkageError | ReflectiveOperationException | java.io.IOException e) {
                 // Text on blocks is left out.
             }
-            context = new BlockEntityRendererProvider.Context(null, null, items,
-                    BridgeModels.dispatcher(), net.minecraft.client.model.geom.EntityModelSet.vanilla(), font, sprites, null);
+            context = new BlockEntityRendererProvider.Context(
+                    Allocate.instance(net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher.class),
+                    new net.minecraft.client.renderer.block.BlockModelResolver(BridgeModels.modelManager()), items,
+                    BridgeModels.dispatcher(), net.minecraft.client.model.geom.EntityModelSet.vanilla(), font, sprites, BridgeModels.skins());
         }
         return context;
     }
@@ -101,6 +103,9 @@ final class BridgeBlockRenders {
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     static synchronized JsonArray draw(BlockEntity entity) {
+        if ("minecraft".equals(BuiltInRegistries.BLOCK.getKey(entity.getBlockState().getBlock()).getNamespace())) {
+            return null; // Horizon draws its own blocks; a mod's with a vanilla block entity (a head, a sign's text) it does not
+        }
         BlockEntityRenderer renderer = renderer(entity.getType());
         if (renderer == null) {
             return null;
@@ -113,7 +118,10 @@ final class BridgeBlockRenders {
             renderer.extractRenderState(entity, state, 0f, camera, null);
             PoseStack pose = new PoseStack();
             SubmitNodeCollector collector = collector(ops);
-            recording(ops, () -> renderer.submit(state, pose, collector, null));
+            var seen = new net.minecraft.client.renderer.state.level.CameraRenderState();
+            seen.pos = camera;
+            seen.blockPos = net.minecraft.core.BlockPos.containing(camera);
+            recording(ops, () -> renderer.submit(state, pose, collector, seen));
         } catch (RuntimeException | LinkageError e) {
             String key = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType()) + " " + e;
             if (FAILED.add(key)) {
@@ -167,7 +175,7 @@ final class BridgeBlockRenders {
     private static void faces(JsonArray ops, String texture, RenderType type, java.util.function.Consumer<VertexConsumer> draw) {
         boolean twoSided = false;
         try {
-            twoSided = !type.pipeline().isCull();
+            twoSided = type != null && !type.pipeline().isCull();
         } catch (RuntimeException | LinkageError e) {
             // Culled, as most are.
         }
@@ -218,7 +226,8 @@ final class BridgeBlockRenders {
         } catch (RuntimeException | LinkageError e) {
             if (FAILED.add(entity.getType() + " " + e)) {
                 BridgeModels.note(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()) + " could not be drawn: " + e
-                        + (e.getStackTrace().length > 0 ? " at " + e.getStackTrace()[0] : ""));
+                        + (e.getStackTrace().length > 0 ? " at " + e.getStackTrace()[0] : "") + (e.getCause() == null ? ""
+                        : " because of " + e.getCause() + (e.getCause().getStackTrace().length > 0 ? " at " + e.getCause().getStackTrace()[0] : "")));
             }
             return null;
         }
@@ -253,6 +262,27 @@ final class BridgeBlockRenders {
                         model.setupAnim(args[1]);
                         faces(ops, place != null ? null : BridgeModels.textureOf(type), type, out -> model.renderToBuffer(
                                 (PoseStack) args[2], place != null ? place.wrap(out) : out, (Integer) args[4], (Integer) args[5], (Integer) args[6]));
+                        return null;
+                    }
+                    case "submitText" -> {
+                        var pose = ((PoseStack) args[0]).last();
+                        int color = (Integer) args[7];
+                        BridgeFont.draw((net.minecraft.util.FormattedCharSequence) args[3], (Float) args[1], (Float) args[2],
+                                (color & 0xFC000000) == 0 ? color | 0xFF000000 : color, (place, x, y, tint) -> faces(ops, place.texture(), null, out -> {
+                                    float top = y + place.up(), low = top + place.height(), right = x + place.width();
+                                    out.addVertex(pose, x, top, 0).setColor(tint).setUv(place.u0(), place.v0());
+                                    out.addVertex(pose, x, low, 0).setColor(tint).setUv(place.u0(), place.v1());
+                                    out.addVertex(pose, right, low, 0).setColor(tint).setUv(place.u1(), place.v1());
+                                    out.addVertex(pose, right, top, 0).setColor(tint).setUv(place.u1(), place.v0());
+                                }));
+                        return null;
+                    }
+                    case "submitMultiLayerBlockModel" -> { // NeoForge's
+                        faces(ops, null, null, out -> {
+                            for (var part : (List<net.minecraft.client.renderer.block.dispatch.BlockStateModelPart>) args[1]) {
+                                blockQuads(part, (PoseStack) args[0], (int[]) args[3], out);
+                            }
+                        });
                         return null;
                     }
                     case "submitBlockModel" -> {
