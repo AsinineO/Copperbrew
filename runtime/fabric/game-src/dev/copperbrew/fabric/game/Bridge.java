@@ -89,6 +89,10 @@ public final class Bridge {
             prepare.setPriority(Thread.MIN_PRIORITY);
             prepare.start();
         }
+        bridge.serving = Thread.currentThread();
+        if (bridge.server != null) {
+            BridgeServer.runs(bridge.server);
+        }
         bridge.send(object("ready", true));
         String line;
         while ((line = bridge.in.readLine()) != null) {
@@ -99,6 +103,10 @@ public final class Bridge {
     }
 
     private void handle(JsonObject request) {
+        if (!request.has("op")) {
+            System.err.println("[copperbrew] answer nobody waits for: " + request);
+            return;
+        }
         notes.clear();
         problems.clear();
         while (!toPlayers.isEmpty()) {
@@ -808,6 +816,9 @@ public final class Bridge {
             JsonObject xp = o.getAsJsonObject("xp");
             player.experience(xp.get("level").getAsInt(), xp.get("progress").getAsFloat(), xp.get("total").getAsInt());
         }
+        if (withClient && client.serverPlayer() == player) {
+            client.follow(player); // the client side holds what they hold now, before a menu opens from it
+        }
         return player;
     }
 
@@ -1237,7 +1248,16 @@ public final class Bridge {
         }
     }
 
+    /** The thread that talks to Horizon. */
+    private Thread serving;
+
     private JsonObject ask(JsonObject question) {
+        if (serving != null && serving != Thread.currentThread()) {
+            // A mod's own thread: the answer would reach the serving thread instead. As with no world at hand.
+            JsonObject nothing = object("ok", false);
+            nothing.add("state", com.google.gson.JsonNull.INSTANCE);
+            return nothing;
+        }
         if (askingIn != null && question.has("q")) {
             question.addProperty("dim", askingIn);
         }

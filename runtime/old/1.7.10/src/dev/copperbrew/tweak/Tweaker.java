@@ -12,12 +12,13 @@ public final class Tweaker extends FMLTweaker {
     public void injectIntoClassLoader(LaunchClassLoader loader) {
         super.injectIntoClassLoader(loader);
         loader.addClassLoaderExclusion("dev.copperbrew.old.Start");
-        loader.registerTransformer("dev.copperbrew.old.Opened");
         loader.registerTransformer("dev.copperbrew.tweak.Tips");
     }
 
     @Override
     public String getLaunchTarget() {
+        // After every mod's own: Forge sends calls of a method that a mod opens to the mod's override only where it finds it private.
+        net.minecraft.launchwrapper.Launch.classLoader.registerTransformer("dev.copperbrew.old.Opened");
         return "dev.copperbrew.old.game.Main";
     }
 }

@@ -44,13 +44,38 @@ final class Allocate {
         }
     }
 
+    /** A service that knows nothing: no result, an empty one where the method promises one. */
+    private static Object nothing(Class<?> type) {
+        return java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, (self, method, with) -> {
+            Class<?> back = method.getReturnType();
+            return switch (method.getName()) {
+                case "equals" -> self == with[0];
+                case "hashCode" -> System.identityHashCode(self);
+                case "toString" -> "no " + type.getSimpleName();
+                default -> back == java.util.Optional.class ? java.util.Optional.empty()
+                        : back == Map.class ? Map.of() : back == Set.class ? Set.of()
+                        : back == List.class || back == java.util.Collection.class ? List.of()
+                        : back.isPrimitive() && back != void.class ? java.lang.reflect.Array.get(java.lang.reflect.Array.newInstance(back, 1), 0) : null;
+            };
+        });
+    }
+
     private static Object empty(Class<?> type, Object owner, java.io.File file, int deep) {
         for (Object collection : List.of(new HashMap<>(), new HashSet<>(), new ArrayList<>(), new ArrayDeque<>())) {
             if (type.isInstance(collection) && (type == Map.class || type == Set.class || java.util.Collection.class.isAssignableFrom(type))) {
                 return collection;
             }
         }
-        if (!type.getName().startsWith("net.minecraft.") || Modifier.isAbstract(type.getModifiers())) {
+        if (type == long[].class) {
+            return new long[100]; // the times of the last hundred ticks, the only such field there is
+        }
+        if (type == java.util.UUID.class) {
+            return java.util.UUID.randomUUID();
+        }
+        if (deep < 2 && type.isInterface() && (type.getName().startsWith("net.minecraft.") || type.getName().startsWith("com.mojang.authlib."))) {
+            return nothing(type); // a service of a real server's: here it finds nobody
+        }
+        if (!type.getName().startsWith("net.minecraft.") && !type.getName().startsWith("it.unimi.dsi.fastutil.") || Modifier.isAbstract(type.getModifiers())) {
             return null;
         }
         Constructor<?>[] ways = type.getDeclaredConstructors();

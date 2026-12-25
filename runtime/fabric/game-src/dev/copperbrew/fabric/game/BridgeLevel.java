@@ -215,6 +215,7 @@ public class BridgeLevel extends ServerLevel {
     @Override
     public void broadcastEntityEvent(net.minecraft.world.entity.Entity entity, byte event) {
         bridge.askingIn(elsewhere, () -> { bridge.entityEvent(entity, event); return null; });
+        Mirrors.event(entity, event);
     }
 
     /** The hurt animation's packet: the body's own hurt shows it in Horizon. */
@@ -230,6 +231,11 @@ public class BridgeLevel extends ServerLevel {
     }
 
     /** A twin stands where Horizon ticks its body, so where entities tick. */
+    @Override
+    public boolean shouldTickBlocksAt(long chunk) {
+        return getChunkSource().hasChunk((int) chunk, (int) (chunk >> 32));
+    }
+
     @Override
     public boolean isPositionEntityTicking(BlockPos pos) {
         return true;

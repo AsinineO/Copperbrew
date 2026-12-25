@@ -3,6 +3,8 @@ part with a small flat world (stone below y 64), so a fault shows in seconds.
 
     python scripts/engine_test.py 1.21.1                        every mod block with an entity, every mod entity
     python scripts/engine_test.py 1.21.1 --block create:depot   some blocks (name or name[state])
+    python scripts/engine_test.py 1.7.10 --features 20          what its mods' code puts in new chunks
+    python scripts/engine_test.py 1.20.1 --mods some/folder    other mods than the game has now
     python scripts/engine_test.py neoforge --entity witchery:imp --ticks 100 --use
 
 LOADER is one of those test_mods.py packed last (fabric, neoforge, 1.21.1...). Prints what failed (each
@@ -12,6 +14,7 @@ import argparse
 import collections
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -23,25 +26,39 @@ import test_mods
 CACHE = Path(__file__).resolve().parents[2] / "cache"
 WORK = CACHE / "test-mods"
 MARK = "\x01cb "
+OWN = False  # an old engine in its folder `try`, with other mods than the game has
 PLAYER = str(uuid.UUID(int=7))
 
 
 def bridge_command(loader):
     pack = (WORK / "pack-arguments.txt").read_text(encoding="utf-8").split("\n")
     at = next((i for i, a in enumerate(pack) if a == "--loader" and pack[i + 1] == loader), None)
-    if at is None:  # an engine being made: started from its own folder, with the export left there
-        return test_mods.engine_command(CACHE / "old" / loader), json.loads((CACHE / "old" / loader / "export.json").read_text(encoding="utf-8"))
+    if at is None or OWN:
+        return test_mods.engine_command(CACHE / "old" / loader, "try"), json.loads((CACHE / "old" / loader / "export.json").read_text(encoding="utf-8"))
     return json.loads(pack[at + 3]), json.loads(Path([a for a in pack if a.endswith(f"export-{loader}.json")][0]).read_text(encoding="utf-8"))
+
+
+def with_mods(loader, folder):
+    """Sets up an old version's engine with the mods in `folder`, in a game folder of its own (`try`)."""
+    engine, notes = CACHE / "old" / loader, {}
+    game = engine / "try"
+    for name in ("options.txt", "config/fml.toml"):
+        if (engine / "game" / name).exists():
+            (game / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(engine / "game" / name, game / name)
+    test_mods.place(test_mods.usable(sorted(folder.glob("*.jar")), notes, loader), game / "mods")
+    print("\n".join(f"left out {name}: {why}" for name, why in notes.items()))
+    test_mods.run_export(test_mods.engine_command(engine, "try"), game, engine / "export.json", f"{loader}-try")
 
 
 class Engine:
     def __init__(self, loader, log):
         command, self.export = bridge_command(loader)
         old = CACHE / "old" / loader
-        folder = old / "game" if old.exists() else CACHE / "neoforge" / "game" if loader == "neoforge" else CACHE / "engine-test"
+        folder = old / ("try" if OWN else "game") if old.exists() else CACHE / "neoforge" / "game" if loader == "neoforge" else CACHE / "engine-test"
         folder.mkdir(parents=True, exist_ok=True)
         if old.exists():
-            test_mods.bridge_jar(old, command)
+            test_mods.bridge_jar(old, command, folder)
         self.log = open(log, "w", encoding="utf-8", errors="replace")
         self.process = subprocess.Popen(command, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
                                         encoding="utf-8", errors="replace")
@@ -140,12 +157,19 @@ def main():
     ap.add_argument("--faults", type=int, default=25, help="how many faults to print")
     ap.add_argument("--lines", type=int, default=7, help="lines of each fault")
     ap.add_argument("--items", action="store_true", help="use each item that has code of its own: on a block, in the air, held, let go, on a pig")
+    ap.add_argument("--features", type=int, default=0, metavar="N", help="place what the mods' code generates, in N chunks")
+    ap.add_argument("--mods", type=Path, metavar="FOLDER", help="an old version's engine with the mods in FOLDER in place of the game's")
+    ap.add_argument("--own", action="store_true", help="as the last --mods left it")
     args = ap.parse_args()
+    global OWN
+    OWN = args.own or args.mods is not None
+    if args.mods:
+        with_mods(args.loader, args.mods)
     began = time.time()
     e = Engine(args.loader, WORK / f"engine-test-{args.loader}.log")
     print(f"ready after {time.time() - began:.0f} s")
-    if not args.block and not args.entity and not args.items:
-        args.block = [b["id"] for b in e.export["blocks"] if b.get("java_block_entity")]
+    if not args.block and not args.entity and not args.items and not args.features:
+        args.block = [b["id"] for b in e.export["blocks"] if b.get("java_block_entity") and "debug" not in b["id"]]  # AE2's item generator lists 20 million stacks
         args.entity = [c["id"] for c in e.export.get("creatures", [])]
     e.call("world", op="world", dir=tempfile.mkdtemp(prefix="engine-test-"))
     clock = 0
@@ -187,6 +211,8 @@ def main():
         e.tick(clock, gone=[body["uuid"]])
     acted, unplaced = {}, []
     for name, told in e.export.get("item_actions", {}).items() if args.items else ():
+        if "debug" in name:  # developers' tools: IC2's closes the output the bridge answers on
+            continue
         e.held, does = name, told["actions"]
         on = {"pos": [0, 63, 0], "hit": [0.5, 64.0, 0.5], "face": [0, 1, 0]}
         for action in ("use_first", "use_on", "use", "mine"):
@@ -214,6 +240,14 @@ def main():
             e.blocks.clear()
             clock += 1
             e.tick(clock)
+    grown, slowest = collections.Counter(), (0, "")
+    for f in e.export.get("code_features", []) if args.features else ():
+        for n in range(args.features):
+            done = e.call(f["id"], op="feature", feature=f["id"], at=[16 * n, 64, 160], seed=n, placed=True, dim=f.get("dim", "minecraft:overworld"), world_seed=1)
+            grown.update({w[3].split("[")[0]: 1 for w in done.get("writes", [])})
+            slowest = max(slowest, (done["ms"], f["id"]))
+    if grown:
+        print(f"generated (slowest {slowest}):", dict(grown.most_common(40)))
     if acted:
         print("items:", {action: dict(results) for action, results in acted.items()})
         print("failed to place:", ", ".join(unplaced)[:1500])

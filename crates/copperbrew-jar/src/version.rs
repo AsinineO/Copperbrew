@@ -20,10 +20,20 @@ fn parts(v: &str) -> Vec<Part> {
         .collect()
 }
 
+/// Whether a part one version has more of makes it earlier: `1.0-beta` comes before `1.0`, `1.0.build5` after it.
+fn earlier(p: &Part) -> bool {
+    matches!(p, Part::Text(t) if ["alpha", "beta", "milestone", "rc", "cr", "snapshot", "pre", "dev"].iter().any(|w| t.starts_with(w)) || t == "a" || t == "b")
+}
+
 /// Compares two versions part by part; missing trailing parts count as zero.
 pub fn compare(a: &str, b: &str) -> Ordering {
     let (a, b) = (parts(a), parts(b));
     for i in 0..a.len().max(b.len()) {
+        match (a.get(i), b.get(i)) {
+            (Some(p @ Part::Text(_)), None) if !earlier(p) => return Ordering::Greater,
+            (None, Some(p @ Part::Text(_))) if !earlier(p) => return Ordering::Less,
+            _ => {}
+        }
         let x = a.get(i).unwrap_or(&Part::Num(0));
         let y = b.get(i).unwrap_or(&Part::Num(0));
         match x.cmp(y) {
@@ -150,6 +160,12 @@ pub fn satisfies_forge(have: &str, requirement: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_at_the_end() {
+        assert!(satisfies("1.7.10-0.3.2.jenkins191", "[1.7.10-0.3.2,)"));
+        assert!(!satisfies("1.0-beta", "[1.0,)"));
+    }
 
     #[test]
     fn comparisons() {

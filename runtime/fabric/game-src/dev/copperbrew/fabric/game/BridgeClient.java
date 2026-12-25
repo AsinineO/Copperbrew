@@ -95,7 +95,12 @@ public final class BridgeClient {
         set(Minecraft.class, minecraft, "textInputManager", Allocate.instance(StandInTextInput.class));
         StandInSounds sounds = Allocate.instance(StandInSounds.class);
         sounds.client = this;
+        var engine = Allocate.instance(net.minecraft.client.sounds.SoundEngine.class);
+        Allocate.fill(engine, null);
+        set(net.minecraft.client.sounds.SoundManager.class, sounds, "soundEngine", engine); // silent: mods ask it what plays
+        Allocate.fill(sounds, null);
         set(Minecraft.class, minecraft, "soundManager", sounds);
+        BridgeServer.sided("setClient", minecraft);
         set(Gui.class, gui, "hud", Allocate.instance(StandInHud.class));
         try {
             set(Gui.class, gui, "screenLayers", new java.util.Stack<>());
@@ -1232,7 +1237,36 @@ public final class BridgeClient {
         @Override
         public net.minecraft.world.entity.Entity getEntity(int id) {
             var local = net.minecraft.client.Minecraft.getInstance().player;
-            return local != null && local.getId() == id ? local : getEntities().get(id);
+            var mirror = Mirrors.byId(id);
+            return local != null && local.getId() == id ? local : mirror != null ? mirror : getEntities().get(id);
+        }
+
+        // What the mods' client side shows and sounds goes to the player as the server's own does.
+
+        @Override
+        public void addParticle(net.minecraft.core.particles.ParticleOptions particle, boolean overrideLimiter, boolean alwaysShow,
+                double x, double y, double z, double dx, double dy, double dz) {
+            if (server() instanceof net.minecraft.server.level.ServerLevel server) {
+                server.sendParticles(particle, x, y, z, 0, dx, dy, dz, 1);
+            }
+        }
+
+        @Override
+        public void addParticle(net.minecraft.core.particles.ParticleOptions particle, double x, double y, double z, double dx, double dy, double dz) {
+            addParticle(particle, false, false, x, y, z, dx, dy, dz);
+        }
+
+        @Override
+        public void addAlwaysVisibleParticle(net.minecraft.core.particles.ParticleOptions particle, double x, double y, double z, double dx, double dy, double dz) {
+            addParticle(particle, true, true, x, y, z, dx, dy, dz);
+        }
+
+        @Override
+        public void playLocalSound(double x, double y, double z, net.minecraft.sounds.SoundEvent sound, net.minecraft.sounds.SoundSource source,
+                float volume, float pitch, boolean delay) {
+            if (server() instanceof net.minecraft.server.level.ServerLevel server) {
+                server.playSound(null, x, y, z, sound, source, volume, pitch);
+            }
         }
 
         // shortcut: other players are left out, add them when a server with several is played on

@@ -8,7 +8,7 @@ import net.minecraft.server.PlayerAdvancements;
  * whose grants and takings go to Horizon's player. Allocated without a constructor, like the list.
  */
 public class BridgeAdvancements extends PlayerAdvancements {
-    BridgePlayer owner;
+    BridgePlayer owner; // null for a mod's own fake player: nobody in Horizon to tell
 
     @SuppressWarnings("unused")
     private BridgeAdvancements() {
@@ -27,6 +27,9 @@ public class BridgeAdvancements extends PlayerAdvancements {
     }
 
     private boolean tell(String what, AdvancementHolder advancement, String criterion) {
+        if (owner == null) {
+            return true;
+        }
         owner.bridge().toPlayer(owner, "advancement", o -> {
             o.addProperty("what", what);
             o.addProperty("id", advancement.id().toString());

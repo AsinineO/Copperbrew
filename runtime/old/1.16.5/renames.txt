@@ -164,8 +164,12 @@ drop vanillaDisplay
 poseParts\(Matrix4f m\) \{ => poseParts(Matrix4f pose) {\n        org.joml.Matrix4f m = dev.copperbrew.since.Joml.of(pose);
 
 [BridgeChunkMap.java]
+@Override\n    public net\.minecraft\.server\.level\.DistanceManager getDistanceManager => public net.minecraft.server.level.DistanceManager tickets
+watching\.add\(p\.connection\) => watching.add(p)
+31, bridgeLevel, null, null, null => 31, null, null, null
+drop randomState
 super\(null, null, null, null, null, null, null, null, null, null, null, 0, false\) => super(null, null, null, null, null, null, null, null, null, null, 0, false)
-public List<ServerPlayer> getPlayers\(ChunkPos pos, boolean edgeOnly\) \{\n        return List\.of\(\) => public java.util.stream.Stream<ServerPlayer> getPlayers(ChunkPos pos, boolean edgeOnly) {\n        return java.util.stream.Stream.empty()
+public List<ServerPlayer> getPlayers\(ChunkPos pos, boolean edgeOnly\) \{\n        return near\((.*?)\); => public java.util.stream.Stream<ServerPlayer> getPlayers(ChunkPos pos, boolean edgeOnly) {\n        return near(\1).stream();
 drop generator
 
 [BridgeChunks.java]
@@ -177,6 +181,7 @@ super\(null, null, null, null, null, null, 0, 0, false, null, null, null\) => su
 put injectContext => private static void injectContext(PreparableReloadListener listener) {\n    }
 
 [BridgeCreatures.java]
+twin\.isRemoved\(\) => twin.removed
 \(\(BridgeLevel\) entity\.level\(\)\) => ((BridgeLevel) entity.level)
 twin\.getType\(\)\.builtInRegistryHolder\(\)\.key\(\)\.location\(\) => net.minecraft.core.Registry.ENTITY_TYPE.getKey(twin.getType())
 put damage => private static net.minecraft.world.damagesource.DamageSource damage(BridgeLevel level, String type, Entity attacker) {\n        return OldDamage.of(type, attacker);\n    }
@@ -277,6 +282,7 @@ public boolean teleportTo\((.*)\n.*float yaw, float pitch\) \{\n => public void 
 ^(        blockPos = new BlockPos\(tx, ty, tz\);)\n        return true;\n => \1\n
 
 [BridgeLevel.java]
+    @Override\n    public boolean shouldTickBlocksAt =>     public boolean shouldTickBlocksAt
 flat\(\)\.dimensions\(\)\.get\(.*?OVERWORLD\), null, false, 0L, java\.util\.List\.of\(\), false, null\) => typeFor("minecraft:overworld"), null, flat(), false, 0L, java.util.List.of(), false)
 put flat => static net.minecraft.world.level.chunk.ChunkGenerator flat() {\n        return new net.minecraft.world.level.levelgen.FlatLevelSource(net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings.getDefault(\n                HorizonExport.registries().registryOrThrow(net.minecraft.core.Registry.BIOME_REGISTRY)));\n    }
 new net\.minecraft\.world\.level\.storage\.PrimaryLevelData\((?:.*\n)*?.*Lifecycle\.stable\(\)\); => OldData.world("copperbrew");
@@ -351,3 +357,7 @@ import net\.minecraftforge\.common\.crafting\.conditions\.ICondition;\n =>
 , ICondition\.IContext\.EMPTY =>
 name -> name\.getPath\(\)\.endsWith\("\.json"\)\)\.keySet\(\) => name -> name.endsWith(".json"))
 data\.getResource\(id\)\.get\(\)\.open\(\) => data.getResource(id).getInputStream()
+[Mirrors.java]
+server\.onGround\(\) => server.isOnGround()
+getNonDefaultValues\(\) => getAll()
+DataValue<\?> => DataItem<?>

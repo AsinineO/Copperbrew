@@ -88,6 +88,12 @@ final class BridgeChunk extends LevelChunk {
     }
 
     @Override
+    public net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> getNoiseBiome(int x, int y, int z) {
+        getSection(Math.max(0, Math.min(bridgeLevel.getSectionsCount() - 1, bridgeLevel.getSectionIndex(y << 2)))); // older Minecrafts read the array
+        return super.getNoiseBiome(x, y, z);
+    }
+
+    @Override
     public int getHeight(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z) {
         return bridgeLevel.getHeight(type, (getPos().x() << 4) + (x & 15), (getPos().z() << 4) + (z & 15)) - 1;
     }

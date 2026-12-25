@@ -113,6 +113,8 @@ def loader_of(jar):
         return "neoforge"  # or a jar that only holds others
     if "META-INF/mods.toml" in names or "mcmod.info" in names:
         return "forge"
+    if scan([jar])["jars"][0]["loader"] == "legacy-forge":  # its code says so
+        return "forge"
     return None
 
 
@@ -148,41 +150,51 @@ def runs_on(version, engine):
 
 
 def by_engine(jars, notes):
-    """Of `jars`, those made for a Minecraft that has an engine of its own (runtime/old), by its version."""
-    versions = {p.parent.name for p in OLD_ENGINES.glob("*/command.json")}
+    """Of `jars`, those made for a Minecraft that has an engine of its own (runtime/old), by its version: the
+    newest whose Minecraft their code and requirements fit, else a later one of the same version line."""
+    engines = sorted((p.parent.name for p in OLD_ENGINES.glob("*/command.json")), key=lambda v: [int(n) for n in v.split(".")], reverse=True)
+    if not (jars and engines and SCAN.exists()):
+        return {}
+    old = {c["file"]: c["era"]["version"] for c in scan(jars)["checks"] if c["era"]["kind"] == "older"}
+    left = [j for j in jars if j.name in old]
+    fits = {v: {c["file"] for c in scan(left, v)["checks"] if c["era"]["kind"] in ("native", "unknown")} for v in engines} if left else {}
     found = {}
-    for check in scan(jars)["checks"] if jars and versions and SCAN.exists() else []:
-        engine = check["era"]["kind"] == "older" and next((v for v in versions if runs_on(check["era"]["version"], v)), None)
+    for jar in left:
+        # Forge and NeoForge parted ways after 1.20.1.
+        own = [v for v in engines if loader_of(jar) == "neoforge" or [int(n) for n in v.split(".")] <= [1, 20, 1]]
+        engine = next((v for v in own if jar.name in fits[v]), None) or next((v for v in own if runs_on(old[jar.name], v)), None)
         if engine:
-            found.setdefault(engine, []).append(next(j for j in jars if j.name == check["file"]))
+            found.setdefault(engine, []).append(jar)
     newest = sorted(found, key=lambda v: [int(n) for n in v.split(".")], reverse=True)
     return {version: usable(sorted(found[version]), notes, version) for version in newest}
 
 
-def engine_command(engine):
-    """How the engine in this folder is started as a bridge."""
-    command = [a.replace("{game}", str(engine / "game")) for a in json.loads((engine / "command.json").read_text(encoding="utf-8"))]
-    bridge_jar(engine, command)
-    command[1:1] = ["-Dcopperbrew.bridge=true", f"-Dcopperbrew.bridge.data={engine / 'game' / 'bridge'}", f"-Dcopperbrew.gameDir={engine / 'game'}"]
+def engine_command(engine, game="game"):
+    """How the engine in this folder is started as a bridge, playing in its folder `game`."""
+    game = engine / game
+    command = [a.replace("{game}", str(game)) for a in json.loads((engine / "command.json").read_text(encoding="utf-8"))]
+    bridge_jar(engine, command, game)
+    command[1:1] = ["-Dcopperbrew.bridge=true", f"-Dcopperbrew.bridge.data={game / 'bridge'}", f"-Dcopperbrew.gameDir={game}"]
     return command
 
 
 def without_newer(engines, jars, notes):
     """`engines` without the mods that are there for a newer Minecraft too (`jars` are 26.3's), unless another
     mod of their own version needs them; and, of those left, the ones whose newer version the game shows."""
-    there = {mod for jar in jars for mod in mod_ids(jar)}
+    ids = lambda jar: {mod.lower() for mod in mod_ids(jar)}  # Botania's became botania
+    there = {mod for jar in jars for mod in ids(jar)}
     left, shown = {}, []
     for version, those in engines.items():
         while True:
-            needed = {d["id"] for c in scan(those, version)["checks"] for d in c["deps"] if d["required"]} if those else set()
-            twice = [j for j in those if mod_ids(j) and mod_ids(j) <= there and not mod_ids(j) & needed]
+            needed = {d["id"].lower() for c in scan(those, version)["checks"] for d in c["deps"] if d["required"]} if those else set()
+            twice = [j for j in those if ids(j) and ids(j) <= there and not ids(j) & needed]
             if not twice:
                 break
             notes.update({j.name: "its version for a newer Minecraft is there too" for j in twice})
             those = [j for j in those if j not in twice]
         left[version] = those
-        shown += [j for j in those if not mod_ids(j) or not mod_ids(j) <= there]
-        there |= {mod for jar in those for mod in mod_ids(jar)}
+        shown += [j for j in those if not ids(j) or not ids(j) <= there]
+        there |= {mod for jar in those for mod in ids(jar)}
     return left, shown
 
 
@@ -190,8 +202,9 @@ def place(jars, mods_dir):
     """Makes a loader's mods folder hold copies of exactly these jars (and the front end's own); the others are moved out."""
     mods_dir.mkdir(parents=True, exist_ok=True)
     wanted = {j.name for j in jars}
-    for old in mods_dir.glob("*.jar"):
-        if old.name not in wanted and not old.name.startswith("copperbrew-"):
+    # Old mods fetch their libraries into a folder in there: those are asked for anew.
+    for old in [*mods_dir.glob("*.jar"), *mods_dir.glob("*/*.jar")]:
+        if old.parent != mods_dir or old.name not in wanted and not old.name.startswith("copperbrew-"):
             OLD.mkdir(parents=True, exist_ok=True)
             shutil.move(str(old), str(OLD / old.name))
             say(f"  moved {old.name} out of {mods_dir} (to {OLD})")
@@ -201,10 +214,11 @@ def place(jars, mods_dir):
             shutil.copy2(jar, dest)
 
 
-def bridge_jar(engine, command):
+def bridge_jar(engine, command, game):
     """Puts the bridge's own classes in an old engine's mods folder, where its loader takes them from there."""
     if not any(a.startswith("-Dcopperbrew.game=") for a in command):
-        shutil.copy2(engine / "game.jar", engine / "game" / "mods" / "copperbrew-game.jar")
+        (game / "mods").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(engine / "game.jar", game / "mods" / "copperbrew-game.jar")
 
 
 def usable(jars, notes, minecraft="26.3"):

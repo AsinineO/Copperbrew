@@ -22,7 +22,7 @@ def layer(export_path, version, jars, out, client):
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         mod = f"copperbrew_mc{version.replace('.', '')}"
         z.writestr("META-INF/neoforge.mods.toml", f'[[mods]]\nmodId = "{mod}"\nversion = "1"\n')
-        for name in export["files"]:
+        for name in dict.fromkeys(export["files"]):  # names that differed in capitals only
             taken.add(name)
             z.writestr(name, (written / name).read_bytes())
         for jar in jars:

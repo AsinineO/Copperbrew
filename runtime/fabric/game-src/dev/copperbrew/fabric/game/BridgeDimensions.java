@@ -440,6 +440,11 @@ public final class BridgeDimensions {
         return new BiomeManager(level.biomes::getNoiseBiome, BiomeManager.obfuscateSeed(level.seed));
     }
 
+    /** What a dimension's terrain noise is made from. */
+    static synchronized RandomState randomOf(String dimension) {
+        return level(dimension, BridgeLevel.seed).random;
+    }
+
     /** A mod dimension's generator, or null for any other. */
     static synchronized ChunkGenerator generatorOf(String dimension) {
         return isModDimension(dimension) ? level(dimension, BridgeLevel.seed).stem.generator() : null;

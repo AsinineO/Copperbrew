@@ -98,6 +98,8 @@ pub struct ClassFile {
     pub annotations: Vec<Annotation>,
     /// Fields and methods this class refers to, from its constant pool.
     pub member_uses: Vec<MemberUse>,
+    /// The strings its code and constants name.
+    pub strings: Vec<String>,
 }
 
 pub const ACC_NATIVE: u16 = 0x0100;
@@ -114,6 +116,7 @@ enum Const {
     Ref(u8, u16, u16),
     NameAndType(u16, u16),
     Other,
+    Str(u16),
 }
 
 /// A field or method another class is referenced by, from the constant pool.
@@ -298,10 +301,7 @@ pub fn parse(bytes: &[u8]) -> Result<ClassFile> {
                 Const::Double(f64::from_bits((hi << 32) | lo))
             }
             7 => Const::Class(r.u2()?),
-            8 => {
-                r.u2()?;
-                Const::Other
-            }
+            8 => Const::Str(r.u2()?),
             9 | 10 | 11 => Const::Ref(tag, r.u2()?, r.u2()?),
             12 => Const::NameAndType(r.u2()?, r.u2()?),
             17 | 18 => {
@@ -327,6 +327,7 @@ pub fn parse(bytes: &[u8]) -> Result<ClassFile> {
         }
     }
     let pool = Pool(pool);
+    let strings = pool.0.iter().filter_map(|c| if let Const::Str(i) = c { pool.utf8(*i).ok() } else { None }).collect();
     let mut member_uses = vec![];
     for c in &pool.0 {
         if let Const::Ref(tag, class_index, nat_index) = c {
@@ -365,7 +366,7 @@ pub fn parse(bytes: &[u8]) -> Result<ClassFile> {
     let fields = members(&mut r)?;
     let methods = members(&mut r)?;
     let annotations = read_attributes(&mut r, &pool)?;
-    Ok(ClassFile { major, access, name, super_name, interfaces, fields, methods, annotations, member_uses })
+    Ok(ClassFile { major, access, name, super_name, interfaces, fields, methods, annotations, member_uses, strings })
 }
 
 #[cfg(test)]

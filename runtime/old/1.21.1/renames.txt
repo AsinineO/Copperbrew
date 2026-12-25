@@ -181,6 +181,9 @@ io\.netty\.channel\.ChannelFutureListener listener => net.minecraft.network.Pack
 [BridgeKeys.java]
 ^.*getCategory\(\)\.label\(\)(?:.*\n){2}.*\} =>                 o.addProperty("category", key.getCategory());
 [BridgeChunkMap.java]
+super\(null, null, null\);(\n            throw new AssertionError\("allocated) => super(null, null);\1
+public boolean blockChanged\( => public void blockChanged(
+^                return true;\n =>
 super\((?:null, )+0, false\) => super(null, null, null, null, null, null, null, null, null, null, null, 0, false)
 [BridgeChunks.java]
 super\((?:null, )+0, 0, false, null\) => super(null, null, null, null, null, null, 0, 0, false, null, null, null)
@@ -189,10 +192,6 @@ drop addTicketAndLoadWithRadius
 drop addTicketWithRadius
 drop removeTicketWithRadius
 drop addTicket
-sendToTrackingPlayers\( => broadcast(
-sendToTrackingPlayersAndSelf\( => broadcastAndSend(
-Packet<\? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet\) \{ => Packet<?> packet) {
-drop sendToTrackingPlayersFiltered
 [HorizonExport.java]
 ^        RegistryAccess.Frozen builtIn = RegistryAccess(?:.*\n)*?        bound = lookup;\n        return lookup; =>         BridgeResources data = new BridgeResources("data");\n        worldRegistries = OldData.world(data);\n        registries = OldData.all(data, worldRegistries);\n        dataLookups = OldData.lookups(registries);\n        bound = registries;\n        return bound;
 drop load
@@ -307,13 +306,15 @@ private static final class Faces \{ => private static final class Faces implemen
 ^        private float (?:near|far) = .*\n =>
 ^\s*/\*\* No thicker(?:.*\n)*?        \}\n =>
 [BridgeClient.java]
+boolean overrideLimiter, boolean alwaysShow,\n +double x => boolean always, double x
+addParticle\(particle, (false|true), \1, => addParticle(particle, \1,
 ^import net\.minecraft\.client\.input\..*\n =>
 ^import net\.minecraft\.client\.gui\.Gui;\n =>
 drop gui
 drop narrator
 put screenChanged => private Screen shown;
 final StandInMinecraft minecraft; => final Minecraft minecraft;
-put BridgeClient => private BridgeClient(Bridge bridge) throws ReflectiveOperationException {\n        this.bridge = bridge;\n        this.minecraft = Minecraft.getInstance(); // the real one, running unseen\n        this.font = minecraft.font;\n        this.listener = Allocate.instance(StandInListener.class);\n        listener.client = this;\n        var levelData = new ClientLevel.ClientLevelData(net.minecraft.world.Difficulty.NORMAL, false, false);\n        levelData.setSpawn(net.minecraft.core.BlockPos.ZERO, 0f);\n        var levelRenderer = Allocate.instance(StandInExtractor.class);\n        StandInLevel made;\n        try {\n            made = new StandInLevel(listener, levelData, levelRenderer);\n        } catch (RuntimeException | LinkageError e) {\n            System.err.println("Copperbrew: the client's level was not constructed, a bare one is used: " + e);\n            e.printStackTrace();\n            made = Allocate.instance(StandInLevel.class);\n        }\n        this.clientLevel = made;\n        set(Level.class, clientLevel, "levelData", levelData);\n        set(Level.class, clientLevel, "isClientSide", true);\n        set(Level.class, clientLevel, "dimension", Level.OVERWORLD);\n        set(ClientLevel.class, clientLevel, "minecraft", minecraft);\n        set(ClientLevel.class, clientLevel, "clientLevelData", levelData);\n        set(ClientLevel.class, clientLevel, "connection", listener);\n        set(ClientLevel.class, clientLevel, "levelRenderer", levelRenderer);\n        StandInChunks chunks = Allocate.instance(StandInChunks.class);\n        chunks.of = clientLevel;\n        set(ClientLevel.class, clientLevel, "chunkSource", chunks);\n        StandInSounds sounds = Allocate.instance(StandInSounds.class);\n        sounds.client = this;\n        set(Minecraft.class, minecraft, "soundManager", sounds);\n        StandInGameMode gameMode = Allocate.instance(StandInGameMode.class);\n        gameMode.client = this;\n        set(net.minecraft.client.multiplayer.MultiPlayerGameMode.class, gameMode, "minecraft", minecraft);\n        minecraft.gameMode = gameMode;\n        minecraft.level = clientLevel;\n        minecraft.screen = null;\n        setFabricAddon(listener);\n        Allocate.fill(clientLevel, null);\n        Allocate.fill(listener, null);\n        resize(width, height);\n        fireClientStarted();\n    }
+put BridgeClient => private BridgeClient(Bridge bridge) throws ReflectiveOperationException {\n        this.bridge = bridge;\n        this.minecraft = Minecraft.getInstance(); // the real one, running unseen\n        this.font = minecraft.font;\n        this.listener = Allocate.instance(StandInListener.class);\n        listener.client = this;\n        var levelData = new ClientLevel.ClientLevelData(net.minecraft.world.Difficulty.NORMAL, false, false);\n        levelData.setSpawn(net.minecraft.core.BlockPos.ZERO, 0f);\n        var levelRenderer = Allocate.instance(StandInExtractor.class);\n        StandInLevel made;\n        try {\n            made = new StandInLevel(listener, levelData, levelRenderer);\n        } catch (RuntimeException | LinkageError e) {\n            System.err.println("Copperbrew: the client's level was not constructed, a bare one is used: " + e);\n            e.printStackTrace();\n            made = Allocate.instance(StandInLevel.class);\n        }\n        this.clientLevel = made;\n        set(Level.class, clientLevel, "levelData", levelData);\n        set(Level.class, clientLevel, "isClientSide", true);\n        set(Level.class, clientLevel, "dimension", Level.OVERWORLD);\n        set(ClientLevel.class, clientLevel, "minecraft", minecraft);\n        set(ClientLevel.class, clientLevel, "clientLevelData", levelData);\n        set(ClientLevel.class, clientLevel, "connection", listener);\n        set(ClientLevel.class, clientLevel, "levelRenderer", levelRenderer);\n        StandInChunks chunks = Allocate.instance(StandInChunks.class);\n        chunks.of = clientLevel;\n        set(ClientLevel.class, clientLevel, "chunkSource", chunks);\n        StandInSounds sounds = Allocate.instance(StandInSounds.class);\n        sounds.client = this;\n        var engine = Allocate.instance(net.minecraft.client.sounds.SoundEngine.class);\n        Allocate.fill(engine, null);\n        set(net.minecraft.client.sounds.SoundManager.class, sounds, "soundEngine", engine);\n        Allocate.fill(sounds, null);\n        set(Minecraft.class, minecraft, "soundManager", sounds);\n        StandInGameMode gameMode = Allocate.instance(StandInGameMode.class);\n        gameMode.client = this;\n        set(net.minecraft.client.multiplayer.MultiPlayerGameMode.class, gameMode, "minecraft", minecraft);\n        minecraft.gameMode = gameMode;\n        minecraft.level = clientLevel;\n        minecraft.screen = null;\n        setFabricAddon(listener);\n        Allocate.fill(clientLevel, null);\n        Allocate.fill(listener, null);\n        resize(width, height);\n        fireClientStarted();\n    }
 drop finish
 drop models
 put create => static BridgeClient create(Bridge bridge) throws ReflectiveOperationException, IOException {\n        return early = new BridgeClient(bridge);\n    }
@@ -409,3 +410,6 @@ cooldown\.cooldownGroup\(\) => net.minecraft.core.registries.BuiltInRegistries.I
 ^( +)root\.add\("item_actions", itemActions\);$ => \1root.add("item_actions", itemActions);\n\1root.add("data_conditions", OldConditions.answers());
 [BridgeClient.java]
 ^        this\.listener = .*;$ => \g<0>\n        set(net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl.class, listener, "connection", new net.minecraft.network.Connection(net.minecraft.network.protocol.PacketFlow.CLIENTBOUND));
+[Mirrors.java]
+if \(server\.isSwinging\(\) && !mirror\.isSwinging\(\)\) \{\n[^\n]*\n        \} => mirror.swinging = server.swinging;\n        mirror.swingTime = server.swingTime;\n        mirror.attackAnim = server.attackAnim;\n        mirror.oAttackAnim = server.oAttackAnim;
+startRiding\(carrier, true, false\) => startRiding(carrier, true)

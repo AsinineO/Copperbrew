@@ -176,3 +176,6 @@ put holds => private static boolean holds(com.google.gson.JsonArray conditions) 
 [BridgeAdvancements.java]
 \bAdvancementHolder\b => Advancement
 advancement\.id\(\) => advancement.getId()
+[BridgeChunkMap.java]
+^import net\.minecraft\.server\.level\.ChunkResult;\n =>
+\bChunkResult\.of\( => com.mojang.datafixers.util.Either.left(

@@ -94,6 +94,9 @@ pub struct JarReport {
     pub naming: Naming,
     /// Classes referring to Forge's own package before 1.8, `cpw.mods.fml`.
     pub cpw_classes: usize,
+    /// The Minecraft versions the code itself fits, from what it calls Minecraft's classes and members.
+    pub code_since: Option<&'static str>,
+    pub code_until: Option<&'static str>,
     pub native_libraries: Vec<String>,
     /// Classes referring to LWJGL OpenGL directly (old rendering).
     pub opengl_classes: usize,
@@ -101,6 +104,44 @@ pub struct JarReport {
     pub blaze3d_classes: usize,
     pub nested: Vec<JarReport>,
     pub warnings: Vec<String>,
+}
+
+/// Minecraft classes that came or went (or were renamed) with a version: the first and last it is in.
+const VERSION_MARKS: &[(&str, Option<&str>, Option<&str>)] = &[
+    ("net/minecraft/resources/Identifier", Some("1.21.11"), None),
+    ("net/minecraft/resources/ResourceLocation", None, Some("1.21.10")),
+    ("net/minecraft/client/renderer/entity/state/", Some("1.21.2"), None),
+    ("net/minecraft/world/InteractionResultHolder", None, Some("1.21.1")),
+    ("net/minecraft/world/ItemInteractionResult", Some("1.20.5"), Some("1.21.1")),
+    ("net/minecraft/core/component/", Some("1.20.5"), None),
+    ("net/neoforged/neoforge/", Some("1.20.2"), None),
+    ("net/minecraft/client/gui/GuiGraphics", Some("1.20"), None),
+    ("net/minecraft/client/gui/GuiComponent", None, Some("1.19.4")),
+    ("net/minecraft/core/registries/BuiltInRegistries", Some("1.19.3"), None),
+    ("net/minecraft/util/RandomSource", Some("1.19"), None),
+    ("net/minecraft/network/chat/TextComponent", None, Some("1.18.2")),
+];
+
+/// Forge's `m_1234_` and `f_1234_` names: 1.17 to 1.20.4.
+fn has_numbered_member(b: &[u8]) -> bool {
+    b.windows(4).enumerate().any(|(i, w)| {
+        matches!(w[0], b'm' | b'f')
+            && w[1] == b'_'
+            && w[2].is_ascii_digit()
+            && w[3].is_ascii_digit()
+            && b[i + 2..].iter().position(|c| !c.is_ascii_digit()).is_some_and(|end| end >= 3 && b[i + 2 + end] == b'_')
+    })
+}
+
+/// The narrowest span all of a jar's marks agree on. Marks that contradict each other (code for several
+/// versions in one jar) say nothing.
+fn code_span(marks: &[(Option<&'static str>, Option<&'static str>)]) -> (Option<&'static str>, Option<&'static str>) {
+    let since = marks.iter().filter_map(|m| m.0).max_by(|a, b| version::compare(a, b));
+    let until = marks.iter().filter_map(|m| m.1).min_by(|a, b| version::compare(a, b));
+    match (since, until) {
+        (Some(s), Some(u)) if version::compare(s, u) == std::cmp::Ordering::Greater => (None, None),
+        span => span,
+    }
 }
 
 const MIXIN_KINDS: &[(&str, &str)] = &[
@@ -171,6 +212,18 @@ mod manifest_tests {
     }
 }
 
+#[cfg(test)]
+mod code_span_tests {
+    use super::*;
+
+    #[test]
+    fn narrows_and_gives_up_on_contradictions() {
+        assert_eq!(code_span(&[(Some("1.17"), Some("1.20.4")), (Some("1.20"), None), (Some("1.19"), None)]), (Some("1.20"), Some("1.20.4")));
+        assert_eq!(code_span(&[(Some("1.21.11"), None), (None, Some("1.21.10"))]), (None, None));
+        assert!(has_numbered_member(b"xx m_12345_ y") && !has_numbered_member(b"m_12 f_x_ item_1234_"[..12].as_ref()));
+    }
+}
+
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -196,6 +249,8 @@ fn analyse<R: Read + Seek>(name: &str, zip: &mut zip::ZipArchive<R>, depth: u32)
         java: None,
         naming: Naming::None,
         cpw_classes: 0,
+        code_since: None,
+        code_until: None,
         native_libraries: vec![],
         opengl_classes: 0,
         blaze3d_classes: 0,
@@ -290,6 +345,7 @@ fn analyse<R: Read + Seek>(name: &str, zip: &mut zip::ZipArchive<R>, depth: u32)
 
     // Class scan: counts, Java version, naming and rendering references.
     let (mut mojang, mut inter, mut srg) = (0usize, 0usize, 0usize);
+    let mut marks = std::collections::BTreeSet::new();
     for n in names.iter().filter(|n| n.ends_with(".class")) {
         if n.ends_with("module-info.class") || n.starts_with("META-INF/versions/") {
             continue;
@@ -316,8 +372,19 @@ fn analyse<R: Read + Seek>(name: &str, zip: &mut zip::ZipArchive<R>, depth: u32)
         } else if contains(&b, b"net/minecraft/world/") || contains(&b, b"net/minecraft/core/") || contains(&b, b"net/minecraft/resources/") {
             mojang += 1;
         }
+        if contains(&b, b"net/minecraft/") {
+            marks.extend(VERSION_MARKS.iter().filter(|(class, ..)| contains(&b, class.as_bytes())).map(|m| (m.1, m.2)));
+            if r.loader == Loader::Forge && has_numbered_member(&b) {
+                marks.insert((Some("1.17"), Some("1.20.4")));
+            }
+        }
         if contains(&b, b"cpw/mods/fml/") {
             r.cpw_classes += 1;
+        }
+        if matches!(r.loader, Loader::LegacyForge | Loader::Library) && (contains(&b, b"/fml/common/Mod;") || contains(&b, b"/fml/common/DummyModContainer")) {
+            if let Ok(class) = classfile::parse(&b) {
+                read_legacy_class(&class, &mut r);
+            }
         }
         if contains(&b, b"org/lwjgl/opengl/") {
             r.opengl_classes += 1;
@@ -325,6 +392,12 @@ fn analyse<R: Read + Seek>(name: &str, zip: &mut zip::ZipArchive<R>, depth: u32)
         if contains(&b, b"com/mojang/blaze3d/") {
             r.blaze3d_classes += 1;
         }
+    }
+    if r.loader == Loader::Library && r.cpw_classes > 0 {
+        r.loader = Loader::LegacyForge;
+    }
+    if inter == 0 {
+        (r.code_since, r.code_until) = code_span(&marks.into_iter().collect::<Vec<_>>());
     }
     r.naming = if inter + srg + mojang == 0 {
         Naming::None
@@ -494,15 +567,67 @@ fn read_mcmod_info(text: &str, r: &mut JarReport) {
         if let Some(mc) = m["mcversion"].as_str() {
             r.minecraft = Some(mc.to_string());
         }
+        // Forge goes by the code's own list (`read_legacy_class`) unless the file says otherwise.
+        let required = m["useDependencyInformation"].as_bool().unwrap_or(false) || m["useDependencyInformation"].as_str() == Some("true");
         for key in ["dependencies", "requiredMods"] {
             for d in json_strs(&m[key]) {
                 // Old Forge writes "modid@[range]".
                 let (id, req) = d.split_once('@').map_or((d.clone(), "*".to_string()), |(a, b)| (a.to_string(), b.to_string()));
                 if !r.depends.iter().any(|x| x.id == id) {
-                    r.depends.push(Dependency { id, requirement: req, required: true });
+                    r.depends.push(Dependency { id, requirement: req, required: required && key == "requiredMods" });
                 }
             }
         }
+    }
+}
+
+/// What an old Forge mod's code says of it: `@Mod`, or a core mod's own container.
+fn read_legacy_class(class: &classfile::ClassFile, r: &mut JarReport) {
+    if class.super_name.as_deref().is_some_and(|s| s.ends_with("/fml/common/DummyModContainer")) {
+        r.loader = Loader::LegacyForge;
+        // Its id is one of the strings it names.
+        r.provides.extend(class.strings.iter().filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "|_-".contains(c))).cloned());
+        return;
+    }
+    let Some(of) = class.annotations.iter().find(|a| a.type_name().ends_with("/fml/common/Mod")) else { return };
+    let text = |key: &str| of.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let id = text("modid");
+    if id.is_empty() {
+        return;
+    }
+    r.loader = Loader::LegacyForge;
+    let version = text("version");
+    match r.mods.iter_mut().find(|m| m.id.eq_ignore_ascii_case(&id)) {
+        Some(m) if !version.is_empty() => m.version = version,
+        Some(_) => {}
+        None => r.mods.push(ModEntry { id, version, name: None, license: None }),
+    }
+    for (required, id, requirement) in legacy_dependencies(&text("dependencies")) {
+        match r.depends.iter_mut().find(|d| d.id.eq_ignore_ascii_case(&id)) {
+            Some(d) if required => (d.required, d.requirement) = (true, requirement),
+            Some(_) => {}
+            None => r.depends.push(Dependency { id, requirement, required }),
+        }
+    }
+}
+
+/// `required-after:Mekanism@[9,);after:NotEnoughItems` as (required, id, requirement).
+fn legacy_dependencies(text: &str) -> Vec<(bool, String, String)> {
+    text.split(';')
+        .filter_map(|one| {
+            let (how, what) = one.trim().split_once(':')?;
+            let (id, requirement) = what.split_once('@').unwrap_or((what, "*"));
+            (id != "*").then(|| (how.starts_with("required"), id.trim().to_string(), requirement.trim().to_string()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    #[test]
+    fn dependencies() {
+        let read = super::legacy_dependencies("required-after:Mekanism@[9,);after:NotEnoughItems;before:*;");
+        assert_eq!(read, [(true, "Mekanism".into(), "[9,)".into()), (false, "NotEnoughItems".into(), "*".into())]);
     }
 }
 
@@ -515,6 +640,9 @@ impl JarReport {
             for p in &self.provides {
                 out.push((p.clone(), m.version.clone()));
             }
+        }
+        if self.mods.is_empty() {
+            out.extend(self.provides.iter().map(|p| (p.clone(), "?".into())));
         }
         for n in &self.nested {
             out.extend(n.all_ids());

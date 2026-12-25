@@ -73,8 +73,21 @@ NIGHTLY_2026_12_13 = ["hardness", "explosion_resistance", "light", "dynamic_ligh
                       "occludes", "destroy_overlay"]
 
 
+def within(value, least, most):
+    """The numbers in `value` (one, or a table by state) no smaller and no larger: Horizon refuses all content for one outside."""
+    if isinstance(value, dict):
+        return {k: within(v, least, most) for k, v in value.items()}
+    return max(least, min(most, value)) if isinstance(value, int) else value
+
+
 def declaration(entry, properties):
     out = {k: v for k, v in entry.items() if k != "id" and not k.startswith("java_")}
+    if "state_light" in out:
+        out["state_light"] = within(out["state_light"], 0, 15)
+    for where, key, least, most in (("properties", "light", 0, 15), ("properties", "map_color", 0, 63),
+                                    ("properties", "max_stack_size", 1, 99), ("components", "minecraft:max_stack_size", 1, 99)):
+        if key in (out.get(where) or {}):
+            out[where] = {**out[where], key: within(out[where][key], least, most)}
     if properties is not None and isinstance(out.get("properties"), dict):
         out["properties"] = {k: v for k, v in out["properties"].items() if k in properties}
     return out
@@ -641,6 +654,22 @@ def common_tags(export, mod):
 OWN_FOLDERS = {"gui", "item", "block", "font", "environment", "misc", "painting", "entity", "particle", "mob_effect", "map", "trims"}
 
 
+def gathered(mod, out):
+    """Moves the files made here into the jar `out`, whose names it answers: the launcher copies loose files one
+    by one at every start. What Horizon looks for in the mod itself (its declarations) stays."""
+    names = set()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("META-INF/neoforge.mods.toml", '[[mods]]\nmodId = "copperbrew_made"\nversion = "1"\n')
+        for file in sorted(f for side in ("assets", "data") for f in (mod / side).rglob("*") if f.is_file()):
+            name = file.relative_to(mod).as_posix()
+            side, ns, kind = name.split("/")[:3]
+            if side == "assets" or ns != "copperbrew_bridge" and kind != "horizon":
+                names.add(name)
+                z.write(file, name)
+                file.unlink()
+    return names
+
+
 def pictures(jars, out):
     """A jar that has Horizon take the mods' pictures in any other folder too: their creatures and screens
     draw with them wherever they lie."""
@@ -688,6 +717,39 @@ def forgiving_tags(jars, mod):
     for name, tag in tags.items():
         write_json(mod / name, tag)
     return len(tags)
+
+
+KIND_LIST = re.compile(r"\btype\s*=\s*(!?)\s*#([\w.:/-]+)")
+
+
+def kind_lists(jars, mod, minecraft=None):
+    """`type=#list` in the mods' functions as a predicate saying the same. Horizon finds a list by opening
+    a file under data/minecraft for every entity asked: slow, and a mod's list never matches."""
+    vanilla = zipfile.ZipFile(minecraft).NameToInfo if minecraft else {}
+
+    def asked(m):
+        ns, _, path = m[2].rpartition(":")
+        ns = ns or "minecraft"
+        tag = f"data/{ns}/tags/entity_type/{path}.json"
+        if tag not in vanilla and not (mod / tag).exists():
+            return m[0]  # no such list: nothing is in it here either
+        write_json(mod / "data" / "copperbrew_bridge" / "predicate" / "kind" / ns / f"{path}.json",
+                   {"type": "minecraft:entity_properties", "entity": "this", "predicate": {"minecraft:entity_type": f"#{ns}:{path}"}})
+        return f"predicate={m[1]}copperbrew_bridge:kind/{ns}/{path}"
+
+    count = 0
+    for jar in jars:
+        with zipfile.ZipFile(jar) as z:
+            for name in z.namelist():
+                if not re.fullmatch(r"data/[^/]+/function/.+\.mcfunction", name) or (mod / name).exists():
+                    continue
+                text = z.read(name).decode("utf-8", "replace")
+                changed = KIND_LIST.sub(asked, text)
+                if changed != text:
+                    (mod / name).parent.mkdir(parents=True, exist_ok=True)
+                    (mod / name).write_text(changed, encoding="utf-8", newline="\n")
+                    count += 1
+    return count
 
 
 def loader_models(export, jars, mod):
@@ -918,18 +980,17 @@ def without_twice(exports):
     had = {"minecraft", "c"}
     for export in exports:
         twice = had & set(export.get("namespaces", [])) - {"minecraft", "c"}
-        ours = lambda name: not (isinstance(name, str) and name.split(":")[0].lstrip("#") in twice)
+        ours = lambda name: not (isinstance(name, str) and ":" in name and name.split(":")[0].lstrip("#") in twice)
 
         def left(value):
             if isinstance(value, dict):
-                return {k: v for k, v in value.items() if ours(k) or ":" not in k}
+                return {k: [x for x in v if ours(x)] if isinstance(v, list) else v for k, v in value.items() if ours(k)}
             if isinstance(value, list):
-                return [v for v in value if not isinstance(v, dict) or ours(v.get("id"))]
+                return [v for v in value if ours(v.get("id") if isinstance(v, dict) else v)]
             return value
         if twice:
             for key in export:
-                if key != "block_properties":
-                    export[key] = left(export[key])
+                export[key] = left(export[key])
             for kind in ("blocks", "items"):
                 if kind in export.get("baked_models", {}):
                     export["baked_models"][kind] = left(export["baked_models"][kind])
@@ -1057,8 +1118,14 @@ def main():
         counts["structures"] = len(export["bridge_structures"])
 
     forgiving_tags(args.jar, mod)
+    counts["kind_lists"] = kind_lists(args.jar, mod, args.minecraft)
     if args.bridge:
         counts["vanilla_changes"] = vanilla_changes(export, args.jar, mod, args.minecraft)
+
+    # With those of mods that add no block or item (world generation only) but had a file rewritten:
+    # Horizon refuses all of a mod's content for one file outside its namespaces.
+    written = {d.name for side in ("data", "assets") for d in (mod / side).glob("*") if d.is_dir()}
+    made = gathered(mod, home / "copperbrew" / "made.jar") if args.bridge else set()
 
     # Horizon's copy of each jar. Horizon reads some files from every layer (biome and structure
     # modifiers add up rather than replace), so a file this script rewrote above is left out of the
@@ -1067,12 +1134,14 @@ def main():
     store = home / "jars"
     packed = mod / "data" / "copperbrew_bridge" / "datapacks" / "vanilla_changes"
     store.mkdir(parents=True, exist_ok=True)
-    for jar in [*args.jar, pictures(args.jar, home / "copperbrew" / "pictures.jar")]:
+    ours = [home / "copperbrew" / "made.jar"] if args.bridge else []
+    for jar in [*args.jar, pictures(args.jar, home / "copperbrew" / "pictures.jar"), *ours]:
         jar_id, version, has_layers = mod_identity(jar)
         if not has_layers:
             continue
         with zipfile.ZipFile(jar) as z:
-            replaced = {n for n in z.namelist() if n.startswith(("data/", "assets/")) and ((mod / n).is_file() or (packed / n).is_file())}
+            replaced = {n for n in z.namelist() if n.startswith(("data/", "assets/")) and
+                        (jar not in ours and n in made or (mod / n).is_file() or (packed / n).is_file())}
             replaced |= {n for n in z.namelist() if n.startswith("data/") and n.endswith(".json") and not readable(z.read(n))}
         if replaced:
             staging = store / "staging.jar"
@@ -1100,9 +1169,6 @@ def main():
             aside.mkdir(parents=True, exist_ok=True)
             shutil.move(str(old), str(aside / old.name))
 
-    # With those of mods that add no block or item (world generation only) but had a file rewritten:
-    # Horizon refuses all of a mod's content for one file outside its namespaces.
-    written = {d.name for side in ("data", "assets") for d in (mod / side).glob("*") if d.is_dir()}
     namespaces = sorted((written | set(export.get("namespaces", []))) - {args.id, "copperbrew_bridge", "minecraft", "c"})
     jar_lines = []
     for jar_id, version, digest in jars:

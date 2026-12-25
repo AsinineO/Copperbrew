@@ -26,6 +26,9 @@ import net.minecraft.world.level.storage.SavedDataStorage;
  * methods read ({@code overworld()} reads {@code levels}) are set here.
  */
 public class BridgeServer extends DedicatedServer {
+    /** Names this run's own folders: the process's number would do, but Java 8 cannot ask for it. */
+    private static final String RUN = java.util.UUID.randomUUID().toString();
+
     private SavedDataStorage storage;
     private RegistryAccess.Frozen registries;
     private BridgePlayerList players;
@@ -76,12 +79,39 @@ public class BridgeServer extends DedicatedServer {
         set(server, "worldGenSettings", new net.minecraft.world.level.levelgen.WorldGenSettings(
                 new net.minecraft.world.level.levelgen.WorldOptions(0L, true, false), BridgeLevel.flat()));
         Allocate.fill(server, folder.toFile());
+        try {
+            set(server, "perWorldTickTimes", new java.util.IdentityHashMap<>()); // NeoForge's, what mods show of a level's speed
+        } catch (NoSuchFieldException absent) {
+            // Fabric, or a version without it.
+        }
+        sided("setServer", server);
         BridgeLevel overworld = BridgeLevel.create(bridge, server);
         levels.put(Level.OVERWORLD, overworld);
         Field levelServer = ServerLevel.class.getDeclaredField("server");
         levelServer.setAccessible(true);
         levelServer.set(overworld, server);
         return server;
+    }
+
+    /** Tells Forge's and NeoForge's {@code LogicalSidedProvider} (whose queue a mod's work goes on) of a side. */
+    static void sided(String setter, Object side) {
+        for (String name : new String[] {"net.neoforged.neoforge.common.util.LogicalSidedProvider", "net.minecraftforge.common.util.LogicalSidedProvider",
+                "net.minecraftforge.fml.LogicalSidedProvider"}) {
+            try {
+                Class.forName(name).getMethod(setter, java.util.function.Supplier.class).invoke(null, (java.util.function.Supplier<Object>) () -> side);
+            } catch (ReflectiveOperationException | LinkageError absent) {
+                // The other loader's, or another version's.
+            }
+        }
+    }
+
+    /** This thread is the server's from now on: mods check that they are on it. */
+    static void runs(BridgeServer server) {
+        try {
+            set(server, "serverThread", Thread.currentThread());
+        } catch (ReflectiveOperationException e) {
+            System.err.println("Copperbrew: the server's thread is not known to mods: " + e);
+        }
     }
 
     private static volatile BridgeServer current;
@@ -104,7 +134,7 @@ public class BridgeServer extends DedicatedServer {
     synchronized net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess levelStorage() throws java.io.IOException {
         if (levelStorage == null) {
             Path base = Bridge.HELPER
-                    ? folder.resolve("structures-helpers").resolve(Long.toString(ProcessHandle.current().pid()))
+                    ? folder.resolve("structures-helpers").resolve(RUN)
                     : folder.resolve("structures");
             Files.createDirectories(base);
             try {
@@ -423,7 +453,7 @@ public class BridgeServer extends DedicatedServer {
         }
         // Each helper has a folder of its own, as only one process may hold one.
         Path own = Bridge.HELPER
-                ? folder.resolve("structures-helpers").resolve(ProcessHandle.current().pid() + "-world") : folder.toAbsolutePath();
+                ? folder.resolve("structures-helpers").resolve(RUN + "-world") : folder.toAbsolutePath();
         set(this, "storageSource", net.minecraft.world.level.storage.LevelStorageSource.createDefault(own.getParent())
                 .createAccess(own.getFileName().toString()));
     }

@@ -32,7 +32,7 @@ public class BridgeChunks extends ServerChunkCache {
         }
         var map = ServerChunkCache.class.getDeclaredField("chunkMap");
         map.setAccessible(true);
-        map.set(chunks, BridgeChunkMap.create(chunks));
+        map.set(chunks, BridgeChunkMap.create(chunks, level));
         chunks.level = level;
         return chunks;
     }
@@ -49,7 +49,7 @@ public class BridgeChunks extends ServerChunkCache {
 
     @Override
     public boolean hasEntityWithId(int id) {
-        return false;
+        return level.getEntity(id) != null;
     }
 
     @Override
@@ -210,24 +210,4 @@ public class BridgeChunks extends ServerChunkCache {
     }
 
     private java.util.Map<Long, BridgeChunk> copies;
-
-    /**
-     * What a vanilla server sends the players watching an entity (its new equipment, an animation):
-     * Horizon's body shows the entity to them, so nothing is sent from here.
-     */
-    @Override
-    public void sendToTrackingPlayers(net.minecraft.world.entity.Entity entity,
-            net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
-    }
-
-    @Override
-    public void sendToTrackingPlayersAndSelf(net.minecraft.world.entity.Entity entity,
-            net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
-    }
-
-    @Override
-    public void sendToTrackingPlayersFiltered(net.minecraft.world.entity.Entity entity,
-            net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet,
-            java.util.function.Predicate<net.minecraft.server.level.ServerPlayer> filter) {
-    }
 }

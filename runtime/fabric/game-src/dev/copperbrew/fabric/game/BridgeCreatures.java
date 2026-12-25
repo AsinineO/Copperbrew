@@ -128,6 +128,7 @@ public final class BridgeCreatures {
             TWINS.remove(uuid);
             BODIES.remove(uuid);
             DIMENSION.remove(uuid);
+            Mirrors.gone(uuid);
         }
         List<Entity> ticking = new ArrayList<>();
         for (JsonElement e : request.getAsJsonArray("creatures")) {
@@ -222,7 +223,7 @@ public final class BridgeCreatures {
             if (twin instanceof LivingEntity living) {
                 r.addProperty("health", living.getHealth());
             }
-            BridgeModels.pose(twin, r);
+            BridgeModels.pose(twin.isRemoved() ? twin : Mirrors.tick(twin), r);
             for (String note; (note = BridgeModels.NOTES.poll()) != null; ) {
                 bridge.problem(note);
             }
@@ -242,6 +243,7 @@ public final class BridgeCreatures {
                 TWINS.remove(twin.getUUID());
                 BODIES.remove(twin.getUUID());
                 DIMENSION.remove(twin.getUUID());
+                Mirrors.gone(twin.getUUID());
             }
             out.add(r);
         }

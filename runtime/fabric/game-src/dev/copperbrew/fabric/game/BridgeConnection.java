@@ -28,6 +28,7 @@ public class BridgeConnection extends ServerGamePacketListenerImpl {
         BridgeConnection connection = Allocate.instance(BridgeConnection.class);
         connection.bridge = bridge;
         connection.player = player;
+        BridgeClient.set(ServerGamePacketListenerImpl.class, connection, "player", player); // Minecraft's own, which mods read
         setFabricAddon(connection);
         setChannel(connection);
         setNeoForgeConnectionType(connection);

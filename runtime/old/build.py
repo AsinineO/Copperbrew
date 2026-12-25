@@ -388,6 +388,12 @@ def main(minecraft):
                "-cp", os.pathsep.join(map(str, [launch, *classpath])),
                version["mainClass"], *arguments, "--gameDir", "{game}"]
     (base / "command.json").write_text(json.dumps(command, indent=1), encoding="utf-8")
+    settings = base / "game" / "config" / "fml.toml"
+    if settings.exists():  # 1.16's mods register themselves in a list that loses some when they start side by side
+        settings.write_text(settings.read_text(encoding="utf-8").replace("maxThreads = -1", "maxThreads = 1"), encoding="utf-8")
+    else:
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text("maxThreads = 1\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

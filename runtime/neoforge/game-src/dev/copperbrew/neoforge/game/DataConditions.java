@@ -25,8 +25,7 @@ import net.neoforged.neoforge.common.conditions.ICondition;
 final class DataConditions {
     /** Conditions Horizon answers itself, as NeoForge does. */
     private static final Set<String> HORIZON_ANSWERS = Set.of("neoforge:true", "neoforge:false", "neoforge:not",
-            "neoforge:and", "neoforge:or", "neoforge:feature_flags_enabled", "neoforge:item_exists",
-            "neoforge:tag_empty");
+            "neoforge:and", "neoforge:or", "neoforge:feature_flags_enabled", "neoforge:item_exists");
 
     private DataConditions() {
     }

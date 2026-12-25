@@ -103,7 +103,7 @@ public class BridgePlayerList extends DedicatedPlayerList {
                 // Empty: no criteria listened for, nothing earned (Horizon keeps the real ones). Its
                 // collections are made empty and its player set, so mods' triggers find nothing to do.
                 BridgeAdvancements record = Allocate.instance(BridgeAdvancements.class);
-                record.owner = (BridgePlayer) player;
+                record.owner = player instanceof BridgePlayer own ? own : null;
                 for (java.lang.reflect.Field f : PlayerAdvancements.class.getDeclaredFields()) {
                     if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
                         continue;
