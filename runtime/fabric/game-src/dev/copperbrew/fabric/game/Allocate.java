@@ -26,15 +26,28 @@ final class Allocate {
     /**
      * Gives the final fields such an object still lacks what an empty one starts with: a collection,
      * or a Minecraft object made from nothing but the object itself, a file (one per field, in the
-     * folder, if there is one) and more such objects. Final only: another field may be empty in a real one.
+     * folder, if there is one) and more such objects. Final only: another field may be empty in a real one;
+     * but a mod's field in a class of Minecraft's (a mixin's) starts as the mod says there, which is most
+     * often an empty one too.
      */
     static void fill(Object object, java.io.File folder) throws ReflectiveOperationException {
         for (Class<?> type = object.getClass(); type != Object.class; type = type.getSuperclass()) {
             for (Field field : type.getDeclaredFields()) {
-                if (Modifier.isStatic(field.getModifiers()) || !Modifier.isFinal(field.getModifiers()) || field.getType().isPrimitive()) {
+                boolean mods = mods(type, field);
+                if (Modifier.isStatic(field.getModifiers()) || !Modifier.isFinal(field.getModifiers()) && !mods || field.getType().isPrimitive()) {
                     continue;
                 }
                 field.setAccessible(true);
+                if (mods && field.get(object) == null && !field.getType().isInterface() && !Modifier.isAbstract(field.getType().getModifiers())) {
+                    try {
+                        Constructor<?> plain = field.getType().getDeclaredConstructor();
+                        plain.setAccessible(true);
+                        field.set(object, plain.newInstance());
+                    } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                        // it needs more than that: the mod may give it later
+                    }
+                    continue;
+                }
                 Object made = field.get(object) == null
                         ? empty(field.getType(), object, folder == null ? null : new java.io.File(folder, field.getName() + ".json"), 2) : null;
                 if (made != null) {
@@ -42,6 +55,14 @@ final class Allocate {
                 }
             }
         }
+    }
+
+    /** Whether a mixin put the field in Minecraft's class: it is of the mod's own type, or named as mixins' are ({@code modid$name}) and a collection. */
+    private static boolean mods(Class<?> in, Field field) {
+        String type = field.getType().getName();
+        return in.getName().startsWith("net.minecraft.") && (field.getName().indexOf('$') > 0 && type.startsWith("java.util.")
+                || !field.getType().isPrimitive() && !field.getType().isArray() && java.util.stream.Stream.of("net.minecraft.", "com.mojang.", "java.", "javax.", "it.unimi.", "org.joml.",
+                        "org.slf4j.", "com.google.", "io.netty.", "org.apache.", "org.lwjgl.").noneMatch(type::startsWith));
     }
 
     /** A service that knows nothing: no result, an empty one where the method promises one. */

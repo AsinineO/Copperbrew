@@ -89,7 +89,31 @@ fn unknown(what: &str, name: &str) {
 }
 
 /// Draws the ops, their faces eased from where `before` had them by `t` when they are the same faces.
+/// The axis a face (its corners first in `v`) looks along most, and whether to its greater side.
+fn facing(v: &[f32]) -> (usize, bool) {
+    let d = |a: usize, b: usize| [v[a * 3] - v[b * 3], v[a * 3 + 1] - v[b * 3 + 1], v[a * 3 + 2] - v[b * 3 + 2]];
+    let (a, b) = (d(2, 0), d(3, 1));
+    let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let axis = (0..3).fold(0, |most, i| if n[i].abs() > n[most].abs() { i } else { most });
+    (axis, n[axis] > 0.0)
+}
+
+#[cfg(test)]
+#[test]
+fn faces_look_out() {
+    // A top face, its corners in the order Minecraft lists them.
+    assert_eq!(facing(&[0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]), (1, true));
+    assert_eq!(facing(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0]), (1, false));
+}
+
 pub(super) fn draw_all(draw: &mut dyn BlockEntityDrawContext, before: &[Op], ops: &[Op], t: f32, tint_of: impl Fn(u32) -> u32) {
+    let light = draw.light();
+    draw_lit(draw, before, ops, t, tint_of, |_| light);
+}
+
+/// Draws the ops, each face with the light `light_of` says for it.
+fn draw_lit(draw: &mut dyn BlockEntityDrawContext, before: &[Op], ops: &[Op], t: f32, tint_of: impl Fn(u32) -> u32, mut light_of: impl FnMut(&[f32]) -> u32) {
+    let own = draw.light();
     for (i, op) in ops.iter().enumerate() {
         match op {
             Op::Quads { sprite, tint, v } => {
@@ -99,6 +123,7 @@ pub(super) fn draw_all(draw: &mut dyn BlockEntityDrawContext, before: &[Op], ops
                 };
                 for (now, old) in v.chunks_exact(16).zip(old.chunks_exact(16)) {
                     let n = |k: usize| old[k] + (now[k] - old[k]) * t;
+                    draw.set_light(light_of(now));
                     let corner = |c: usize| [n(c * 3), n(c * 3 + 1), n(c * 3 + 2)];
                     if !draw.quad(sprite, [corner(0), corner(1), corner(2), corner(3)], [now[12], now[13], now[14], now[15]], tint_of(*tint)) {
                         unknown("sprite", sprite);
@@ -107,6 +132,7 @@ pub(super) fn draw_all(draw: &mut dyn BlockEntityDrawContext, before: &[Op], ops
                 }
             }
             Op::Item { stack, display, translate, rotate, scale } => {
+                draw.set_light(own);
                 draw.push();
                 draw.translate(*translate);
                 if rotate[3].abs() > 0.001 {
@@ -271,7 +297,7 @@ impl BlockEntityPart for Drawn {
         }
     }
 
-    fn block_entity_submit(&self, _: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+    fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
         let Ok(drawn) = DRAWN.lock() else { return };
         let Some(drawing) = drawn.as_ref().and_then(|d| d.get(&event.pos)) else { return };
         let ops = &drawing.now;
@@ -279,6 +305,23 @@ impl BlockEntityPart for Drawn {
             super::log(&format!("block entity drawing: Horizon asked to draw {:?} ({} ops)", event.pos, ops.len()));
         }
         let t = drawing.eased();
-        draw_all(&mut *event.draw, &drawing.before, ops, t, |tint| tint);
+        let pos = event.pos;
+        let at = |p: [i32; 3]| {
+            let level = host.level(host.dimension())?;
+            let one = |layer| level.brightness(host, layer, p);
+            Some((one(mod_api::LightLayer::Sky)? as u32 * 16, one(mod_api::LightLayer::Block)? as u32 * 256))
+        };
+        let own = event.draw.light();
+        let mut sides = [None; 6];
+        // No light gets inside a solid block: a face is lit from the side it looks to, as in the world's mesh.
+        draw_lit(&mut *event.draw, &drawing.before, ops, t, |tint| tint, |v| {
+            let (axis, up) = facing(v);
+            *sides[axis * 2 + up as usize].get_or_insert_with(|| {
+                let mut p = pos;
+                p[axis] += if up { 1 } else { -1 };
+                at(p).map_or(own, |(sky, block)| sky.max(own & 0xFF) | block.max(own & 0xFF00))
+            })
+        });
+        event.draw.set_light(own);
     }
 }

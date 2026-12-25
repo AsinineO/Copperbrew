@@ -126,6 +126,11 @@ final class BridgeWorld extends WorldServer {
         }
     }
 
+    /** Whether Horizon has that chunk loaded. */
+    boolean loaded(int x, int z) {
+        return chunk(x, z).there();
+    }
+
     private static final Map<Block, Boolean> VARIES = new IdentityHashMap<>();
 
     /** What the block looks like may have changed: Horizon keeps the new look. */
@@ -402,6 +407,20 @@ final class BridgeWorld extends WorldServer {
         return out;
     }
 
+    /** Whether it is a mod's dimension, asked for each block by what works out biomes. */
+    private boolean own() {
+        if (own == null) {
+            boolean is = Dimensions.own(provider.getDimension());
+            if (name == null) {
+                return is; // still being made
+            }
+            own = is;
+        }
+        return own;
+    }
+
+    private Boolean own;
+
     /** A chunk and those around it are read again when next asked for. */
     void forget(int x, int z) {
         for (int i = 0; i < 25; i++) {
@@ -415,7 +434,8 @@ final class BridgeWorld extends WorldServer {
     /** That of the chunk being made; at other times Horizon does not say, and plains stands in. */
     @Override
     public net.minecraft.world.biome.Biome getBiome(BlockPos pos) {
-        return Generation.biome != null ? Generation.biome : net.minecraft.init.Biomes.PLAINS;
+        return Generation.biome != null ? Generation.biome
+                : own() ? provider.getBiomeProvider().getBiome(pos) : net.minecraft.init.Biomes.PLAINS;
     }
 
     @Override

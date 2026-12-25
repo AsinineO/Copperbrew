@@ -131,7 +131,10 @@ def java_features(jar, mod, ids=None):
                 value = json.loads(z.read(name).decode("utf-8"))
             except ValueError:
                 continue
-            if any(":" in t and not t.startswith("minecraft:") for t in kinds(value, set())):
+            # A spring of a mod's fluid: Horizon has the block, but knows vanilla's fluids only.
+            spring = value.get("state") if isinstance(value, dict) and value.get("type") == "minecraft:spring_feature" else None
+            fluid = spring.get("id") or spring.get("Name") or "" if isinstance(spring, dict) else spring or ""
+            if any(":" in t and not t.startswith("minecraft:") for t in [*kinds(value, set()), fluid]):
                 path = "/".join(parts[4:])[:-len(".json")]
                 write_json(mod / "data" / parts[1] / "worldgen" / "feature" / f"{path}.json",
                            {"type": "copperbrew_bridge:java", "feature": f"{parts[1]}:{path}"})
@@ -734,6 +737,32 @@ def pictures(jars, out):
     return out
 
 
+def refused(home, jars, mod):
+    """Leaves out the mods' data files Horizon refused a world for (the bridge wrote them down, see mods_folder.rs):
+    a file that never loads takes the place of each. One that has changed since (a newer mod or packer) is tried again."""
+    listed, kept = home / "copperbrew" / "refused.txt", home / "copperbrew" / "refused.json"
+    if not listed.exists():
+        return 0
+    before = json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else {}
+    left = {}
+    files = [zipfile.ZipFile(j) for j in jars]
+    for one in listed.read_text(encoding="utf-8").splitlines():
+        found = re.fullmatch(r"([a-z0-9_.-]+):([a-z0-9_./-]+)@minecraft:([a-z0-9_/]+)", one)
+        if not found:
+            continue
+        name = f"data/{found[1]}/{found[3]}/{found[2]}.json"
+        data = (mod / name).read_bytes() if (mod / name).exists() else next((z.read(name) for z in reversed(files) if name in z.NameToInfo), None)
+        if data is None:
+            continue
+        mark = hashlib.sha1(data).hexdigest()
+        if before.get(one, mark) == mark:
+            left[one] = mark
+            write_json(mod / name, {"neoforge:conditions": [{"type": "neoforge:false"}]})
+    listed.write_text("\n".join(left), encoding="utf-8")
+    kept.write_text(json.dumps(left), encoding="utf-8")
+    return len(left)
+
+
 def forgiving_tags(jars, mod):
     """The mods' tag files with every entry that is not Minecraft's made optional. Horizon drops a whole
     tag for one entry it does not know (a mod's entity in minecraft:arrows), and with it every tag
@@ -891,6 +920,156 @@ def without_unknown_kinds(files):
                 gone.add(f"{ns}:{path[:-5]}")
 
 
+def everywhere(exports):
+    """A feature by old code is listed for vanilla's biomes only: the plains' one goes for the other mods' overworld biomes too."""
+    wild = [{b["id"] for b in e.get("wild_biomes", [])} for e in exports]
+    others = {p["biome"] for e in exports for r in e.get("biome_regions", []) if r["dimension"] == "minecraft:overworld"
+              for p in r["points"] if not p["biome"].startswith("minecraft:")}
+    for e, own in zip(exports, wild):
+        for feature in e.get("code_features", []):
+            if "minecraft:plains" in feature["biomes"]:
+                feature["biomes"] += sorted((others | set().union(*wild)) - own - set(feature["biomes"]))
+
+
+def wild_region(biomes, layout):
+    """Vanilla's layout of the overworld with an old engine's biomes in it: each gets the climates nearest its own, up to
+    the share of the land its game gives it; rivers, shores, caves and what is left stay vanilla's. TerraBlender's way."""
+    def middle(p, what):
+        return sum(p["parameters"][what]) / 2 if isinstance(p["parameters"][what], list) else p["parameters"][what]
+
+    def step(value, limits):
+        return sum(value > limit for limit in limits)
+    cells, size = {}, {}
+    for i, p in enumerate(layout):
+        name, land = p["biome"].split(":")[1], middle(p, "continentalness")
+        if middle(p, "depth") not in (0, 1) and abs(middle(p, "depth")) > 0.1 or any(w in name for w in ("river", "beach", "shore", "mushroom")):
+            continue
+        warm = step(middle(p, "temperature"), (-0.45, -0.15, 0.2, 0.55))
+        if land < -0.19:
+            cell = ("sea", warm, land < -0.455)
+        else:
+            cell = ("land", warm, step(middle(p, "humidity"), (-0.35, -0.1, 0.1, 0.3)),
+                    step(-middle(p, "erosion"), (-0.45, 0.375)), middle(p, "weirdness") > 0)
+        cells.setdefault(cell, []).append(i)
+        volume = 1
+        for what in ("temperature", "humidity", "continentalness", "erosion", "weirdness"):
+            span = p["parameters"][what]
+            volume *= max(0.01, span[1] - span[0]) if isinstance(span, list) else 0.01
+        size[cell] = size.get(cell, 0) + volume
+
+    def distance(biome, cell):
+        warm = abs(step(biome["temperature"], (0.15, 0.5, 0.9, 1.3)) - cell[1])
+        if (biome["height"] < -0.5) != (cell[0] == "sea"):
+            return 99
+        if cell[0] == "sea":
+            return 2 * warm + ((biome["height"] < -1.2) != cell[2])
+        return (2 * warm + abs(min(4, round(biome["downfall"] * 4)) - cell[2])
+                + 1.5 * abs(step(biome["height"], (0.15, 0.6)) - cell[3]))
+    free, land = dict(size), sum(size.values())
+    wants = {b["id"]: b["share"] * land for b in biomes}
+    chosen = {}
+
+    def take(biome, farthest):
+        near = min(free, key=lambda cell: (distance(biome, cell), -free[cell], cell), default=None)
+        if near is None or distance(biome, near) > farthest:
+            return False
+        chosen[near] = biome["id"]
+        wants[biome["id"]] -= free.pop(near)
+        return True
+    for biome in sorted(biomes, key=lambda b: (-b["share"], b["id"])):
+        take(biome, 50)
+    left = list(biomes)
+    while left:
+        most = max(left, key=lambda b: (wants[b["id"]], b["id"]))
+        if wants[most["id"]] <= 0 or not take(most, 5):
+            left.remove(most)
+    named = {i: biome for cell, biome in chosen.items() for i in cells[cell]}
+
+    def pair(v):
+        return v if isinstance(v, list) else [v, v]
+    return [{"biome": named.get(i, p["biome"]), "offset": p["parameters"].get("offset", 0.0),
+             **{k: pair(v) for k, v in p["parameters"].items() if k != "offset"}} for i, p in enumerate(layout)]
+
+
+def wild_biomes(exports, export, jars, mod, minecraft):
+    """The biomes old mods add to the overworld: a region of the layout for each engine's, what every biome of 26.3
+    has (caves, ores, vanilla's animals and monsters) in their files, and their ground in the surface rules."""
+    layout = next((e["vanilla_layout"] for e in exports if e.get("vanilla_layout")), None)  # each newer front end has one
+    if not layout or not minecraft or not any(e.get("wild_biomes") for e in exports):
+        return 0
+    data, vanilla = JarData(jars), JarData([minecraft])
+    grounds, count, pack = {}, 0, mod / "data" / "copperbrew_bridge" / "datapacks" / "vanilla_changes"
+    for i, e in enumerate(exports):
+        kept = []
+        for biome in e.get("wild_biomes", []):
+            ns, path = biome["id"].split(":", 1)
+            name = f"data/{ns}/worldgen/biome/{path}.json"
+            own = json.loads((mod / name).read_text()) if (mod / name).exists() else data.read(name)
+            if own is None:
+                continue
+            kept.append(biome)
+            like = vanilla.read("data/minecraft/worldgen/biome/{}.json".format(
+                "ocean" if biome["height"] < -0.5 else "snowy_plains" if biome["temperature"] < 0.15 else "plains"))
+            own["carvers"] = like["carvers"]
+            extra = own.get("features", [])
+            own["features"] = [[] if step == 9 else features for step, features in enumerate(like["features"])]  # the mod's own plants
+            for step, features in enumerate(extra):
+                own["features"][step] += [f for f in features if f not in own["features"][step]]
+            spawns = "minecraft:gameplay/natural_mob_spawns"
+            theirs = own.setdefault("attributes", {}).get(spawns, {}).get("argument", {}).get("spawns_by_category", {})
+            own["attributes"][spawns] = like["attributes"][spawns]
+            for kind, more in theirs.items():
+                own["attributes"][spawns]["argument"]["spawns_by_category"].setdefault(kind, []).extend(more)
+            write_json(mod / name, own)
+            grounds.setdefault((biome["top"], biome["filler"]), []).append(biome["id"])
+        if kept:
+            export.setdefault("biome_regions", []).append(
+                {"id": f"copperbrew:wild{i}", "dimension": "minecraft:overworld", "weight": 10, "points": wild_region(kept, layout)})
+            count += len(kept)
+    tag = mod / "data" / "minecraft" / "tags" / "worldgen" / "biome" / "is_overworld.json"
+    listed = json.loads(tag.read_text()) if tag.exists() else {"values": []}
+    listed["values"] += sorted(b for ids in grounds.values() for b in ids)
+    write_json(tag, listed)
+
+    def block(state):
+        name, _, rest = state.partition("[")
+        if rest:
+            return {"type": "minecraft:block", "result_state": {"id": name, "properties": dict(p.split("=") for p in rest[:-1].split(","))}}
+        return {"type": "minecraft:block", "result_state": name}
+
+    def when(condition, then):
+        return {"type": "minecraft:condition", "if_true": condition, "then_run": then}
+    name = "data/minecraft/worldgen/material_rule/overworld/surface.json"
+    before = json.loads((pack / name).read_text()) if (pack / name).exists() else vanilla.read(name)
+    write_json(pack / name, {"type": "minecraft:sequence", "sequence": [
+        when({"type": "minecraft:biome", "biome_is": ids}, {"type": "minecraft:sequence", "sequence": [
+            when("minecraft:on_floor", {"type": "minecraft:sequence", "sequence": [when("minecraft:not_underwater", block(top)), block(filler)]}),
+            when("minecraft:under_floor", block(filler))]})
+        for (top, filler), ids in sorted(grounds.items())] + [before]})
+    if not (pack / "pack.mcmeta").exists():
+        write_json(pack / "pack.mcmeta", {"pack": {"description": "What the mods change of vanilla", "min_format": 121, "max_format": 121}})
+    return count
+
+
+def layouts_beside_regions(export, mod):
+    """Horizon lays regions over vanilla's own layout only: one a mod replaced becomes a region like the others,
+    each twenty times as common as vanilla's, which stays (at 10) and so is hardly met."""
+    regions = export.get("biome_regions", [])
+    for of, source in export.get("biome_layouts", {}).items():
+        dimension = {"minecraft:nether": "minecraft:the_nether"}.get(of, of)
+        beside = [r for r in regions if r["dimension"] in (of, dimension)]
+        file = f"data/copperbrew_bridge/datapacks/vanilla_changes/data/minecraft/dimension/{dimension.split(':')[1]}.json"
+        if not beside or file not in mod.files:
+            continue
+        del mod.files[file]
+        regions.append({"id": f"copperbrew:layout_{of.split(':')[1]}", "dimension": beside[0]["dimension"], "weight": 10, "points": [
+            {"biome": p["biome"], "offset": p["parameters"].get("offset", 0.0),
+             **{k: v if isinstance(v, list) else [v, v] for k, v in p["parameters"].items() if k != "offset"}} for p in source["biomes"]]})
+        for r in regions:
+            if r["dimension"] == beside[0]["dimension"]:
+                r["weight"] = min(1000, r["weight"] * 20)
+
+
 def vanilla_changes(export, jars, mod, minecraft=None):
     """The mods' own versions of vanilla's data files (biomes, terrain, loot, recipes) and what their terrain
     is made of. Horizon reads those from data packs only, so they become one the bridge supplies, always
@@ -923,7 +1102,26 @@ def vanilla_changes(export, jars, mod, minecraft=None):
         files[f"data/minecraft/dimension/{dimension.split(':')[1]}.json"] = json.dumps({
             "type": dimension, "generator": {"type": "minecraft:noise", "settings": of,
                                              "biome_source": {"type": "minecraft:multi_noise", **source}}}).encode()
+    # The dimensions Horizon makes from data alone, with their kinds of dimension.
+    data = JarData(jars)
+    for d in set(export.get("dimensions", [])) - {d["id"] for d in export.get("bridge_dimensions", [])}:
+        ns, path = d.split(":", 1)
+        stem = data.read(f"data/{ns}/dimension/{path}.json")
+        if not isinstance(stem, dict):
+            continue
+        files[f"data/{ns}/dimension/{path}.json"] = json.dumps(stem).encode()
+        kind = stem.get("type")
+        if isinstance(kind, str) and namespace(kind) != "minecraft":
+            kns, kpath = kind.split(":", 1)
+            if of := data.read(f"data/{kns}/dimension_type/{kpath}.json"):
+                files[f"data/{kns}/dimension_type/{kpath}.json"] = json.dumps(of).encode()
     files, unknown = without_unknown_kinds(files)
+    for name in [n for n in files if re.match(r"data/[^/]+/dimension/", n)]:  # over terrain just left out
+        settings = json.loads(files[name]).get("generator", {}).get("settings")
+        if isinstance(settings, str) and namespace(settings) != "minecraft":
+            if "data/{}/worldgen/noise_settings/{}.json".format(*settings.split(":", 1)) not in files:
+                unknown.append(name)
+                del files[name]
     if unknown:
         export.setdefault("warnings", []).append(
             f"{len(unknown)} terrain files use a mod's own kinds and are left out: " + ", ".join(unknown[:8]))
@@ -996,6 +1194,7 @@ def install_bridge(home, target, export, groups):  # noqa: C901
                          "portal_blocks": portal_blocks,
                          "block_entity_blocks": block_entity_blocks,
                          "java_dimensions": export.get("bridge_dimensions", []),
+                         "dimensions": export.get("dimensions", []),
                          "java_structures": export.get("bridge_structures", []),
                          "creatures": sorted(c["id"] for c in export.get("creatures", [])),
                          "item_actions": {k: v for k, v in export.get("item_actions", {}).items() if k in items},
@@ -1088,6 +1287,7 @@ def main():
     if len(exports) > 1 and (len(args.bridge) != len(exports) or len(args.loader) != len(exports)):
         ap.error("several exports need one --bridge and one --loader each, in the same order")
     types = set(exports[0].get("vanilla_component_types", []))
+    everywhere(exports)
     export = merge_exports(exports)
     # Each process's group: the loader, its command, the namespaces its mods own, and the vanilla
     # ids its mods replaced (filled as the jars are read).
@@ -1154,14 +1354,19 @@ def main():
         counts["baked_models"] = baked_models(exports, mod)
     if args.bridge:
         export["bridge_dimensions"] = java_dimensions(export, args.jar, mod)
+        # Every one, also those Horizon makes from data alone: the mods' code ticks there too.
+        export["dimensions"] = sorted({d["id"] for d in export.get("java_dimensions", [])})
         counts["dimensions"] = len(export["bridge_dimensions"])
         export["bridge_structures"] = java_structures(args.jar, mod, export["bridge_dimensions"])
         counts["structures"] = len(export["bridge_structures"])
 
     forgiving_tags(args.jar, mod)
+    counts["refused files left out"] = refused(home, args.jar, mod)
     counts["kind_lists"] = kind_lists(args.jar, mod, args.minecraft)
     if args.bridge:
         counts["vanilla_changes"] = vanilla_changes(export, args.jar, mod, args.minecraft)
+        counts["wild_biomes"] = wild_biomes(exports, export, args.jar, mod, args.minecraft)
+        layouts_beside_regions(export, mod)
 
     # With those of mods that add no block or item (world generation only) but had a file rewritten:
     # Horizon refuses all of a mod's content for one file outside its namespaces.
@@ -1247,6 +1452,7 @@ def main():
           f"{counts.get('java_features', 0)} features placed by the mods' own code, "
           f"{counts.get('conditions', 0)} conditional data files answered by the mods, "
           f"{counts.get('vanilla_changes', 0)} of vanilla's files changed by the mods, "
+          f"{counts.get('wild_biomes', 0)} overworld biomes of old mods, "
           f"{counts.get('dimensions', 0)} dimensions generated by the mods' own code, "
           f"{counts.get('biomes', 0)} biomes without carvers of the mods' own kinds")
     left = export.get("mod_component_types_left_out", [])

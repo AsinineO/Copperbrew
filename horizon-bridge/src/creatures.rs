@@ -92,7 +92,12 @@ const MOST_NEAR: usize = 96;
 pub(super) fn register(config: &Value) {
     let mut dimensions: Vec<String> =
         ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"].iter().map(|d| d.to_string()).collect();
-    dimensions.extend(config["java_dimensions"].as_array().into_iter().flatten().filter_map(|d| d["id"].as_str().map(str::to_owned)));
+    let made = config["java_dimensions"].as_array().into_iter().flatten().filter_map(|d| d["id"].as_str());
+    for id in made.chain(config["dimensions"].as_array().into_iter().flatten().filter_map(Value::as_str)) {
+        if !dimensions.iter().any(|d| d == id) {
+            dimensions.push(id.to_owned());
+        }
+    }
     let _ = DIMENSIONS.set(dimensions);
     let kinds: HashSet<String> =
         config["creatures"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect();

@@ -50,6 +50,8 @@ public final class Main {
         minecraft.running = true;
         minecraft.init();
         Hidden.window();
+        // Minecraft lists its languages in a file that comes with its sounds, which are not here.
+        minecraft.getLanguageManager().languageMap.computeIfAbsent("en_us", k -> new net.minecraft.client.resources.Language("en_us", "US", "English", false));
         System.out.println("Forge 1.12.2 loaded " + Loader.instance().getActiveModList().size() + " mods in " + (System.nanoTime() - started) / 1_000_000 + " ms");
         // The server side has a thread of its own, by which the mods tell the sides apart; this one is the client's.
         Throwable[] failed = {null};

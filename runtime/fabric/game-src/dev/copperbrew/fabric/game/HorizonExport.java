@@ -264,6 +264,23 @@ public final class HorizonExport {
         return out;
     }
 
+    /** Vanilla's own layout of the overworld, which old mods' biomes get a place in. */
+    private static JsonArray vanillaLayout() {
+        JsonArray out = new JsonArray();
+        for (var preset : net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList.knownPresets().entrySet()) {
+            if (preset.getKey().id().toString().equals("minecraft:overworld")) {
+                for (var point : preset.getValue().values()) {
+                    JsonObject one = new JsonObject();
+                    one.add("parameters", net.minecraft.world.level.biome.Climate.ParameterPoint.CODEC
+                            .encodeStart(com.mojang.serialization.JsonOps.INSTANCE, point.getFirst()).getOrThrow());
+                    one.addProperty("biome", point.getSecond().identifier().toString());
+                    out.add(one);
+                }
+            }
+        }
+        return out;
+    }
+
     /**
      * The biome regions mods registered with TerraBlender, when it is installed: each region's
      * climate points, collected by running the region's own {@code addBiomes}, for Horizon's
@@ -711,6 +728,7 @@ public final class HorizonExport {
         root.add("creative_tabs", tabs);
         root.add("biome_regions", biomeRegions());
         root.add("biome_layouts", biomeLayouts());
+        root.add("vanilla_layout", vanillaLayout());
         // Every block's property names (vanilla's and the mods'), so the bridge can name the
         // states Horizon's world generation hands it.
         JsonObject properties = new JsonObject();

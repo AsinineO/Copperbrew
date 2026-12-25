@@ -133,6 +133,8 @@ def predicates(v, inside=None):
         v = dict(v)
         if "tag" in v:
             v[inside + "s"] = "#" + v.pop("tag")
+        if isinstance(v.get(inside), str):  # until 1.17
+            v[inside + "s"] = v.pop(inside)
         if "blocks" in v:
             v["blocks"] = one(v["blocks"])
         return v
@@ -213,7 +215,28 @@ def recipe(o):
     return o
 
 
+def used_on(o):
+    """What was used or placed and where, until 1.20 the conditions' own parts, as the one list of conditions since."""
+    if isinstance(o, list):
+        return [used_on(i) for i in o]
+    if not isinstance(o, dict):
+        return o
+    asked = o.get("conditions")
+    if plain(o.get("trigger")) in ("item_used_on_block", "placed_block") and isinstance(asked, dict) and not isinstance(asked.get("location", 0), list):
+        asked = dict(asked)
+        every = []
+        if "location" in asked:
+            every.append({"condition": "minecraft:location_check", "predicate": asked.pop("location")})
+        if "item" in asked:
+            every.append({"condition": "minecraft:match_tool", "predicate": asked.pop("item")})
+        if "block" in asked:
+            every.append({"condition": "minecraft:block_state_property", "block": asked.pop("block"), **({"properties": asked.pop("state")} if "state" in asked else {})})
+        return {**o, "conditions": {**asked, "location": every}}
+    return {k: used_on(v) for k, v in o.items()}
+
+
 def advancement(o):
+    o = used_on(o)
     icon = o.get("display", {}).get("icon") if isinstance(o, dict) else None
     if isinstance(icon, dict) and "item" in icon:
         o = {**o, "display": {**o["display"], "icon": {"id": icon["item"]}}}

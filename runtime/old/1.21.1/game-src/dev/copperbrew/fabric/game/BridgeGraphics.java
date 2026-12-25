@@ -26,18 +26,34 @@ import org.joml.Matrix3x2f;
  * goes to the unseen window; read that window's picture back when a mod's screen needs it.
  */
 public class BridgeGraphics extends GuiGraphics {
-    final GuiOps draw = new GuiOps(this::flat);
+    final GuiOps draw;
     private final int width;
     private final int height;
 
     private BridgeGraphics(BridgeClient client, int width, int height) {
-        super(client.minecraft, client.minecraft.renderBuffers().bufferSource());
+        this(client, width, height, new GuiOps[1]);
+    }
+
+    private BridgeGraphics(BridgeClient client, int width, int height, GuiOps[] made) {
+        super(client.minecraft, new GuiModels(quads -> models(made[0], quads)));
+        draw = made[0] = new GuiOps(this::flat);
         this.width = width;
         this.height = height;
     }
 
     static BridgeGraphics create(BridgeClient client, int width, int height, int mouseX, int mouseY) {
         return new BridgeGraphics(client, width, height);
+    }
+
+    /** Faces with depths, the nearest last. */
+    private static void models(GuiOps draw, List<OldDraw.Quad> quads) {
+        var resources = net.minecraft.client.Minecraft.getInstance().getResourceManager();
+        java.util.Map<String, Boolean> files = new java.util.HashMap<>();
+        quads.stream().filter(q -> files.computeIfAbsent(q.sprite(), s -> { // not a font's letters or a picture made by code
+            int colon = s.indexOf(':');
+            return resources.getResource(ResourceLocation.fromNamespaceAndPath(colon < 0 ? "minecraft" : s.substring(0, colon), "textures/" + s.substring(colon + 1) + ".png")).isPresent();
+        })).sorted(java.util.Comparator.comparingDouble(q -> q.at()[2] + q.at()[5] + q.at()[8] + q.at()[11]))
+                .forEach(q -> draw.face(q.sprite(), q.at(), q.uv(), q.color()));
     }
 
     /** The pose without its depth: Horizon draws a screen in the order of its ops. */

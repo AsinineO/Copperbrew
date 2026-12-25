@@ -43,6 +43,21 @@ with tempfile.TemporaryDirectory() as folder:
     old, new = mod(folder, "lib9", id="lib", version="3.9.0+a1"), mod(folder, "lib10", id="lib", version="3.10.0")
     assert test_mods.newest_only([(old, None), (library, old), (new, old)]) == [(library, old), (new, old)]
 
+# An old engine's biomes take the climates nearest their own, as much land as they had; rivers stay.
+def climate(biome, temperature, humidity, land=0.5, erosion=0.0):
+    return {"biome": "minecraft:" + biome, "parameters": {"temperature": temperature, "humidity": humidity, "continentalness": [land, land + 0.1],
+                                                          "erosion": [erosion, erosion + 0.1], "depth": 0, "weirdness": [0.1, 0.2], "offset": 0}}
+
+
+layout = [climate("snowy_plains", [-1, -0.45], [-1, -0.35]), climate("desert", [0.55, 1], [-1, -0.35]),
+          climate("river", [0.55, 1], [-1, -0.35]), climate("ocean", [0.55, 1], [-1, -0.35], land=-0.4), climate("plains", [-0.15, 0.2], [-0.1, 0.1])]
+old = [{"id": "m:dunes", "temperature": 2, "downfall": 0, "height": 0.1, "share": 0.01}, {"id": "m:reef", "temperature": 2, "downfall": 1, "height": -1, "share": 0.01}]
+assert [p["biome"] for p in horizon_pack.wild_region(old, layout)] == ["minecraft:snowy_plains", "m:dunes", "minecraft:river", "m:reef", "minecraft:plains"]
+beside = {"biome_layouts": {"minecraft:overworld": {"biomes": layout}}, "biome_regions": [{"id": "a:b", "dimension": "minecraft:overworld", "weight": 8, "points": []}]}
+replaced = horizon_pack.Made({"data/copperbrew_bridge/datapacks/vanilla_changes/data/minecraft/dimension/overworld.json": b"{}"})
+horizon_pack.layouts_beside_regions(beside, replaced)
+assert [r["weight"] for r in beside["biome_regions"]] == [160, 200] and not replaced.files
+
 # What mods change of vanilla goes into one data pack, never beside the mods' own files.
 with tempfile.TemporaryDirectory() as folder:
     first, second, out = Path(folder) / "a.jar", Path(folder) / "b.jar", horizon_pack.Made({})

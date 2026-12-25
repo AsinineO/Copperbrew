@@ -194,8 +194,8 @@ final class Export {
         root.add("languages", language);
         root.add("creatures", Creatures.describe(this));
         root.add("keys", Client.keys(this));
-        Generation.export(root);
-        for (String list : new String[] {"biome_regions", "custom_ingredients", "java_dimensions"}) {
+        Generation.export(this, root);
+        for (String list : new String[] {"biome_regions", "custom_ingredients"}) {
             root.add(list, new JsonArray());
         }
         root.add("crafting_recipes", byCode);

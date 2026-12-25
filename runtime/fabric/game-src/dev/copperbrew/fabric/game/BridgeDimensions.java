@@ -364,6 +364,18 @@ public final class BridgeDimensions {
 
     private static BiomeManager currentBiomes;
 
+    /** Before a request inside another: what it gives puts back the dimension the outer one is about. */
+    static synchronized Runnable aside() {
+        String outer = requested;
+        Level level = current;
+        BiomeManager biomes = currentBiomes;
+        return () -> {
+            requested = outer;
+            current = level;
+            currentBiomes = biomes;
+        };
+    }
+
     /**
      * Notes the dimension and world seed of a feature Horizon places: a mod dimension's biomes and
      * generator then answer the feature's questions. Not a mod dimension: forgotten.

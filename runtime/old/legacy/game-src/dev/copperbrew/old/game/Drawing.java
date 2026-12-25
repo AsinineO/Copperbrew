@@ -173,14 +173,19 @@ final class Drawing {
 
     // --- on the screen ---
 
+    private static final int BEYOND = 2048;
+
     /** What {@code draw} draws on a screen of this size, in ops for Horizon's. */
     static JsonArray screen(int width, int height, Runnable draw) {
         JsonArray ops = new JsonArray();
         JsonObject[] tip = new JsonObject[1];
-        begin(width, height, () -> GL11.glOrtho(0, width, height, 0, 1000, 3000));
+        // With room about the screen: OpenGL cuts what it reads back at the edges, and a cut picture has other corners.
+        begin(width, height, () -> GL11.glOrtho(-BEYOND, width + BEYOND, height + BEYOND, -BEYOND, 1000, 3000));
+        GL11.glViewport(-BEYOND, -BEYOND, width + 2 * BEYOND, height + 2 * BEYOND);
         GL11.glTranslatef(0, 0, -2000);
         try {
             flat = true;
+            Run run = new Run();
             Gl.record(draw, new Gl.Sink() {
                 private final Pictures.Picture picture = new Pictures.Picture();
                 private float[] triangle;
@@ -190,6 +195,7 @@ final class Drawing {
                 @Override
                 public void mark(Object mark) {
                     triangle = null;
+                    run.end(ops);
                     if (mark instanceof Text) {
                         text(ops, (Text) mark);
                     } else if (mark instanceof Item item) {
@@ -273,7 +279,8 @@ final class Drawing {
                         float x = v[i * Gl.SIZE];
                         float y = height - v[i * Gl.SIZE + 1];
                         if (Math.min(x - x0, x1 - x) > 0.05f || Math.min(y - y0, y1 - y) > 0.05f) {
-                            return; // shortcut: turned faces are left out, until Horizon's screens take four corners
+                            turned(v, texture);
+                            return;
                         }
                         if (x - x0 < 0.05f && y - y0 < 0.05f) {
                             first = i;
@@ -288,7 +295,7 @@ final class Drawing {
                     int bottom = argb(v, last);
                     if (texture == 0) {
                         if ((top >>> 24) + (bottom >>> 24) != 0) {
-                            JsonObject op = op(ops, top == bottom ? "fill" : "grad");
+                            JsonObject op = run.op(top == bottom ? "fill" : "grad", v);
                             op.add("r", Bridge.array(tidy(x0), tidy(y0), tidy(x1), tidy(y1)));
                             op.addProperty(top == bottom ? "c" : "t", top);
                             if (top != bottom) {
@@ -300,10 +307,10 @@ final class Drawing {
                     if (top >>> 24 == 0 || !picture.read(4, v, texture)) {
                         return;
                     }
-                    int[] size = picture.sprite == null ? Pictures.size(texture) : new int[] {picture.sprite.getIconWidth(), picture.sprite.getIconHeight()};
+                    int[] size = size(texture);
                     float u0 = picture.uv[first * 2] * size[0];
                     float v0 = picture.uv[first * 2 + 1] * size[1];
-                    JsonObject op = op(ops, "blit");
+                    JsonObject op = run.op("blit", v);
                     op.addProperty("tex", picture.name);
                     op.add("r", Bridge.array(tidy(x0), tidy(y0), tidy(x1 - x0), tidy(y1 - y0)));
                     op.add("uv", Bridge.array(tidy(u0), tidy(v0)));
@@ -311,7 +318,56 @@ final class Drawing {
                     op.add("size", Bridge.array(size[0], size[1]));
                     op.addProperty("c", top);
                 }
+
+                private int[] size(int texture) {
+                    return picture.sprite == null ? Pictures.size(texture) : new int[] {picture.sprite.getIconWidth(), picture.sprite.getIconHeight()};
+                }
+
+                /** A face of a model: a slanted rectangle, by the corner its picture starts at and its two sides. */
+                private void turned(float[] v, int texture) {
+                    int colour = argb(v, 0);
+                    if (colour >>> 24 == 0 || texture != 0 && !picture.read(4, v, texture)) {
+                        return;
+                    }
+                    float[] x = new float[4];
+                    float[] y = new float[4];
+                    for (int i = 0; i < 4; i++) {
+                        x[i] = v[i * Gl.SIZE];
+                        y[i] = height - v[i * Gl.SIZE + 1];
+                    }
+                    if (Math.abs(x[0] + x[2] - x[1] - x[3]) + Math.abs(y[0] + y[2] - y[1] - y[3]) > 0.5f) {
+                        return; // shortcut: a face that is no slanted rectangle is left out, until Horizon's screens take four corners
+                    }
+                    // Its second corner is along the picture's width, and its sides turn as the screen's do.
+                    int along = texture == 0 || Math.abs(picture.uv[2] - picture.uv[0]) > Math.abs(picture.uv[6] - picture.uv[0]) ? 1 : 3;
+                    int from = 0;
+                    int down = 4 - along;
+                    float turn = (x[along] - x[0]) * (y[down] - y[0]) - (y[along] - y[0]) * (x[down] - x[0]);
+                    if (Math.abs(turn) < 0.01f) {
+                        return; // seen from its edge
+                    }
+                    if (turn < 0) {
+                        from = along;
+                        along = 0;
+                        down = 2;
+                    }
+                    JsonObject op = run.op(texture == 0 ? "fill" : "blit", v);
+                    run.turned = true;
+                    op.add("r", Bridge.array(0, 0, 1, 1));
+                    op.add("sides", Bridge.array(x[from], y[from], x[along] - x[from], y[along] - y[from], x[down] - x[from], y[down] - y[from]));
+                    op.addProperty("c", colour);
+                    if (texture != 0) {
+                        int[] size = size(texture);
+                        float u0 = picture.uv[from * 2] * size[0];
+                        float v0 = picture.uv[from * 2 + 1] * size[1];
+                        op.addProperty("tex", picture.name);
+                        op.add("uv", Bridge.array(tidy(u0), tidy(v0)));
+                        op.add("src", Bridge.array(tidy(picture.uv[along * 2] * size[0] - u0), tidy(picture.uv[down * 2 + 1] * size[1] - v0)));
+                        op.add("size", Bridge.array(size[0], size[1]));
+                    }
+                }
             });
+            run.end(ops);
         } finally {
             end();
         }
@@ -319,6 +375,31 @@ final class Drawing {
             ops.add(tip[0]);
         }
         return ops;
+    }
+
+    /** Faces drawn with nothing between them: where a model is among them the nearest shows, as Horizon's screens keep no depths. */
+    private static final class Run {
+        private final List<JsonObject> faces = new java.util.ArrayList<>();
+        private final Map<JsonObject, Float> depths = new java.util.IdentityHashMap<>();
+        boolean turned;
+
+        JsonObject op(String name, float[] v) {
+            JsonObject op = new JsonObject();
+            op.addProperty("o", name);
+            faces.add(op);
+            depths.put(op, v[2] + v[Gl.SIZE + 2] + v[2 * Gl.SIZE + 2] + v[3 * Gl.SIZE + 2]);
+            return op;
+        }
+
+        void end(JsonArray ops) {
+            if (turned) {
+                faces.sort((a, b) -> Float.compare(depths.get(b), depths.get(a)));
+            }
+            faces.forEach(ops::add);
+            faces.clear();
+            depths.clear();
+            turned = false;
+        }
     }
 
     private static float tidy(float v) {

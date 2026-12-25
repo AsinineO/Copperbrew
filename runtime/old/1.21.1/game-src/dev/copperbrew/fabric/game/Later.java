@@ -41,12 +41,9 @@ final class Later {
         String newer = System.getProperty("copperbrew.later.java");
         try {
             if (newer != null) { // this game's own Java is too old for 26.3's classes: they run beside it
-                Process beside = new ProcessBuilder(newer, "-Xmx1g", "-XX:+UseCompactObjectHeaders", "-XX:+UseSerialGC", "-Xms16m", "-XX:TieredStopAtLevel=1", "-cp", path, "dev.copperbrew.later.Fixes")
-                        .redirectError(ProcessBuilder.Redirect.INHERIT).start(); // ends when this game does, with its input
-                var in = new java.io.BufferedReader(new java.io.InputStreamReader(beside.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
-                var out = new java.io.OutputStreamWriter(beside.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8);
-                SNBT = (type, value) -> ask(in, out, "snbt", type, value);
-                JSON = (type, value) -> ask(in, out, "json", type, value);
+                Beside beside = new Beside(newer, path);
+                SNBT = (type, value) -> beside.ask("snbt", type, value);
+                JSON = (type, value) -> beside.ask("json", type, value);
             } else {
                 List<URL> urls = new ArrayList<>();
                 for (String jar : path.split(File.pathSeparator)) {
@@ -68,13 +65,55 @@ final class Later {
     private Later() {
     }
 
-    private static String ask(java.io.BufferedReader in, java.io.Writer out, String what, String type, String value) throws java.io.IOException {
-        String line;
-        synchronized (in) {
+    /**
+     * The upgrader as a process: a Minecraft of half a gigabyte, seldom asked once a world is open, so
+     * started when needed and ended after a minute without a question.
+     */
+    private static final class Beside {
+        private final String newer;
+        private final String path;
+        private Process process;
+        private java.io.BufferedReader in;
+        private java.io.Writer out;
+        private long used;
+
+        Beside(String newer, String path) {
+            this.newer = newer;
+            this.path = path;
+            Thread idle = new Thread(() -> {
+                while (true) {
+                    try {
+                        Thread.sleep(20_000);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    synchronized (this) {
+                        if (process != null && System.nanoTime() - used > 60_000_000_000L) {
+                            process.destroy();
+                            process = null;
+                        }
+                    }
+                }
+            }, "upgrader's end");
+            idle.setDaemon(true);
+            idle.start();
+        }
+
+        synchronized String ask(String what, String type, String value) throws java.io.IOException {
+            if (process == null || !process.isAlive()) {
+                process = new ProcessBuilder(newer, "-Xmx1g", "-XX:+UseCompactObjectHeaders", "-XX:+UseSerialGC", "-Xms16m", "-XX:TieredStopAtLevel=1", "-cp", path, "dev.copperbrew.later.Fixes")
+                        .redirectError(ProcessBuilder.Redirect.INHERIT).start(); // ends when this game does, with its input
+                in = new java.io.BufferedReader(new java.io.InputStreamReader(process.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
+                out = new java.io.OutputStreamWriter(process.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+            used = System.nanoTime();
             out.write(what + "\t" + type + "\t" + FROM + "\t" + value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r") + "\n");
             out.flush();
-            line = in.readLine();
+            return read(in.readLine());
         }
+    }
+
+    private static String read(String line) throws java.io.IOException {
         if (line == null || line.startsWith("-")) {
             throw new java.io.IOException(line == null ? "the converter stopped" : line.substring(1));
         }

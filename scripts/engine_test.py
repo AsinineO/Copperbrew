@@ -11,6 +11,7 @@ LOADER is one of those test_mods.py packed last (fabric, neoforge, 1.21.1...). P
 fault once, with how often and where first) and what was drawn. Needs test_mods.py to have run.
 """
 import argparse
+import base64
 import collections
 import json
 import re
@@ -78,6 +79,11 @@ class Engine:
     def answer(self, m):
         kind = m["q"]
         self.asked[kind] += 1
+        # Horizon shows a feature the chunks around its own only.
+        far = self.decorating and kind in ("get", "section") and any(
+            abs((at >> 4 if kind == "get" else at) - own) > 1 for at, own in zip((m["pos"] if kind == "get" else m["at"])[::2], self.decorating))
+        if far:
+            return {"state": None} if kind == "get" else {"palette": [None], "data": [0] * 4096}
         if kind == "get":
             return {"state": self.state(*m["pos"])}
         if kind == "set":
@@ -114,6 +120,7 @@ class Engine:
 
     def call(self, about="", **request):
         self.about = about or self.about
+        self.decorating = [v >> 4 for v in request["at"][::2]] if request["op"] == "feature" else None
         began = time.time()
         self.send(request)
         done = self.read()
@@ -137,6 +144,8 @@ class Engine:
                          weather=[0.0, 0.0], creatures=list(creatures), hurts=[], gone=list(gone), changed=changed, unloaded=[], world_seed=1,
                          entities=self.near, server_start=now == 0, made_block_entities=[list(p) for p in made])
 
+    decorating = None  # the chunk a feature is being placed in
+
     near = [{"id": 901, "type": "minecraft:zombie", "head": 20.0, "body": 0.0,
              "nbt": {"C": {"Pos": [{"D": 4.5}, {"D": 64.0}, {"D": -6.5}], "Rotation": [{"F": 0.0}, {"F": 0.0}], "Health": {"F": 20.0}}}}]
 
@@ -154,6 +163,31 @@ class Engine:
                 "xp": {"level": 0, "progress": 0.0, "total": 0}, "inventory": hand, "inventory_hash": "0"}
 
 
+def dimensions(e, chunks):
+    """Has the engine make chunks of each mod dimension: their biomes, their terrain, and what goes on it."""
+    for d in e.export["java_dimensions"]:
+        about, dim, side = d["id"], d["id"], int(chunks ** .5)
+        kinds, blocks, placed, spent = set(), collections.Counter(), 0, 0
+        for n in range(side * side):
+            x, z = n % side, n // side
+            if n % 16 == 0:
+                area = e.call(about, op="biomes", dim=dim, seed=1, qx=x * 4, qz=z * 4, size=16)
+                kinds |= set(memoryview(base64.b64decode(area.get("data", ""))).cast("H"))
+            made = e.call(about, op="chunk", dim=dim, seed=1, x=x, z=z)
+            spent += made["ms"]
+            for s in made.get("sections", []):
+                for k, many in collections.Counter(memoryview(base64.b64decode(s["data"])).cast("H")).items():
+                    blocks[s["palette"][k].split("[")[0]] += many
+        ns = dim.split(":")[0]
+        if any(f["id"] == f"{ns}:code/dimension" for f in e.export.get("code_features", [])):
+            for n in range(side * side):
+                made = e.call(about, op="feature", feature=f"{ns}:code/dimension", dim=dim, seed=n, world_seed=1, at=[n % side * 16, 64, n // side * 16], placed=True)
+                placed += len(made.get("writes") or [])
+        blocks.pop("minecraft:air", None)
+        print(f"{dim}: {side * side} chunks, {spent / max(1, side * side):.0f} ms each; biomes {[d['possible_biomes'][k] for k in sorted(kinds)][:6]}; "
+              f"blocks {dict(blocks.most_common(6))}; {placed} placed on them")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("loader")
@@ -163,6 +197,7 @@ def main():
     ap.add_argument("--use", action="store_true", help="right-click each block with an empty hand")
     ap.add_argument("--faults", type=int, default=25, help="how many faults to print")
     ap.add_argument("--lines", type=int, default=7, help="lines of each fault")
+    ap.add_argument("--dimensions", type=int, default=0, help="make this many chunks of each of its mods' dimensions")
     ap.add_argument("--item", action="append", help="use only this item (may be given more than once)")
     ap.add_argument("--items", action="store_true", help="use each item that has code of its own: on a block, in the air, held, let go, on a pig")
     ap.add_argument("--features", type=int, default=0, metavar="N", help="place what the mods' code generates, in N chunks")
@@ -176,7 +211,7 @@ def main():
     began = time.time()
     e = Engine(args.loader, WORK / f"engine-test-{args.loader}.log")
     print(f"ready after {time.time() - began:.0f} s")
-    if not args.block and not args.entity and not args.items and not args.features:
+    if not args.block and not args.entity and not args.items and not args.features and not args.dimensions:
         args.block = [b["id"] for b in e.export["blocks"] if b.get("java_block_entity") and "debug" not in b["id"]]  # AE2's item generator lists 20 million stacks
         args.entity = [c["id"] for c in e.export.get("creatures", [])]
     e.call("world", op="world", dir=tempfile.mkdtemp(prefix="engine-test-"))
@@ -202,6 +237,8 @@ def main():
             opened[done.get("result", "error")] += 1
         for pos in group:
             e.set(pos, "minecraft:air")
+    if args.dimensions:
+        dimensions(e, args.dimensions)
     for n, kind in enumerate(args.entity):
         body = {"id": 1000 + n, "uuid": str(uuid.UUID(int=1000 + n)), "type": kind, "pos": [2.5, 64.0, 2.5], "rot": [0.0, 0.0], "fresh": True}
         e.about = kind

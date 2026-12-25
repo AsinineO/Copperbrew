@@ -359,14 +359,45 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
         draw.part(texture, x0, y0, x1, y1, u0, u1, v0, v1);
     }
 
-    /**
-     * A creature shown in a screen (an inventory's preview): Horizon's screens have no way to draw
-     * one yet, so it is left out and the rest of the screen drawn.
-     */
+    /** A creature shown in a screen (an inventory's preview), face by face. shortcut: without what it holds, until items can turn on a screen. */
     @Override
     public void entity(net.minecraft.client.renderer.entity.state.EntityRenderState state, float scale,
             org.joml.Vector3fc translation, org.joml.Quaternionfc rotation, org.joml.Quaternionfc cameraAngle,
             int x0, int y0, int x1, int y1) {
+        var pose = new com.mojang.blaze3d.vertex.PoseStack();
+        pose.translate((x0 + x1) / 2f, (y0 + y1) / 2f, 0); // as GuiEntityRenderer places it
+        pose.scale(scale, scale, -scale);
+        pose.translate(translation.x(), translation.y(), translation.z());
+        pose.rotate(rotation);
+        List<float[]> faces = new java.util.ArrayList<>(); // corners, uv, sprite's place in names, tint
+        List<String> names = new java.util.ArrayList<>();
+        for (var each : BridgeBlockRenders.drawState(state, pose, cameraAngle)) {
+            var op = each.getAsJsonObject();
+            if (!"quads".equals(op.get("t").getAsString())) {
+                continue;
+            }
+            var v = op.getAsJsonArray("v");
+            for (int i = 0; i + 16 <= v.size(); i += 16) {
+                float[] face = new float[18];
+                for (int k = 0; k < 16; k++) {
+                    face[k] = v.get(i + k).getAsFloat();
+                }
+                face[16] = names.size();
+                face[17] = Float.intBitsToFloat(op.get("tint").getAsInt());
+                faces.add(face);
+            }
+            names.add(op.get("sprite").getAsString());
+        }
+        faces.sort(java.util.Comparator.comparingDouble(f -> f[2] + f[5] + f[8] + f[11]));
+        enableScissor(x0, y0, x1, y1);
+        for (float[] f : faces) {
+            float u0 = f[12] / 16;
+            float v0 = f[13] / 16;
+            float u1 = f[14] / 16;
+            float v1 = f[15] / 16;
+            draw.face(names.get((int) f[16]), java.util.Arrays.copyOf(f, 12), new float[] {u0, v0, u0, v1, u1, v1, u1, v0}, 0xFF000000 | Float.floatToRawIntBits(f[17]));
+        }
+        disableScissor();
     }
 
     // --- items ---

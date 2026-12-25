@@ -189,6 +189,17 @@ public class BridgeChunks extends ServerChunkCache {
         keeping = false;
     }
 
+    /** Puts the copies at hand aside for a request inside the one they are for; run what it gives to have them back. */
+    Runnable aside() {
+        java.util.Map<Long, BridgeChunk> had = copies;
+        boolean kept = keeping;
+        release();
+        return () -> {
+            copies = had;
+            keeping = kept;
+        };
+    }
+
     /**
      * Copied sections are stale once Horizon has run (each request starts afresh); but not a
      * creature tick's, when the request came inside it: Horizon says which of those it changed.

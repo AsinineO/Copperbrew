@@ -290,7 +290,7 @@ public class BridgeServer extends DedicatedServer {
 
     /**
      * Tells the mods the server has started, as a server does once its world is loaded: NeoForge's
-     * {@code ServerStartingEvent} and {@code ServerStartedEvent}, Fabric's {@code SERVER_STARTING} and
+     * {@code ServerAboutToStartEvent}, {@code ServerStartingEvent} and {@code ServerStartedEvent}, Fabric's {@code SERVER_STARTING} and
      * {@code SERVER_STARTED}. Mods build caches from the loaded recipes and data there (Tinkers'
      * smeltery fuels and casting recipes). Configs and the server's data are set up already.
      */
@@ -315,7 +315,7 @@ public class BridgeServer extends DedicatedServer {
                 Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
                 System.err.println("Copperbrew: TagsUpdatedEvent failed: " + cause);
             }
-            for (String name : new String[] {"ServerStartingEvent", "ServerStartedEvent"}) {
+            for (String name : new String[] {"ServerAboutToStartEvent", "ServerStartingEvent", "ServerStartedEvent"}) {
                 try {
                     Object event = Class.forName("net.neoforged.neoforge.event.server." + name)
                             .getConstructor(MinecraftServer.class).newInstance(this);

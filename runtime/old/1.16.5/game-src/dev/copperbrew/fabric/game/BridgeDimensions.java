@@ -94,6 +94,18 @@ public final class BridgeDimensions {
         return list;
     }
 
+    /** Before a request inside another: what it gives puts back the dimension the outer one is about. */
+    static synchronized Runnable aside() {
+        String outer = requested;
+        Level level = current;
+        BiomeManager biomes = currentBiomes;
+        return () -> {
+            requested = outer;
+            current = level;
+            currentBiomes = biomes;
+        };
+    }
+
     /** Notes the dimension and world seed of what Horizon asks next: its biomes and generator then answer. */
     public static synchronized void enter(String dimension, long seed) {
         requested = dimension;

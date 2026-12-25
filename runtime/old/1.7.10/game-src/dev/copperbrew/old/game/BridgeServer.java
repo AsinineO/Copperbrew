@@ -58,6 +58,12 @@ final class BridgeServer extends IntegratedServer {
         current = server;
         server.load(0);
         for (int dimension : DimensionManager.getStaticDimensionIDs()) {
+            if (!DIMENSIONS.containsValue(dimension)) {
+                DIMENSIONS.put(Dimensions.name(dimension), dimension);
+            }
+        }
+        Numbers.open(server.saves.getWorldDirectory(), DIMENSIONS, number -> DimensionManager.registerDimension(number, 0));
+        for (int dimension : DimensionManager.getStaticDimensionIDs()) {
             if (dimension != 0) {
                 server.load(dimension);
             }
@@ -89,6 +95,7 @@ final class BridgeServer extends IntegratedServer {
         }
         FMLCommonHandler.instance().handleServerStopped();
         Creatures.clear();
+        Numbers.close(DIMENSIONS);
         current = null;
     }
 
@@ -117,11 +124,7 @@ final class BridgeServer extends IntegratedServer {
 
     /** The world for one of Horizon's dimensions; one this game has not is another of the surface's kind to its mods. */
     static BridgeWorld world(String name) {
-        int id = DIMENSIONS.computeIfAbsent(name, n -> {
-            int free = DimensionManager.getNextFreeDimId();
-            DimensionManager.registerDimension(free, 0);
-            return free;
-        });
+        int id = DIMENSIONS.computeIfAbsent(name, n -> Numbers.give(n, number -> DimensionManager.registerDimension(number, 0)));
         BridgeWorld world = world(id);
         if (world == null) {
             try {
@@ -132,6 +135,10 @@ final class BridgeServer extends IntegratedServer {
             MinecraftForge.EVENT_BUS.post(new WorldEvent.Load(world));
         }
         return world;
+    }
+
+    static int number(BridgeWorld world) {
+        return world.provider.dimensionId;
     }
 
     static String name(int dimension) {
@@ -221,7 +228,7 @@ final class BridgeServer extends IntegratedServer {
 
         @Override
         public void transferPlayerToDimension(EntityPlayerMP player, int dimension, net.minecraft.world.Teleporter how) {
-            player.travelToDimension(dimension);
+            ((BridgePlayer) player).travel(dimension, how);
         }
 
         /** Not who joined: Horizon says so. */

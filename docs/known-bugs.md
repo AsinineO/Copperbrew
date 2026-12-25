@@ -458,6 +458,25 @@ All general, found by adding Terralith and its library Lithostitched:
 - **Open:** a mod that changes the terrain changes worlds made before it too, from the next new chunk on,
   as on Java. Terralith's structures have not been checked.
 
+## Dimensions, menus and refused files of old mods (25 December 2026)
+
+- **1.7.10 and 1.12.2 mods have their own dimensions**, made by the mods' own generators
+  (`runtime/old/legacy/.../Dimensions.java`, and `Lands.java` for each version's classes). Tested in the engines:
+  the Aether, The Aurorian and DivineRPG's eight, with what the mods place on the terrain. Limits: vanilla creatures
+  do not spawn there by themselves, mods' own biomes in the overworld and skies with a time of their own are left out.
+- **Fixed (general): a new dimension could hang the game.** World generation asked for inside a tick (the tick waited
+  for that very chunk) used the tick's notes of which chunks are not there, so a mod looking for the ground saw air
+  for ever. World generation now starts with no notes, in every engine.
+- **Fixed (general): a world would not open for one unreadable data file.** Horizon refuses the world where Minecraft
+  leaves the file out. The bridge now reads which files Horizon names in its log, and the game prepares itself again
+  without them (`horizon-bridge/src/mods_folder.rs`, `refused` in `scripts/horizon_pack.py`).
+- **Fixed (general): menus of old mods without their background**: pictures of a mod that is there in a newer version
+  too were left out, Horizon's screen pictures must be under `gui/`, and a menu larger than the screen was cut by OpenGL.
+- **Fixed (general): creatures and players in mods' menus** are drawn (Hats' preview), and machines drawn by a mod's code
+  are lit by the block beside them.
+- **Immersive Portals (1.21.1) loads and its portals tick in the engine, but nothing can be seen through one**: Java's
+  renderer draws the other side, and Horizon offers mods no way to draw a second view.
+
 ## The launcher's Play button starts plain Horizon (24 December 2026)
 
 - Launcher 0.2.111 starts the plain nightly for an instance set to a Copperbrew build when its only

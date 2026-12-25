@@ -206,12 +206,14 @@ public final class Pictures {
         }
     }
 
-    /** A texture's name as Horizon has it: this game's own Minecraft pictures are kept apart from 26.3's. */
+    /** A texture's name as Horizon has it: this version's pictures are kept apart from the other versions'. */
     private static String named(ResourceLocation texture) {
-        String path = Sprites.safe(texture.getResourcePath());
+        String path = texture.getResourcePath().toLowerCase(java.util.Locale.ROOT);
         path = path.startsWith("textures/") ? path.substring("textures/".length()) : path;
         path = path.endsWith(".png") ? path.substring(0, path.length() - 4) : path;
-        return texture.getResourceDomain().equals("minecraft") ? Export.namespace() + ":copperbrew/1.7.10/minecraft/" + path : Sprites.safe(texture.getResourceDomain()) + ":" + path;
+        path = texture.getResourceDomain() + "/" + path;
+        // Horizon keeps a menu's picture whole, whatever its size, where its folder is `gui` (scripts/legacy_layer.py puts it there).
+        return Export.namespace() + ":" + (path.contains("/gui/") ? "gui/" : "") + "copperbrew/" + VERSION + "/" + Sprites.safe(path);
     }
 
     /** The faces' picture and its corners' places in it, 0 to 1; what is not a picture of its own is white. */

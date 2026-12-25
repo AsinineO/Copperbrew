@@ -213,6 +213,51 @@ final class GuiOps {
         return path.endsWith(".png") ? path.substring(0, path.length() - 4) : path;
     }
 
+    /**
+     * A model's face, a slanted rectangle: {@code at} its corners on the screen (x, y and a depth that grows
+     * towards the player), {@code uv} their places on the texture, 0 to 1. Lit from above and before it, as
+     * Minecraft lights models on a screen.
+     */
+    void face(String texture, float[] at, float[] uv, int color) {
+        if (Math.abs(at[0] + at[6] - at[3] - at[9]) + Math.abs(at[1] + at[7] - at[4] - at[10]) > 0.5f) {
+            return; // shortcut: a face that is no slanted rectangle is left out, until Horizon's screens take four corners
+        }
+        // Its second corner is along the texture's width, and its sides turn as the screen's do.
+        int along = Math.abs(uv[2] - uv[0]) > Math.abs(uv[6] - uv[0]) ? 1 : 3;
+        int down = 4 - along;
+        int from = 0;
+        float turn = (at[along * 3] - at[0]) * (at[down * 3 + 1] - at[1]) - (at[along * 3 + 1] - at[1]) * (at[down * 3] - at[0]);
+        if (Math.abs(turn) < 0.01f) {
+            return; // seen from its edge
+        }
+        if (turn < 0) {
+            from = along;
+            along = 0;
+            down = 2;
+        }
+        float[] a = {at[along * 3] - at[from * 3], at[along * 3 + 1] - at[from * 3 + 1], at[along * 3 + 2] - at[from * 3 + 2]};
+        float[] d = {at[down * 3] - at[from * 3], at[down * 3 + 1] - at[from * 3 + 1], at[down * 3 + 2] - at[from * 3 + 2]};
+        float nx = a[1] * d[2] - a[2] * d[1];
+        float ny = a[2] * d[0] - a[0] * d[2];
+        float nz = Math.abs(turn);
+        double length = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        double lit = Math.min(1, 0.4 + 0.6 * (Math.max(0, 0.16 * nx - 0.81 * ny + 0.57 * nz) + Math.max(0, -0.16 * nx - 0.81 * ny + 0.57 * nz)) / length);
+        int shade = color & 0xFF000000 | (int) ((color >> 16 & 255) * lit) << 16 | (int) ((color >> 8 & 255) * lit) << 8 | (int) ((color & 255) * lit);
+        JsonObject o = new JsonObject();
+        o.addProperty("o", "blit");
+        o.addProperty("tex", texture);
+        o.add("r", array(0, 0, 1, 1));
+        o.add("sides", array(at[from * 3], at[from * 3 + 1], a[0], a[1], d[0], d[1]));
+        int whole = 1024;
+        o.add("uv", array(uv[from * 2] * whole, uv[from * 2 + 1] * whole));
+        o.add("src", array(Math.round((uv[along * 2] - uv[from * 2]) * whole), Math.round((uv[down * 2 + 1] - uv[from * 2 + 1]) * whole)));
+        o.add("size", array(whole, whole));
+        o.addProperty("c", shade);
+        if (!modsOnly) {
+            ops.add(o);
+        }
+    }
+
     void blit(Identifier texture, int x, int y, float u, float v, int w, int h, int srcW, int srcH, int texW, int texH, int color) {
         JsonObject o = op("blit");
         String path = path(texture);

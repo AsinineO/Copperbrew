@@ -710,7 +710,7 @@ def prepare_jars(args, notes):
             continue
         engine = OLD_ENGINES / version
         if version in LEGACY:
-            layered[version] = [j for j in those if j in shown]
+            layered[version] = those
             continue
         assets += translate.layers([j for j in those if j in shown], engine / "client" / "versions" / version / f"{version}.jar",
                                    MC_CLASSPATH.read_text(encoding="utf-8").split(os.pathsep)[0], WORK / "layers" / version)
@@ -722,7 +722,7 @@ def prepare_jars(args, notes):
 
     for version, those in layered.items():
         (WORK / "layers" / version).mkdir(parents=True, exist_ok=True)
-        assets.append(legacy_layer.layer(WORK / f"export-{version}.json", version, those, WORK / "layers" / version / f"mods-{version}.jar",
+        assets.append(legacy_layer.layer(WORK / f"export-{version}.json", version, those, shown, WORK / "layers" / version / f"mods-{version}.jar",
                                          OLD_ENGINES / version / "client" / "versions" / version / f"{version}.jar"))
 
     # One Horizon content mod with both, in the test instance.

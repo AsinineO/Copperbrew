@@ -402,6 +402,25 @@ final class BridgeWorld extends WorldServer {
     }
 
     /** A chunk and those around it are read again when next asked for. */
+    /** Whether Horizon has that chunk loaded. */
+    boolean loaded(int x, int z) {
+        return chunk(x, z).there();
+    }
+
+    /** Whether it is a mod's dimension, asked for each block by what works out biomes. */
+    private boolean own() {
+        if (own == null) {
+            boolean is = Dimensions.own(provider.dimensionId);
+            if (name == null) {
+                return is; // still being made
+            }
+            own = is;
+        }
+        return own;
+    }
+
+    private Boolean own;
+
     void forget(int x, int z) {
         for (int i = 0; i < 25; i++) {
             BridgeChunk chunk = ((Chunks) chunkProvider).chunks.get(Chunks.key(x + i % 5 - 2, z + i / 5 - 2));
@@ -416,14 +435,19 @@ final class BridgeWorld extends WorldServer {
         return Generation.biome != null ? Generation.biome : BiomeGenBase.plains;
     }
 
+    /** A mod's dimension knows its own. */
+    BiomeGenBase biome(int x, int z) {
+        return Generation.biome == null && own() ? provider.worldChunkMgr.getBiomeGenAt(x, z) : biome();
+    }
+
     @Override
     public BiomeGenBase getBiomeGenForCoords(int x, int z) {
-        return biome();
+        return biome(x, z);
     }
 
     @Override
     public BiomeGenBase getBiomeGenForCoordsBody(int x, int z) {
-        return biome();
+        return biome(x, z);
     }
 
     void readTiles(File file) throws IOException {

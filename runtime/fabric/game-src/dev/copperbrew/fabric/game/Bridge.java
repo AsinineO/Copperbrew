@@ -1287,7 +1287,19 @@ public final class Bridge {
                 List<String> outerProblems = new ArrayList<>(problems);
                 JsonArray outerPlayers = toPlayers.deepCopy();
                 boolean outerQuiet = quiet;
-                handle(message);
+                String outerIn = askingIn;
+                askingIn = null;
+                Runnable outerDimension = BridgeDimensions.aside();
+                String op = message.get("op").getAsString();
+                // A chunk made while this request waits for it: the request may have noted its neighbours as not there.
+                Runnable outerCopies = level != null && (op.equals("feature") || op.equals("piece")) ? level.bridgeChunks().aside() : () -> { };
+                try {
+                    handle(message);
+                } finally {
+                    outerCopies.run();
+                    outerDimension.run();
+                    askingIn = outerIn;
+                }
                 notes.clear();
                 notes.addAll(outerNotes);
                 problems.clear();

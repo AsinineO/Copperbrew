@@ -324,6 +324,30 @@ final class BridgeBlockRenders {
         return ops;
     }
 
+    /** What a renderer draws of an entity's state under {@code pose}: for a creature on a screen. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static synchronized JsonArray drawState(net.minecraft.client.renderer.entity.state.EntityRenderState state, PoseStack pose, org.joml.Quaternionfc cameraAngle) {
+        JsonArray ops = new JsonArray();
+        try {
+            net.minecraft.client.renderer.entity.EntityRenderer renderer = BridgeModels.entityRenderer(state.entityType);
+            if (renderer == null) {
+                renderer = net.minecraft.client.Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(state);
+            }
+            var camera = new net.minecraft.client.renderer.state.level.CameraRenderState();
+            if (cameraAngle != null) {
+                camera.orientation = cameraAngle.conjugate(new org.joml.Quaternionf()).rotateY((float) Math.PI);
+            }
+            var draws = renderer;
+            recording(ops, () -> draws.submit(state, pose, collector(ops), camera));
+            CALLS.get().clear();
+        } catch (RuntimeException | LinkageError e) {
+            if (FAILED.add(state.entityType + " " + e)) {
+                BridgeModels.note(BuiltInRegistries.ENTITY_TYPE.getKey(state.entityType) + " could not be drawn on a screen: " + e);
+            }
+        }
+        return ops;
+    }
+
     /** The collector the renderers submit to: geometry, models, block models and items are recorded, the rest left out. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static SubmitNodeCollector collector(JsonArray ops) {

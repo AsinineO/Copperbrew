@@ -67,6 +67,8 @@ struct Link {
 struct Group {
     name: String,
     link: Mutex<Option<Link>>,
+    /// Calls of the game itself waiting for the link: world generation lets them go first.
+    wanted: AtomicU64,
     /// Helpers serve only world generation (mod features, terrain, structures, biomes), whose
     /// requests carry all they need, so Horizon's world generation threads place mods' features
     /// side by side instead of queueing for the one link the game's ticks also use. Each keeps the
@@ -75,6 +77,31 @@ struct Group {
     /// The command a helper runs, for starting one again after it was stopped for being idle.
     helper_command: Value,
     dir: Option<String>,
+}
+
+impl Group {
+    /// The link, for the game itself: ahead of world generation, whose dozen threads would else take it
+    /// again and again before a waiting tick gets it (the lock is not a queue).
+    fn first(&self) -> Option<std::sync::MutexGuard<'_, Option<Link>>> {
+        self.wanted.fetch_add(1, Ordering::AcqRel);
+        let guard = self.link.lock().ok();
+        self.wanted.fetch_sub(1, Ordering::AcqRel);
+        guard
+    }
+
+    /// The link, for world generation: after the game's calls, but never kept waiting for long.
+    fn behind(&self) -> Option<std::sync::MutexGuard<'_, Option<Link>>> {
+        let started = std::time::Instant::now();
+        loop {
+            while self.wanted.load(Ordering::Acquire) > 0 && started.elapsed().as_millis() < 100 {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+            let guard = self.link.lock().ok()?;
+            if self.wanted.load(Ordering::Acquire) == 0 || started.elapsed().as_millis() >= 100 {
+                return Some(guard);
+            }
+        }
+    }
 }
 
 /// A world generation helper: its link (none while stopped) and the setup version it has, whether
@@ -247,6 +274,7 @@ fn start_groups(config: &Value) {
         groups.push(Group {
             name: entry["name"].as_str().unwrap_or("java").to_owned(),
             link: Mutex::new(start(&entry["command"], dir, g)),
+            wanted: AtomicU64::new(0),
             helpers: (0..helpers)
                 .map(|i| {
                     // With many loaders most have no part in most worlds' generation: theirs start when asked.
@@ -376,7 +404,7 @@ fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<V
                 }
                 let live: Vec<&Helper> = helpers.iter().filter(running).collect();
                 if live.is_empty() {
-                    let mut guard = group(g)?.link.lock().ok()?;
+                    let mut guard = group(g)?.behind()?;
                     let link = guard.as_mut()?;
                     link.wait_ready()?;
                     return exchange(link, blocks, request);
@@ -390,7 +418,7 @@ fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<V
             if slot.0.is_none() {
                 // Stopped while this request waited for it.
                 drop(slot);
-                let mut guard = group(g)?.link.lock().ok()?;
+                let mut guard = group(g)?.behind()?;
                 let link = guard.as_mut()?;
                 return exchange(link, blocks, request);
             }
@@ -407,7 +435,7 @@ fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<V
             exchange(link, blocks, request)?
         }
         None => {
-            let mut guard = group(g)?.link.lock().ok()?;
+            let mut guard = group(g)?.behind()?;
             let link = guard.as_mut()?;
             link.wait_ready()?;
             return exchange(link, blocks, request);
@@ -561,7 +589,11 @@ impl Link {
                 return None;
             }
             match line.strip_prefix(MARK) {
-                Some(message) => return serde_json::from_str(message).ok(),
+                Some(message) => {
+                    return serde_json::from_str(message)
+                        .map_err(|e| log(&format!("an answer is not JSON ({e}): {}", message.chars().take(300).collect::<String>())))
+                        .ok()
+                }
                 None => {
                     let text = line.trim_end();
                     if !text.is_empty() {
@@ -639,7 +671,7 @@ fn send_ahead(g: usize, request: &Value) -> bool {
     if nested_link(g).is_some() {
         return false;
     }
-    let Some(mut guard) = group(g).and_then(|group| group.link.lock().ok()) else { return false };
+    let Some(mut guard) = group(g).and_then(Group::first) else { return false };
     let Some(link) = guard.as_mut().filter(|link| link.owed.is_none()) else { return false };
     let mut request = request.clone();
     if link.wait_ready().is_none() {
@@ -656,7 +688,7 @@ fn send_ahead(g: usize, request: &Value) -> bool {
 /// The answer to what [`send_ahead`] sent.
 fn collect(host: &mut dyn ServerHost, dimension: &str, g: usize, request: &Value) -> Option<Value> {
     let answer = {
-        let mut guard = group(g)?.link.lock().ok()?;
+        let mut guard = group(g)?.first()?;
         let link = guard.as_mut()?;
         link.owed = None;
         serve(link, Some(&mut ServerBlocks(&mut *host, dimension)), request)?
@@ -672,7 +704,7 @@ fn call_group(host: &mut dyn ServerHost, dimension: &str, g: usize, request: &Va
     let answer = match nested_link(g) {
         Some(link) => exchange(link, Some(&mut ServerBlocks(&mut *host, dimension)), request)?,
         None => {
-            let mut guard = group(g)?.link.lock().ok()?;
+            let mut guard = group(g)?.first()?;
             let link = guard.as_mut()?;
             link.wait_ready()?;
             exchange(link, Some(&mut ServerBlocks(&mut *host, dimension)), request)?
@@ -701,7 +733,7 @@ fn call_level(blocks: &mut dyn Blocks, request: Value) -> Option<Value> {
     let answer = match nested_link(g) {
         Some(link) => exchange(link, Some(blocks), &request)?,
         None => {
-            let mut guard = group(g)?.link.lock().ok()?;
+            let mut guard = group(g)?.first()?;
             let link = guard.as_mut()?;
             link.wait_ready()?;
             exchange(link, Some(blocks), &request)?
@@ -820,8 +852,18 @@ fn serve(link: &mut Link, mut host: Option<&mut dyn Blocks>, request: &Value) ->
                 log(&format!("  {}", note.as_str().unwrap_or_default()));
             }
             if let Some(error) = message["error"].as_str() {
-                log(&format!("{} failed in Java: {error}", request["op"]));
-                if let Some(trace) = message["trace"].as_str() {
+                // Each error a few times only: world generation can meet the same one a hundred thousand times.
+                static TOLD: Mutex<std::collections::BTreeMap<String, u32>> = Mutex::new(std::collections::BTreeMap::new());
+                let times = {
+                    let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+                    let times = told.entry(format!("{} {error}", request["op"])).or_insert(0);
+                    *times += 1;
+                    *times
+                };
+                if times <= 3 {
+                    log(&format!("{} failed in Java: {error}{}", request["op"], if times == 3 { " (no longer logged)" } else { "" }));
+                }
+                if let Some(trace) = message["trace"].as_str().filter(|_| times <= 3) {
                     for frame in trace_lines(trace) {
                         eprintln!("    {frame}");
                     }
@@ -1574,6 +1616,31 @@ fn argb(v: &Value) -> u32 {
     v.as_i64().unwrap_or(-1) as u32
 }
 
+/// The turn, stretch and turn that take a unit square's sides to these two (a singular value
+/// decomposition): the turns, the last to apply first, and the stretch.
+fn slanted(across: [f32; 2], down: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    let (e, f) = ((across[0] + down[1]) / 2.0, (across[0] - down[1]) / 2.0);
+    let (g, h) = ((across[1] + down[0]) / 2.0, (across[1] - down[0]) / 2.0);
+    let (q, r) = (e.hypot(h), f.hypot(g));
+    let (a, b) = (g.atan2(f), h.atan2(e));
+    ([(b + a) / 2.0, (b - a) / 2.0], [q + r, q - r])
+}
+
+#[cfg(test)]
+#[test]
+fn slants() {
+    for (across, down) in [([3.0, 1.0], [-2.0, 5.0]), ([1.0, 0.0], [0.0, 1.0]), ([4.0, -7.0], [6.0, 2.0])] {
+        let ([turn, back], [w, h]) = slanted(across, down);
+        let put = |x: f32, y: f32| {
+            let (x, y) = ((x * back.cos() - y * back.sin()) * w, (x * back.sin() + y * back.cos()) * h);
+            [x * turn.cos() - y * turn.sin(), x * turn.sin() + y * turn.cos()]
+        };
+        for (is, was) in [(put(1.0, 0.0), across), (put(0.0, 1.0), down)] {
+            assert!((is[0] - was[0]).abs() + (is[1] - was[1]).abs() < 1e-4, "{is:?} {was:?}");
+        }
+    }
+}
+
 /// Draws a frame of the mods' screen: the ops `BridgeGraphics.java` recorded, through Horizon's
 /// GUI drawing (vanilla's).
 fn replay(host: &dyn ClientHost, draw: &mut dyn DrawContext, ops: &[Value]) {
@@ -1590,7 +1657,10 @@ fn replay(host: &dyn ClientHost, draw: &mut dyn DrawContext, ops: &[Value]) {
         let r = &op["r"];
         let posed = op["pose"].as_array().map(|p| {
             vec![PoseOp::Translate(num(&p[2]), num(&p[3])), PoseOp::Scale(num(&p[0]), num(&p[1]))]
-        });
+        }).or_else(|| op["sides"].as_array().map(|s| {
+            let ([turn, back], [w, h]) = slanted([num(&s[2]), num(&s[3])], [num(&s[4]), num(&s[5])]);
+            vec![PoseOp::Translate(num(&s[0]), num(&s[1])), PoseOp::Rotate(turn), PoseOp::Scale(w, h), PoseOp::Rotate(back)]
+        }));
         let item = match op["o"].as_str().unwrap_or_default() {
             "fill" => Some(GuiDraw::Fill { x0: int(&r[0]), y0: int(&r[1]), x1: int(&r[2]), y1: int(&r[3]), color: argb(&op["c"]) }),
             "grad" => Some(GuiDraw::FillGradient {
@@ -1807,7 +1877,7 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
                 let pos = [at[0].as_f64().unwrap_or(0.0), at[1].as_f64().unwrap_or(0.0), at[2].as_f64().unwrap_or(0.0)];
                 let rotation = item["rotation"].as_array().map(|r| [num(&r[0]), num(&r[1])]);
                 let moved = match item["dimension"].as_str() {
-                    Some(dimension) if dimension != "minecraft:overworld" => player.entity().teleport_to_level(host, dimension, pos, rotation),
+                    Some(dimension) if !host.level(dimension).and_then(|l| l.online_players(host)).is_some_and(|all| all.iter().any(|p| p.entity().id() == player.entity().id())) => player.entity().teleport_to_level(host, dimension, pos, rotation),
                     _ => player.entity().teleport_to(host, pos, rotation),
                 };
                 if !moved {
@@ -2208,7 +2278,7 @@ impl mod_api::FeatureType for JavaFeature {
         });
         let world_seed = context.seed();
         let started = std::time::Instant::now();
-        let mut blocks = FeatureBlocks(context);
+        let mut blocks = FeatureBlocks::new(context, origin);
         let answer = call_generation(Some(&mut blocks), &json!({
             "op": "feature", "feature": feature, "at": origin, "seed": seed, "placed": self.placed,
             "dim": dimension, "world_seed": world_seed,
@@ -2294,16 +2364,73 @@ fn heightmap(kind: &str) -> Option<mod_api::HeightmapType> {
 }
 
 /// The world a feature is generating in, as the bridge's questions see it.
-struct FeatureBlocks<'a>(&'a mut dyn mod_api::FeatureContext);
+///
+/// Horizon answers nothing more, and gives up the feature, after one question about a place it cannot see:
+/// only the 3x3 chunks about the one being made, inside the build height, are asked for.
+struct FeatureBlocks<'a>(&'a mut dyn mod_api::FeatureContext, Seen, Last);
+
+/// What the feature did last, named when Horizon gives a feature up: it says neither that it did nor why.
+#[derive(Clone, Copy, Debug)]
+enum Last {
+    Nothing,
+    Read([i32; 3]),
+    Wrote([i32; 3], mod_api::BlockState),
+    Height([i32; 2]),
+    GivenUp,
+}
+
+/// The chunk being made, and the lowest and highest block of its level.
+/// shortcut: an origin its placement moved into the next chunk counts as that one's, ask Horizon for the chunk when it tells.
+#[derive(Clone, Copy)]
+struct Seen {
+    chunk: [i32; 2],
+    low: i32,
+    high: i32,
+}
+
+impl Seen {
+    fn column(self, x: i32, z: i32) -> bool {
+        (x >> 4).abs_diff(self.chunk[0]) <= 1 && (z >> 4).abs_diff(self.chunk[1]) <= 1
+    }
+
+    fn has(self, [x, y, z]: [i32; 3]) -> bool {
+        self.column(x, z) && (self.low..=self.high).contains(&y)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn seen_from_a_feature() {
+    let seen = Seen { chunk: [0, -1], low: 0, high: 255 };
+    assert!(seen.has([31, 255, -32]) && seen.has([-16, 0, 15]));
+    assert!(!seen.has([32, 5, 0]) && !seen.has([0, 5, 16]) && !seen.has([0, 256, 0]) && !seen.has([0, -1, 0]));
+}
+
+impl<'a> FeatureBlocks<'a> {
+    fn new(context: &'a mut dyn mod_api::FeatureContext, origin: [i32; 3]) -> Self {
+        let seen = Seen { chunk: [origin[0] >> 4, origin[2] >> 4], low: context.min_y().unwrap_or(i32::MIN), high: context.max_y().unwrap_or(i32::MAX) };
+        Self(context, seen, Last::Nothing)
+    }
+}
 
 impl Blocks for FeatureBlocks<'_> {
     fn get(&mut self, pos: [i32; 3]) -> Option<String> {
-        let state = self.0.block(pos)?;
+        let state = self.state(pos)?;
         self.name(state)
     }
 
     fn state(&mut self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
-        self.0.block(pos)
+        if !self.1.has(pos) {
+            return None;
+        }
+        let state = self.0.block(pos);
+        if state.is_some() {
+            self.2 = Last::Read(pos);
+        } else if !matches!(self.2, Last::GivenUp) {
+            eprintln!("Copperbrew bridge: Horizon gave up a feature at chunk {:?}: {pos:?} is unreadable after {:?}", self.1.chunk, self.2);
+            self.2 = Last::GivenUp;
+        }
+        state
     }
 
     fn name(&mut self, state: mod_api::BlockState) -> Option<String> {
@@ -2311,14 +2438,37 @@ impl Blocks for FeatureBlocks<'_> {
     }
 
     fn set(&mut self, pos: [i32; 3], name: &str, _flags: mod_api::BlockUpdateFlags) -> bool {
+        if !self.1.has(pos) {
+            return false;
+        }
         let Some(state) = state_of(self.0.metadata(), name) else {
             return false;
         };
+        if !matches!(self.2, Last::GivenUp) {
+            self.2 = Last::Wrote(pos, state);
+        }
         // Features write as vanilla's do; the only flags world generation backs.
         self.0.set_block(pos, state, mod_api::BlockUpdateFlags::NEIGHBORS | mod_api::BlockUpdateFlags::CLIENTS)
     }
 
+    /// The whole chunk's at once: a mod asks for many of its columns, and each question alone costs a round trip.
+    fn heights(&mut self, kind: &str, x: i32, z: i32) -> Option<Vec<i32>> {
+        if !self.1.column(x, z) || matches!(self.2, Last::GivenUp) {
+            return None;
+        }
+        self.2 = Last::Height([x, z]);
+        let kind = heightmap(kind)?;
+        let [x, z] = [x & !15, z & !15];
+        (0..256).map(|i| self.0.height(kind, x + i % 16, z + i / 16)).collect()
+    }
+
     fn height(&mut self, kind: &str, x: i32, z: i32) -> Option<i32> {
+        if !self.1.column(x, z) {
+            return None;
+        }
+        if !matches!(self.2, Last::GivenUp) {
+            self.2 = Last::Height([x, z]);
+        }
         self.0.height(heightmap(kind)?, x, z)
     }
 }
@@ -2839,6 +2989,7 @@ impl Hooks for Mod {
         }
         send_input();
         keys::client_tick(host);
+        mods_folder::leave_out_refused();
         drawn::client_tick(host);
         hud::client_tick(host);
         match SCREEN_WANTED.swap(0, Ordering::Relaxed) {

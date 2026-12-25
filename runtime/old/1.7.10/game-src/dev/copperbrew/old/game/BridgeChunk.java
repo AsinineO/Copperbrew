@@ -222,8 +222,24 @@ final class BridgeChunk extends Chunk {
     public void setLightValue(EnumSkyBlock kind, int x, int y, int z, int value) {
     }
 
+    /** The first free height as this game works it out, from the blocks: a chunk being made has no heights to ask Horizon for, and gets new blocks as it is. */
+    private int ground(int x, int z) {
+        for (int y = 15; y >= 0; y--) {
+            ExtendedBlockStorage section = section(y);
+            for (int i = 15; i >= 0 && !section.isEmpty(); i--) {
+                if (section.getBlockByExtId(x & 15, i, z & 15).getLightOpacity() != 0) {
+                    return (y << 4) + i + 1;
+                }
+            }
+        }
+        return 0;
+    }
+
     @Override
     public int getHeightValue(int x, int z) {
+        if (Generation.writes != null) {
+            return ground(x, z);
+        }
         if (heights == null || old(HEIGHTS)) {
             int[] now = Ops.heights((BridgeWorld) worldObj, xPosition, zPosition);
             if (now == null) {
@@ -256,7 +272,7 @@ final class BridgeChunk extends Chunk {
 
     @Override
     public BiomeGenBase getBiomeGenForWorldCoords(int x, int z, WorldChunkManager manager) {
-        return BridgeWorld.biome();
+        return ((BridgeWorld) worldObj).biome((xPosition << 4) + (x & 15), (zPosition << 4) + (z & 15));
     }
 
     @Override

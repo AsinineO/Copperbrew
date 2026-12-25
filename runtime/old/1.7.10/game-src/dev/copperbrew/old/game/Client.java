@@ -399,6 +399,7 @@ public final class Client {
             near.addAll(Creatures.all(world));
             try {
                 Mirrors.follow(minecraft, near);
+                minecraft.renderEngine.listTickables.clear(); // moving textures: Horizon shows them, nobody sees these
                 minecraft.runTick();
                 cpw.mods.fml.common.FMLCommonHandler.instance().onRenderTickStart(1);
             } catch (RuntimeException | LinkageError e) {

@@ -50,6 +50,14 @@ final class BridgePlayer extends EntityPlayerMP {
         super.readEntityFromNBT(mods);
     }
 
+    @Override
+    public void readFromNBT(NBTTagCompound tag) {
+        super.readFromNBT(tag);
+        if (!net.minecraftforge.common.DimensionManager.isDimensionRegistered(dimension)) { // of a mod since removed
+            dimension = 0;
+        }
+    }
+
     // --- what Horizon says ---
 
     private boolean told;
@@ -175,6 +183,7 @@ final class BridgePlayer extends EntityPlayerMP {
         ticksExisted++;
         FMLCommonHandler.instance().onPlayerPreTick(this);
         getCooldownTracker().tick();
+        arrive();
         for (int i = 0; i < inventory.getSizeInventory(); i++) {
             ItemStack stack = inventory.getStackInSlot(i);
             if (!stack.isEmpty() && !Names.vanilla(stack.getItem().getRegistryName())) {
@@ -298,10 +307,51 @@ final class BridgePlayer extends EntityPlayerMP {
         m.add("rotation", Bridge.array(rotationYaw, rotationPitch));
     }
 
+    // --- to other dimensions ---
+
+    /** Who builds or finds the portal at the far side, once Horizon has the player and the land there; and where that is. */
+    private ITeleporter arriving;
+    private double[] arrival;
+    private int waited;
+
     /** Horizon takes the player there, and says so before the next call. */
+    private void travel(int to, ITeleporter how) {
+        if (arriving != null || !net.minecraftforge.common.ForgeHooks.onTravelToDimension(this, to)) {
+            return;
+        }
+        BridgeWorld there = BridgeServer.world(BridgeServer.name(to));
+        double scale = world.provider.getMovementFactor() / there.provider.getMovementFactor();
+        arrival = new double[] {to, Math.max(-29999872, Math.min(29999872, posX * scale)), posY, Math.max(-29999872, Math.min(29999872, posZ * scale))};
+        arriving = how;
+        waited = 0;
+        teleport(there.name, arrival[1], arrival[2], arrival[3]);
+    }
+
+    private void arrive() {
+        if (arriving == null || dimension != arrival[0] && ++waited < 200) {
+            return;
+        }
+        int x = (int) Math.floor(arrival[1]) >> 4;
+        int z = (int) Math.floor(arrival[3]) >> 4;
+        for (int i = 0; i < 9 && dimension == arrival[0]; i++) {
+            if (!((BridgeWorld) world).loaded(x + i % 3 - 1, z + i / 3 - 1) && ++waited < 200) {
+                return;
+            }
+        }
+        ITeleporter how = arriving;
+        arriving = null;
+        if (dimension != arrival[0]) {
+            return; // Horizon did not take the player there
+        }
+        setLocationAndAngles(arrival[1], arrival[2], arrival[3], rotationYaw, rotationPitch);
+        how.placeEntity(world, this, rotationYaw);
+        timeUntilPortal = getPortalCooldown();
+        teleport(((BridgeWorld) world).name, posX, posY, posZ);
+    }
+
     @Override
     public Entity changeDimension(int to, ITeleporter teleporter) {
-        teleport(BridgeServer.name(to), posX, posY, posZ);
+        travel(to, teleporter);
         return this;
     }
 

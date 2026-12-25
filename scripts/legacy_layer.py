@@ -12,9 +12,10 @@ def lang(text):
     return {k.strip(): v.replace("\\n", "\n").replace("%n", "\n") for k, eq, v in lines if eq}
 
 
-def layer(export_path, version, jars, out, client):
+def layer(export_path, version, jars, shown, out, client):
     """Writes `out` for the mods of an export; `client` is the player's own copy of that Minecraft, whose
-    pictures the mods' screens and creatures use too."""
+    pictures the mods' screens and creatures use too. Of a mod not `shown` (the game has a newer version) only
+    the pictures are taken, for its screens: names and sounds are the newer's."""
     export = json.loads(export_path.read_text(encoding="utf-8"))
     written = Path(f"{export_path}.layer")
     known = export["languages"]
@@ -25,6 +26,14 @@ def layer(export_path, version, jars, out, client):
         for name in dict.fromkeys(export["files"]):  # names that differed in capitals only
             taken.add(name)
             z.writestr(name, (written / name).read_bytes())
+
+        def picture(path, data):
+            # Horizon keeps a menu's picture whole, whatever its size, where its folder is `gui` (Pictures.named asks for it there).
+            name = f"assets/{export['pictures']}/textures/{'gui/' if '/gui/' in path else ''}copperbrew/{version}/" + re.sub(r"[^a-z0-9_./-]", "_", path)
+            if name not in taken:
+                taken.add(name)
+                z.writestr(name, data)
+
         for jar in jars:
             with zipfile.ZipFile(jar) as a:
                 for entry in a.namelist():
@@ -32,15 +41,19 @@ def layer(export_path, version, jars, out, client):
                     if len(parts) < 3 or parts[0] != "assets" or parts[1] == "minecraft" or entry.endswith("/"):
                         continue
                     name = "/".join(parts)
-                    if parts[2] == "lang" and name.endswith(".lang"):
+                    if name.endswith((".png", ".png.mcmeta")):  # wherever it lies, apart from another version's of that mod
+                        picture(f"{parts[1]}/{name.split('/', 2)[2].removeprefix('textures/')}", a.read(entry))
+                    elif jar not in shown:
+                        continue
+                    elif parts[2] == "lang" and name.endswith(".lang"):
                         said.setdefault(parts[3][:-5], {}).setdefault(parts[1], {}).update(lang(a.read(entry).decode("utf-8", "replace")))
                     elif (parts[2] in ("textures", "sounds") or name.endswith("/sounds.json")) and name not in taken and re.fullmatch(r"[a-z0-9_./-]+", name):
                         taken.add(name)
                         z.writestr(name, a.read(entry))
         with zipfile.ZipFile(client) as a:
             for entry in a.namelist():
-                if entry.startswith("assets/minecraft/textures/") and entry.endswith((".png", ".mcmeta")):
-                    z.writestr(f"assets/{export['pictures']}/textures/copperbrew/{version}/minecraft/" + entry.split("/", 3)[3], a.read(entry))
+                if entry.startswith("assets/minecraft/textures/") and entry.endswith((".png", ".mcmeta")) and "/font/unicode_page" not in entry:  # 26.3 draws the text
+                    picture("minecraft/" + entry.split("/", 3)[3].lower(), a.read(entry))
         said.setdefault("en_us", {})
         for code, by_mod in said.items():
             words = {k: v for texts in by_mod.values() for k, v in texts.items()}

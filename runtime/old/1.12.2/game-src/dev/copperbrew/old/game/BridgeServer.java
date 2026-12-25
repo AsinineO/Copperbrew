@@ -69,6 +69,12 @@ final class BridgeServer extends IntegratedServer {
         current = server;
         server.load(0).initialize(settings);
         for (int dimension : DimensionManager.getStaticDimensionIDs()) {
+            if (!DIMENSIONS.containsValue(dimension)) {
+                DIMENSIONS.put(Dimensions.name(dimension), dimension);
+            }
+        }
+        Numbers.open(server.saves.getWorldDirectory(), DIMENSIONS, number -> DimensionManager.registerDimension(number, DimensionType.OVERWORLD));
+        for (int dimension : DimensionManager.getStaticDimensionIDs()) {
             if (dimension != 0) {
                 server.load(dimension);
             }
@@ -100,6 +106,7 @@ final class BridgeServer extends IntegratedServer {
         }
         FMLCommonHandler.instance().handleServerStopped();
         Creatures.clear();
+        Numbers.close(DIMENSIONS);
         current = null;
     }
 
@@ -120,11 +127,7 @@ final class BridgeServer extends IntegratedServer {
 
     /** The world for one of Horizon's dimensions; one this game has not is another of the surface's kind to its mods. */
     static BridgeWorld world(String name) {
-        int id = DIMENSIONS.computeIfAbsent(name, n -> {
-            int free = DimensionManager.getNextFreeDimId();
-            DimensionManager.registerDimension(free, DimensionType.OVERWORLD);
-            return free;
-        });
+        int id = DIMENSIONS.computeIfAbsent(name, n -> Numbers.give(n, number -> DimensionManager.registerDimension(number, DimensionType.OVERWORLD)));
         BridgeWorld world = world(id);
         if (world == null) {
             try {
@@ -135,6 +138,10 @@ final class BridgeServer extends IntegratedServer {
             MinecraftForge.EVENT_BUS.post(new WorldEvent.Load(world));
         }
         return world;
+    }
+
+    static int number(BridgeWorld world) {
+        return world.provider.getDimension();
     }
 
     static String name(int dimension) {
@@ -223,6 +230,16 @@ final class BridgeServer extends IntegratedServer {
         @Override
         public String allowUserToConnect(java.net.SocketAddress address, GameProfile profile) {
             return null;
+        }
+
+        @Override
+        public void transferPlayerToDimension(EntityPlayerMP player, int dimension, net.minecraft.world.Teleporter how) {
+            player.changeDimension(dimension, how);
+        }
+
+        @Override
+        public void transferPlayerToDimension(EntityPlayerMP player, int dimension, net.minecraftforge.common.util.ITeleporter how) {
+            player.changeDimension(dimension, how);
         }
 
         /** Of two kinds of names only: Horizon says who joined. */

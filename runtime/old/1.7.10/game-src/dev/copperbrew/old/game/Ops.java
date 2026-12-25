@@ -131,6 +131,8 @@ final class Ops {
                 }
             }
             case "feature" -> Generation.feature(request, done);
+            case "chunk" -> Dimensions.chunk(request, done);
+            case "biomes" -> Dimensions.biomes(request, done);
             case "craft" -> Recipes.craft(world, request, done);
             case "render" -> {
                 JsonArray size = request.getAsJsonArray("size");
@@ -141,7 +143,7 @@ final class Ops {
             case "input" -> done.addProperty("used", Client.input(request));
             case "predict_use" -> {
             }
-            case "biomes", "chunk", "structure", "piece", "portal", "item_layers" -> {
+            case "structure", "piece", "portal", "item_layers" -> {
                 // shortcut: this game makes none of these yet; see docs/known-bugs.md
             }
             default -> throw new IllegalArgumentException("unknown op " + op);
@@ -327,6 +329,9 @@ final class Ops {
         }
         State[] states = new State[palette.size()];
         boolean empty = true;
+        if (Generation.writes != null && palette.size() == 1 && palette.get(0).isJsonNull()) {
+            return Dimensions.unseen(world, x, y, z);
+        }
         for (int i = 0; i < states.length; i++) {
             states[i] = palette.get(i).isJsonNull() ? State.AIR : Names.state(palette.get(i).getAsString());
             empty &= states[i] == State.AIR;

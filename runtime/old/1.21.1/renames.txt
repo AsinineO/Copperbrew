@@ -248,6 +248,7 @@ drop faces
 drop atlas
 drop blockQuads
 drop collector
+drop drawState
 drop Vertices
 drop horizonSprite
 drop RECORDING

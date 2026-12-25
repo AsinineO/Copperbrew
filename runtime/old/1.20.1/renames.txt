@@ -100,6 +100,7 @@ switch \(method\.getName\(\)\) => switch (Names.of(method))
 # Packs have no parts for other versions yet.
 put prefixes => private List<String> prefixes(java.io.InputStream meta) throws IOException {\n        return List.of(root + "/");\n    }
 [HorizonExport.java]
+^    private static JsonArray vanillaLayout\(\) \{(?:.*\n)*?    \}\n =>     private static JsonArray vanillaLayout() {\n        return new JsonArray();\n    }\n
  +item\.components\(\)\.keySet\(\).*; =>
 method\.getName\(\) => Names.of(method)
 import net\.minecraft\.core\.component\.\w+; =>
