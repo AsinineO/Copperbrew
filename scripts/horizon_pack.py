@@ -35,6 +35,8 @@ def mod_identity(jar):
         if "fabric.mod.json" in names:
             meta = json.loads(z.read("fabric.mod.json").decode("utf-8"))
             mod_id, version = meta["id"], str(meta["version"])
+        elif "META-INF/neoforge.mods.toml" not in names:  # only carries other jars
+            mod_id, version = re.sub(r"[^a-z0-9_]+", "_", Path(jar).stem.lower()), "0"
         else:
             toml = z.read("META-INF/neoforge.mods.toml").decode("utf-8")
             mods = toml[toml.index("[[mods]]"):]

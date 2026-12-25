@@ -118,7 +118,17 @@ public class BridgeLevel extends ServerLevel {
         } catch (NoSuchFieldException absent) {
             // A loader whose levels keep no such map.
         }
+        Allocate.fill(level);
         return level;
+    }
+
+    /** A chest's lid, a bell's ring: at once, where a server waits for the end of its tick. */
+    @Override
+    public void blockEvent(BlockPos pos, Block block, int what, int with) {
+        BlockState state = getBlockState(pos);
+        if (state.is(block)) {
+            state.triggerEvent(this, pos, what, with);
+        }
     }
 
     /** The world's difficulty, as Horizon's last creature tick named it. */

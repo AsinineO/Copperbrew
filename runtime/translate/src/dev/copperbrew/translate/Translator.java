@@ -282,6 +282,9 @@ public final class Translator {
     }
 
     private byte[] jar(byte[] jar) throws IOException {
+        java.util.Set<String[]> outer = opened;
+        opened = new java.util.TreeSet<>(java.util.Arrays::compare);
+        Map<String, byte[]> last = new TreeMap<>();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream(jar.length);
         try (ZipOutputStream out = new ZipOutputStream(bytes)) {
             java.util.Set<String> seen = new java.util.HashSet<>();
@@ -293,12 +296,109 @@ public final class Translator {
                     write(out, name, data);
                     return;
                 }
+                if (name.equals("fabric.mod.json") || name.equals("META-INF/neoforge.mods.toml") || name.endsWith(".cfg")
+                        || WIDENERS.matcher(name).matches()) {
+                    last.put(name, text(name, data));
+                    return;
+                }
                 byte[] translated = name.endsWith(".jar") ? jar(data)
                         : name.endsWith(".class") && !name.startsWith("META-INF/versions/") ? type(data) : text(name, data);
                 write(out, name, translated);
             });
+            open(last);
+            for (var e : last.entrySet()) {
+                write(out, e.getKey(), e.getValue());
+            }
         }
+        opened = outer;
         return bytes.toByteArray();
+    }
+
+    /** What the jar's code uses that only the game itself may now: {owner, name, descriptor} of each, "-" for one written to. */
+    private java.util.Set<String[]> opened;
+
+    private static final Pattern WIDENERS = Pattern.compile("(?i).*\\.(accesswidener|classtweaker|aw|ct)");
+    private static final Pattern WIDENER = Pattern.compile("\"accessWidener\"\\s*:\\s*\"([^\"]+)\"");
+    private static final Pattern TRANSFORMER = Pattern.compile("\\[\\[accessTransformers\\]\\]\\s*file\\s*=\\s*[\"']([^\"']+)[\"']");
+
+    /** Asks the loader to open what the mod uses, in the mod's own list or a new one. */
+    private void open(Map<String, byte[]> files) {
+        StringBuilder widener = new StringBuilder("\n");
+        StringBuilder transformer = new StringBuilder("\n");
+        for (String[] o : opened) {
+            boolean method = o[2].startsWith("(");
+            String kind = o[1].isEmpty() ? "class " + o[0] : (method ? "method " : "field ") + o[0] + " " + o[1] + " " + o[2];
+            widener.append("accessible ").append(kind).append('\n').append(o[3].isEmpty() ? "" : "mutable " + kind + "\n");
+            transformer.append(o[3].isEmpty() ? "public " : "public-f ").append(o[0].replace('/', '.'))
+                    .append(o[1].isEmpty() ? "" : " " + o[1] + (method ? o[2] : "")).append('\n');
+        }
+        byte[] fabric = files.get("fabric.mod.json");
+        if (!opened.isEmpty() && fabric != null) {
+            String json = new String(fabric, StandardCharsets.UTF_8);
+            Matcher m = WIDENER.matcher(json);
+            boolean has = m.find();
+            String list = has ? m.group(1) : "copperbrew.accesswidener";
+            if (!has) {
+                files.put("fabric.mod.json", json.replaceFirst("\\{", "{\"accessWidener\": \"" + list + "\",").getBytes(StandardCharsets.UTF_8));
+            }
+            if (has && !files.containsKey(list)) {
+                System.out.println("  its list " + list + " has a name of its own: what 26.3 locked stays locked");
+                return;
+            }
+            files.merge(list, ("accessWidener v2 official" + widener).getBytes(StandardCharsets.UTF_8), (a, b) -> joined(a, widener));
+        }
+        byte[] neoforge = files.get("META-INF/neoforge.mods.toml");
+        if (!opened.isEmpty() && neoforge != null) {
+            Matcher m = TRANSFORMER.matcher(new String(neoforge, StandardCharsets.UTF_8));
+            files.merge(m.find() ? m.group(1) : "META-INF/accesstransformer.cfg",
+                    transformer.toString().getBytes(StandardCharsets.UTF_8), (a, b) -> joined(a, transformer));
+        }
+    }
+
+    private static byte[] joined(byte[] list, CharSequence more) {
+        return (new String(list, StandardCharsets.UTF_8) + more).getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Notes a member, or a class (no name), of the game the class may not use as it is. */
+    private void use(String owner, String name, String desc, boolean written) {
+        if (!games(owner) || owner.startsWith(Changes.GONE) || opened == null) {
+            return;
+        }
+        String in = name.isEmpty() ? owner : desc.startsWith("(") ? now.methodOwner(owner, name + desc) : now.fieldOwner(owner, name);
+        Index.Shape shape = in == null || !games(in) ? null : now.get(in);
+        if (shape == null) {
+            return;
+        }
+        Integer access = name.isEmpty() ? Integer.valueOf(shape.access()) : desc.startsWith("(") ? shape.methods().get(name + desc) : shape.fields().get(name);
+        boolean may = (access & Opcodes.ACC_PUBLIC) != 0 || (access & Opcodes.ACC_PROTECTED) != 0 && now.isA(at, in);
+        boolean locked = written && (access & Opcodes.ACC_FINAL) != 0;
+        if (!may || locked) {
+            opened.add(new String[] {in, name, desc, locked ? "-" : ""});
+        }
+    }
+
+    /** Notes everything of the game's a class uses, once it is translated. */
+    private void uses(ClassNode node) {
+        for (MethodNode method : node.methods) {
+            for (AbstractInsnNode i : method.instructions) {
+                if (i instanceof MethodInsnNode m) {
+                    use(m.owner, "", "", false);
+                    use(m.owner, m.name, m.desc, false);
+                } else if (i instanceof FieldInsnNode f) {
+                    use(f.owner, "", "", false);
+                    use(f.owner, f.name, f.desc, f.getOpcode() == Opcodes.PUTFIELD || f.getOpcode() == Opcodes.PUTSTATIC);
+                } else if (i instanceof TypeInsnNode t) {
+                    use(t.desc, "", "", false);
+                } else if (i instanceof InvokeDynamicInsnNode d) {
+                    for (Object arg : d.bsmArgs) {
+                        if (arg instanceof Handle h) {
+                            use(h.getOwner(), "", "", false);
+                            use(h.getOwner(), h.getName(), h.getDesc(), false);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -321,7 +421,7 @@ public final class Translator {
             return !json.contains("\"package\"") ? data : json.replaceAll("\"required\"\\s*:\\s*true", "\"required\": false")
                     .replaceAll("\"defaultRequire\"\\s*:\\s*\\d+", "\"defaultRequire\": 0").getBytes(StandardCharsets.UTF_8);
         }
-        if (name.endsWith(".accesswidener") || name.endsWith(".classtweaker")) {
+        if (WIDENERS.matcher(name).matches()) {
             return names(new String(data, StandardCharsets.UTF_8), "[\\w$]+(?:/[\\w$]+)+", '/').getBytes(StandardCharsets.UTF_8);
         }
         if (name.startsWith("META-INF/") && name.endsWith(".cfg")) {
@@ -370,6 +470,7 @@ public final class Translator {
         overrides(node);
         node.methods.addAll(adapters);
         changed |= !adapters.isEmpty();
+        uses(node);
         ClassWriter out = new ClassWriter(changed ? ClassWriter.COMPUTE_MAXS : 0);
         node.accept(out);
         return out.toByteArray();
@@ -466,7 +567,7 @@ public final class Translator {
 
     private To resolve(int opcode, String owner, String name, String desc) {
         boolean fixed = opcode == Opcodes.INVOKESTATIC;
-        String[] shim = fixed ? shims.inherited(owner, name, desc) : shims.instance(name, owner, desc);
+        String[] shim = fixed ? shims.inherited("", owner, name, desc) : shims.instance(name, owner, desc);
         if (shim != null) {
             return new To(Opcodes.INVOKESTATIC, shim[0], shim[1], shim[2]);
         }
@@ -592,6 +693,14 @@ public final class Translator {
                 lost("method " + call.owner + "." + call.name + call.desc);
             }
             return false;
+        }
+        String[] instead = call.getOpcode() == Opcodes.INVOKESTATIC ? shims.inherited("instead_", call.owner, call.name, call.desc) : null;
+        if (instead != null) { // the same name and parameters for something else
+            call.owner = instead[0];
+            call.name = instead[1];
+            call.desc = instead[2];
+            call.itf = false;
+            return true;
         }
         String found = now.methodOwner(call.owner, call.name + call.desc);
         boolean itf = now.get(call.owner).isInterface();

@@ -117,6 +117,7 @@ public final class BridgeClient {
         set(Minecraft.class, minecraft, "atlasManager", BridgeAtlas.manager());
         StandInGameMode gameMode = Allocate.instance(StandInGameMode.class);
         gameMode.client = this;
+        set(net.minecraft.client.multiplayer.MultiPlayerGameMode.class, gameMode, "minecraft", minecraft);
         minecraft.gameMode = gameMode;
         set(Level.class, clientLevel, "isClientSide", true);
         set(Level.class, clientLevel, "dimension", Level.OVERWORLD);

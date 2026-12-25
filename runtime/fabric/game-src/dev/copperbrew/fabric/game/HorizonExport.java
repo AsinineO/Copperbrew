@@ -152,6 +152,8 @@ public final class HorizonExport {
 
     /** What stands in for a broken file that others may name: one that does nothing. */
     private static final java.util.Map<String, String> NOTHING = java.util.Map.of(
+            "recipe", "{\"type\":\"minecraft:stonecutting\",\"ingredient\":\"minecraft:barrier\",\"result\":{\"id\":\"minecraft:barrier\"}}",
+            "advancement", "{\"criteria\":{\"never\":{\"trigger\":\"minecraft:impossible\"}}}",
             "enchantment", "{\"description\":\"\",\"supported_items\":[],\"weight\":1,\"max_level\":1,\"anvil_cost\":0,\"slots\":[],"
                     + "\"min_cost\":{\"base\":0,\"per_level_above_first\":0},\"max_cost\":{\"base\":0,\"per_level_above_first\":0}}",
             "loot_table", "{}",
@@ -165,15 +167,20 @@ public final class HorizonExport {
             .compile("(?m)^\\s*([a-z0-9_.-]+:[a-z0-9_./-]+?)/([a-z0-9_.-]+:[a-z0-9_./-]+): (.*)$");
     private static final java.util.regex.Pattern NAMED = java.util.regex.Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
 
-    /**
-     * Minecraft's own loading of data registries, but a file that cannot be read is left out, with a
-     * warning, rather than taking every other mod's with it: the next one below is used, else nothing.
-     */
     private static RegistryAccess.Frozen load(BridgeResources data, List<net.minecraft.core.HolderLookup.RegistryLookup<?>> lookups,
             List<net.minecraft.resources.RegistryDataLoader.RegistryData<?>> registries, List<String> warnings) {
+        return patiently(data, warnings, () -> net.minecraft.resources.RegistryDataLoader.load(data, lookups, registries, Runnable::run));
+    }
+
+    /**
+     * Minecraft's own loading of data, but a file that cannot be read is left out, with a warning,
+     * rather than taking every other mod's with it: the next one below is used, else nothing.
+     */
+    private static <T> T patiently(BridgeResources data, List<String> warnings,
+            java.util.function.Supplier<java.util.concurrent.CompletableFuture<T>> loading) {
         for (int round = 0;; round++) {
             try {
-                return net.minecraft.resources.RegistryDataLoader.load(data, lookups, registries, Runnable::run).join();
+                return loading.get().join();
             } catch (RuntimeException e) {
                 if (round == 9 || !leaveOut(e, data, warnings)) {
                     throw e;
@@ -537,8 +544,10 @@ public final class HorizonExport {
             if (worldRegistries != null) {
                 layers = layers.replaceFrom(net.minecraft.server.RegistryLayer.WORLD, worldRegistries);
             }
-            var result = net.minecraft.server.ReloadableServerRegistries
-                    .reload(layers, List.of(), new BridgeResources("data"), Runnable::run).join();
+            var under = layers;
+            BridgeResources data = new BridgeResources("data");
+            var result = patiently(data, new ArrayList<>(), () -> net.minecraft.server.ReloadableServerRegistries
+                    .reload(under, List.of(), data, Runnable::run));
             loot = new net.minecraft.server.ReloadableServerRegistries.Holder(result.lookupWithUpdatedTags());
         }
         return loot;
@@ -561,11 +570,12 @@ public final class HorizonExport {
                     layers = layers.replaceFrom(net.minecraft.server.RegistryLayer.WORLD, worldRegistries);
                 }
                 BridgeResources data = new BridgeResources("data");
-                var managers = net.minecraft.server.ReloadableServerResources.loadResources(data, layers, List.of(),
+                var under = layers;
+                var managers = patiently(data, new ArrayList<>(), () -> net.minecraft.server.ReloadableServerResources.loadResources(data, under, List.of(),
                         net.minecraft.world.flag.FeatureFlags.REGISTRY.allFlags(),
                         net.minecraft.commands.Commands.CommandSelection.DEDICATED,
                         net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER,
-                        Runnable::run, Runnable::run).join();
+                        Runnable::run, Runnable::run));
                 // As MinecraftServer's constructor does: what each station's slots take.
                 managers.getRecipeManager().finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
                 // MinecraftServer.ReloadableResources: private in vanilla, public in NeoForge.

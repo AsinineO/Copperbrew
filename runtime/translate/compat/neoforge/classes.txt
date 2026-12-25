@@ -1,1 +1,2 @@
 net/neoforged/neoforge/registries/DataPackRegistryEvent$NewRegistry net/neoforged/neoforge/registries/NewDatapackRegistryEvent
+extends net/neoforged/neoforge/common/loot/LootModifier dev/copperbrew/compat/OldLootModifier

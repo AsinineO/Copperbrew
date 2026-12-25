@@ -103,6 +103,8 @@ def data(jar, version):
             content = instead[name] if name in instead else a.read(name)
             if name.endswith(".jar"):
                 content = data(content, version)
+            elif name.endswith(".mcfunction"):
+                content = old_data.commands(content.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
             elif name.endswith(".json") and "data/" in name:
                 try:
                     name, value = old_data.convert(name, json.loads(content.decode("utf-8-sig")))

@@ -9,6 +9,7 @@ reads them. Nothing here knows any mod: each rule is a change Minecraft made to 
 import collections
 import json
 import math
+import re
 import sys
 import zipfile
 
@@ -163,6 +164,20 @@ def loot(value):
             o["given_item_modifier"] = one(o.pop("given_item_modifiers"))
         return o
     return each(value, change)
+
+
+def commands(text):
+    """A function's commands, with the conditions and item changes written out in them."""
+    out, at = [], 0
+    for start in re.finditer(r'[\[{](?=[\s\[{]*"(?:condition|function|conditions)"\s*:)', text):
+        if start.start() >= at:
+            try:
+                value, end = json.JSONDecoder().raw_decode(text, start.start())
+            except ValueError:
+                continue
+            out += [text[at:start.start()], json.dumps(loot(spelled(states(value))), ensure_ascii=False)]
+            at = end
+    return "".join([*out, text[at:]])
 
 
 # --- the world ---
@@ -428,6 +443,8 @@ def first_difference(a, b, at=""):
 
 def main():
     assert convert("resourcepacks/x/data/a/worldgen/configured_feature/b.json", {}) == ("resourcepacks/x/data/a/worldgen/feature/b.json", {})
+    assert commands('if predicate {"condition":"random_chance","chance":0.2} run say {"text":"a"}') == \
+        'if predicate {"type": "random_chance", "chance": 0.2} run say {"text":"a"}'
     old, new = zipfile.ZipFile(sys.argv[1]), zipfile.ZipFile(sys.argv[2])
     learn(old, new)
     print("gone kinds of feature with a successor:", ", ".join(sorted(GONE)))

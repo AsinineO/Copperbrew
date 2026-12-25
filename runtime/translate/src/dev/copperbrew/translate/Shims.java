@@ -44,9 +44,9 @@ final class Shims {
     }
 
     /** A static method, which a class shares with those that extend it. */
-    String[] inherited(String owner, String name, String desc) {
+    String[] inherited(String prefix, String owner, String name, String desc) {
         for (String c : now.lineage(owner)) {
-            String[] found = fixed(simple(c) + "_static_" + name, desc);
+            String[] found = fixed(prefix + simple(c) + "_static_" + name, desc);
             if (found != null) {
                 return found;
             }
