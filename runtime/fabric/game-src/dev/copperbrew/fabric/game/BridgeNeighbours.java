@@ -47,6 +47,18 @@ final class BridgeNeighbours {
     private static final boolean DEBUG = Boolean.getBoolean("copperbrew.debug.creatures");
     private static final java.util.Set<String> REPORTED = new java.util.HashSet<>();
 
+    /** Every one seen before in each dimension, still the same: mods keep what they know of a creature by it. */
+    private static final Map<String, Map<Integer, Entity>> KNOWN = new HashMap<>();
+
+    static Entity here(int id) {
+        return HERE.get(id);
+    }
+
+    /** A tick of the dimension: those gone from it are forgotten. */
+    static void tick(BridgeLevel level) {
+        KNOWN.computeIfAbsent(level.dimension().identifier().toString(), k -> new HashMap<>()).keySet().retainAll(HERE.keySet());
+    }
+
     static List<Entity> all() {
         return new ArrayList<>(HERE.values());
     }
@@ -61,7 +73,12 @@ final class BridgeNeighbours {
             int id = o.get("id").getAsInt();
             try {
                 var type = BuiltInRegistries.ENTITY_TYPE.getValue(net.minecraft.resources.Identifier.parse(o.get("type").getAsString()));
-                Entity entity = type.create(level, EntitySpawnReason.LOAD);
+                Map<Integer, Entity> known = KNOWN.computeIfAbsent(level.dimension().identifier().toString(), k -> new HashMap<>());
+                Entity entity = known.get(id);
+                boolean fresh = entity == null || entity.getType() != type || entity.isRemoved() || entity.level() != level;
+                if (fresh) {
+                    entity = type.create(level, EntitySpawnReason.LOAD);
+                }
                 if (entity == null) {
                     continue;
                 }
@@ -75,6 +92,10 @@ final class BridgeNeighbours {
                 entity.setId(id);
                 HERE.put(id, entity);
                 LOADED.put(id, save(entity));
+                known.put(id, entity);
+                if (fresh) {
+                    BridgeLives.joined(entity, level);
+                }
                 if (DEBUG && entity instanceof ItemEntity item && level.getGameTime() % 40 == 0) {
                     System.err.println("Copperbrew debug: item " + item.getItem() + " at " + item.blockPosition()
                             + " owner " + item.getOwner() + " in " + level.getBlockState(item.blockPosition()));

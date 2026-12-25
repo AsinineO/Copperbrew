@@ -120,6 +120,7 @@ public final class Client {
             minecraft.theIntegratedServer = BridgeServer.current;
             minecraft.currentScreen = null;
             DRAWN.clear();
+            Mirrors.clear();
             return null;
         });
         BridgeServer.current.getNetworkSystem().terminateEndpoints();
@@ -376,8 +377,14 @@ public final class Client {
             if (request.get("keys") instanceof JsonObject keys) {
                 keys(keys);
             }
+            List<Entity> near = Neighbours.all();
+            Set<Integer> horizons = new HashSet<>();
+            near.forEach(e -> horizons.add(e.getEntityId()));
+            near.addAll(Creatures.all(world));
             try {
+                Mirrors.follow(minecraft, near);
                 minecraft.runTick();
+                cpw.mods.fml.common.FMLCommonHandler.instance().onRenderTickStart(1);
             } catch (RuntimeException | LinkageError e) {
                 Bridge.once("the client's tick", e);
             }
@@ -385,6 +392,10 @@ public final class Client {
             JsonArray drawn = tiles(world, real);
             if (drawn.size() > 0) {
                 done.add("drawn", drawn);
+            }
+            JsonArray worn = Mirrors.worn(minecraft, horizons, real.horizon);
+            if (worn.size() > 0) {
+                done.add("worn", worn);
             }
             if (request.get("hud") instanceof JsonObject hud) {
                 JsonArray size = hud.getAsJsonArray("size");
@@ -404,6 +415,8 @@ public final class Client {
         mine.lastTickPosZ = mine.prevPosZ = real.posZ;
         mine.prevRotationYaw = real.rotationYaw;
         mine.prevRotationPitch = real.rotationPitch;
+        mine.rotationYawHead = mine.prevRotationYawHead = real.rotationYaw;
+        mine.renderYawOffset = mine.prevRenderYawOffset = real.renderYawOffset;
         mine.motionX = mine.motionY = mine.motionZ = 0;
         mine.inventory.currentItem = real.inventory.currentItem;
         mine.capabilities.isCreativeMode = real.capabilities.isCreativeMode;
@@ -607,6 +620,7 @@ public final class Client {
                     });
                 }
             }
+            attempt("the overlay", () -> cpw.mods.fml.common.FMLCommonHandler.instance().onRenderTickEnd(1));
         });
     }
 
@@ -646,6 +660,9 @@ public final class Client {
 
     /** What Horizon says of the keys: {@code {"down": [names], "clicks": {name: times}}}. */
     private static void keys(JsonObject said) {
+        if (said.has("raw") && minecraft.currentScreen == null) {
+            Input.held(said.getAsJsonArray("raw"));
+        }
         Set<String> down = new HashSet<>();
         said.getAsJsonArray("down").forEach(name -> down.add(name.getAsString()));
         JsonObject clicks = said.getAsJsonObject("clicks");

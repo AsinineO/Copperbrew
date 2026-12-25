@@ -184,7 +184,7 @@ put injectContext => private static void injectContext(PreparableReloadListener 
 twin\.isRemoved\(\) => twin.removed
 \(\(BridgeLevel\) entity\.level\(\)\) => ((BridgeLevel) entity.level)
 twin\.getType\(\)\.builtInRegistryHolder\(\)\.key\(\)\.location\(\) => net.minecraft.core.Registry.ENTITY_TYPE.getKey(twin.getType())
-put damage => private static net.minecraft.world.damagesource.DamageSource damage(BridgeLevel level, String type, Entity attacker) {\n        return OldDamage.of(type, attacker);\n    }
+put damage => static net.minecraft.world.damagesource.DamageSource damage(BridgeLevel level, String type, Entity attacker) {\n        return OldDamage.of(type, attacker);\n    }
 
 [BridgeModels.java]
 part\.[xyz]Scale => 1f
@@ -361,3 +361,5 @@ data\.getResource\(id\)\.get\(\)\.open\(\) => data.getResource(id).getInputStrea
 server\.onGround\(\) => server.isOnGround()
 getNonDefaultValues\(\) => getAll()
 DataValue<\?> => DataItem<?>
+[BridgeNeighbours.java]
+entity\.level\(\) != level => entity.level != level

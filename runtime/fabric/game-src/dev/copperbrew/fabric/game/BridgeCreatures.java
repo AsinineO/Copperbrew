@@ -283,7 +283,7 @@ public final class BridgeCreatures {
     }
 
     /** A hit of damage type {@code type} ({@code minecraft:player_attack}) from {@code attacker}. */
-    private static net.minecraft.world.damagesource.DamageSource damage(BridgeLevel level, String type, Entity attacker) {
+    static net.minecraft.world.damagesource.DamageSource damage(BridgeLevel level, String type, Entity attacker) {
         var types = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.DAMAGE_TYPE);
         var key = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DAMAGE_TYPE,
                 net.minecraft.resources.Identifier.parse(type));

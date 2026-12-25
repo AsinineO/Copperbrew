@@ -44,14 +44,18 @@ final class BridgePlayer extends EntityPlayerMP {
     // --- what Horizon says ---
 
     private boolean told;
+    /** Horizon's number for them. */
+    int horizon = -1;
 
     void told(JsonObject o) {
         told = true;
+        horizon = o.has("id") ? o.get("id").getAsInt() : horizon;
         if (o.get("pos") instanceof JsonArray) {
             JsonArray at = o.getAsJsonArray("pos");
             JsonArray look = o.get("look") instanceof JsonArray l ? l : null;
             setPositionAndRotation(at.get(0).getAsDouble(), at.get(1).getAsDouble(), at.get(2).getAsDouble(), look == null ? rotationYaw : look.get(0).getAsFloat(), look == null ? rotationPitch : look.get(1).getAsFloat());
             rotationYawHead = rotationYaw;
+            renderYawOffset = o.has("body") && !o.get("body").isJsonNull() ? o.get("body").getAsFloat() : rotationYaw;
             onGround = true;
         }
         setSneaking(o.has("sneaking") && o.get("sneaking").getAsBoolean());

@@ -544,7 +544,7 @@ final class BridgeWorld extends WorldServer {
     private List<Entity> here() {
         List<Entity> out = new ArrayList<>(playerEntities);
         out.addAll(Creatures.all(this));
-        out.addAll(Neighbours.all());
+        out.addAll(Neighbours.known(this));
         return out;
     }
 

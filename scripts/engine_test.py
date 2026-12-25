@@ -120,7 +120,7 @@ class Engine:
         for text in ([f"{done['error']}\n{done.get('trace', '')}"] if "error" in done else []) + done.get("problems", []):
             self.fault(text)
         for w in done.get("worn", []):
-            self.worn[w["id"]] = sorted({o.get("sprite", o.get("item")) for o in w["ops"] or []})
+            self.worn[w["id"]] = sorted({o.get("sprite", o.get("item")) for o in w.get("ops") or []})
         self.told += done.get("to_players", done.get("players", []))
         return done
 

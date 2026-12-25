@@ -109,10 +109,15 @@ public final class Pictures {
         ResourceLocation known = TEXTURES.get(id);
         if (known == null && !TEXTURES.containsKey(id)) {
             ((Map<ResourceLocation, net.minecraft.client.renderer.texture.ITextureObject>) Minecraft.getMinecraft().renderEngine.mapTextureObjects)
-                    .forEach((name, texture) -> TEXTURES.put(texture.getGlTextureId(), name));
+                    .forEach((name, texture) -> {
+                        if (texture instanceof net.minecraft.client.renderer.texture.SimpleTexture && !(texture instanceof net.minecraft.client.renderer.ThreadDownloadImageData)
+                                || texture instanceof TextureMap) {
+                            TEXTURES.put(texture.getGlTextureId(), name);
+                        }
+                    });
             known = TEXTURES.get(id);
             if (known == null && id != 0) {
-                TEXTURES.put(id, null); // shortcut: a picture made by code (a map, a skin) is not shown, until it is sent along
+                TEXTURES.put(id, null);
             }
         }
         return known;
@@ -223,7 +228,8 @@ public final class Pictures {
                 Arrays.fill(uv, 0.5f);
                 return true;
             }
-            if (from == null) {
+            String made = from == null ? Made.name(texture) : null;
+            if (from == null && made == null) {
                 return false;
             }
             float u = 0;
@@ -232,6 +238,10 @@ public final class Pictures {
                 float q = v[i * Gl.SIZE + 10] == 0 ? 1 : v[i * Gl.SIZE + 10];
                 u += uv[i * 2] = v[i * Gl.SIZE + 7] / q;
                 w += uv[i * 2 + 1] = v[i * Gl.SIZE + 8] / q;
+            }
+            if (from == null) {
+                name = made;
+                return true;
             }
             boolean items = from.equals(TextureMap.locationItemsTexture);
             if (!items && !from.equals(TextureMap.locationBlocksTexture)) {

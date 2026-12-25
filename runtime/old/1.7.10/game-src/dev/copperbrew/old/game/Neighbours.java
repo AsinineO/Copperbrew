@@ -19,6 +19,8 @@ final class Neighbours {
     }
 
     private static final Map<Integer, Entity> HERE = new LinkedHashMap<>();
+    /** Every one seen before, still the same: mods keep what they know of a creature by it. */
+    private static final Map<Integer, Entity> KNOWN = new LinkedHashMap<>();
     private static final Map<Integer, NBTTagCompound> LOADED = new LinkedHashMap<>();
     /** This game's kinds of vanilla entity, by 26.3's names. */
     private static final Map<String, String> KINDS = new LinkedHashMap<>();
@@ -43,6 +45,13 @@ final class Neighbours {
         return new ArrayList<>(HERE.values());
     }
 
+    /** Those of a world, between Horizon's calls too: a message from the client may ask of one then. */
+    static List<Entity> known(BridgeWorld world) {
+        List<Entity> out = new ArrayList<>(KNOWN.values());
+        out.removeIf(e -> e.worldObj != world || e.isDead);
+        return out;
+    }
+
     static Entity first() {
         return HERE.isEmpty() ? null : HERE.values().iterator().next();
     }
@@ -61,7 +70,14 @@ final class Neighbours {
                 continue; // of a newer game, or another's mods
             }
             try {
-                Entity entity = EntityList.createEntityByName(kind, world);
+                int id = o.get("id").getAsInt();
+                Entity entity = KNOWN.get(id);
+                boolean fresh = entity == null || entity.isDead || entity.worldObj != world || !kind.equals(EntityList.getEntityString(entity));
+                if (fresh) {
+                    entity = EntityList.createEntityByName(kind, world);
+                    entity.setEntityId(id);
+                    KNOWN.put(id, entity);
+                }
                 NBTTagCompound told = (NBTTagCompound) Snbt.tag(o.get("nbt"));
                 NBTTagCompound now = new NBTTagCompound();
                 entity.writeToNBT(now);
@@ -72,9 +88,9 @@ final class Neighbours {
                 }
                 now.setBoolean("PersistenceRequired", true);
                 if (told.getIntArray("UUID").length == 4) {
-                    int[] id = told.getIntArray("UUID");
-                    now.setLong("UUIDMost", (long) id[0] << 32 | id[1] & 0xFFFFFFFFL);
-                    now.setLong("UUIDLeast", (long) id[2] << 32 | id[3] & 0xFFFFFFFFL);
+                    int[] was = told.getIntArray("UUID");
+                    now.setLong("UUIDMost", (long) was[0] << 32 | was[1] & 0xFFFFFFFFL);
+                    now.setLong("UUIDLeast", (long) was[2] << 32 | was[3] & 0xFFFFFFFFL);
                 }
                 entity.readFromNBT(now);
                 if (entity instanceof EntityItem item) {
@@ -83,13 +99,94 @@ final class Neighbours {
                         continue;
                     }
                 }
-                int id = o.get("id").getAsInt();
-                entity.setEntityId(id);
+                if (entity instanceof EntityLivingBase living) {
+                    living.rotationYawHead = o.has("head") && !o.get("head").isJsonNull() ? o.get("head").getAsFloat() : entity.rotationYaw;
+                    living.renderYawOffset = o.has("body") && !o.get("body").isJsonNull() ? o.get("body").getAsFloat() : entity.rotationYaw;
+                }
                 HERE.put(id, entity);
                 LOADED.put(id, saved(entity));
+                if (fresh) {
+                    // shortcut: a mod that keeps one from appearing is not heard; ask as Horizon's own spawns when one is seen to
+                    net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(new net.minecraftforge.event.entity.EntityJoinWorldEvent(entity, world));
+                }
             } catch (RuntimeException | LinkageError failed) {
                 Bridge.once("Horizon's " + kind, failed);
             }
+        }
+    }
+
+    /** A tick of the world: those gone from it are forgotten, and the mods hear of the others' tick. */
+    static void tick(BridgeWorld world) {
+        KNOWN.entrySet().removeIf(e -> e.getValue().worldObj == world && !HERE.containsKey(e.getKey()));
+        for (Entity entity : all()) {
+            entity.ticksExisted++;
+            if (entity instanceof EntityLivingBase living) {
+                try {
+                    net.minecraftforge.common.ForgeHooks.onLivingUpdate(living);
+                } catch (RuntimeException | LinkageError e) {
+                    Bridge.once("a mod's part in the tick of " + entity.getClass().getName(), e);
+                }
+            }
+        }
+    }
+
+    /** One of Horizon's own, or a player, died: the mods take, change or add drops. */
+    static void died(BridgeWorld world, BridgePlayer player, JsonObject request, JsonObject done) {
+        JsonArray told = new JsonArray();
+        for (String who : new String[] {"entity", "killer"}) {
+            if (request.get(who) instanceof JsonObject) {
+                told.add(request.get(who));
+            }
+        }
+        load(world, told);
+        try {
+            boolean ofPlayer = !(request.get("entity") instanceof JsonObject);
+            Entity dead = ofPlayer ? player : HERE.get(request.getAsJsonObject("entity").get("id").getAsInt());
+            if (!(dead instanceof EntityLivingBase living)) {
+                return;
+            }
+            Entity killer = !request.has("attacker") || request.get("attacker").isJsonNull() ? null
+                    : request.get("killer") instanceof JsonObject k ? HERE.get(k.get("id").getAsInt()) : ofPlayer ? null : player;
+            var source = Names.damage(request.get("type").getAsString(), killer);
+            living.setHealth(0);
+            if (!ofPlayer && killer == player && player != null) {
+                living.attackingPlayer = player;
+                living.recentlyHit = 100;
+            }
+            net.minecraftforge.common.ForgeHooks.onLivingDeath(living, source);
+            List<EntityItem> were = new ArrayList<>(); // null for another version's item
+            ArrayList<EntityItem> drops = new ArrayList<>();
+            List<net.minecraft.item.ItemStack> stacks = new ArrayList<>();
+            for (JsonElement drop : request.getAsJsonArray("drops")) {
+                net.minecraft.item.ItemStack stack = drop.isJsonNull() ? null : Names.read(Names.parse(drop.getAsString()));
+                EntityItem item = Names.empty(stack) ? null : new EntityItem(world, dead.posX, dead.posY, dead.posZ, stack);
+                were.add(item);
+                stacks.add(stack == null ? null : stack.copy());
+                if (item != null) {
+                    drops.add(item);
+                }
+            }
+            int looting = killer instanceof EntityLivingBase by ? net.minecraft.enchantment.EnchantmentHelper.getLootingModifier(by) : 0;
+            boolean none = net.minecraftforge.common.ForgeHooks.onLivingDrops(living, source, drops, looting, request.get("recently_hit").getAsBoolean(), 0);
+            JsonArray taken = new JsonArray();
+            JsonArray added = new JsonArray();
+            for (int i = 0; i < were.size(); i++) {
+                EntityItem item = were.get(i);
+                if (none || item != null && !(drops.contains(item) && net.minecraft.item.ItemStack.areItemStacksEqual(item.getEntityItem(), stacks.get(i)))) {
+                    taken.add(i);
+                } else {
+                    drops.remove(item);
+                }
+            }
+            for (EntityItem item : drops) {
+                if (!none && !Names.empty(item.getEntityItem())) {
+                    added.add(Snbt.write(Names.write(item.getEntityItem())));
+                }
+            }
+            done.add("taken", taken);
+            done.add("added", added);
+        } finally {
+            clear();
         }
     }
 

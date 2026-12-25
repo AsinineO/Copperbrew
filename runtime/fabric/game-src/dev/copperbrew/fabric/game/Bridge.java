@@ -212,6 +212,7 @@ public final class Bridge {
                 }
                 case "render" -> render(request, done);
                 case "craft" -> BridgeRecipeData.craft(server, level, request, done);
+                case "died" -> BridgeLives.died(level, player(request), request, done);
                 case "item_layers" -> itemLayers(request, done);
                 case "predict_use" -> {
                     if (client != null) {
@@ -637,6 +638,7 @@ public final class Bridge {
             level.bridgeChunks().keep(dim, request.getAsJsonArray("changed"), request.getAsJsonArray("unloaded"));
             BridgeCreatures.enter(here);
             BridgeNeighbours.load(level, request.getAsJsonArray("entities"));
+            BridgeNeighbours.tick(level);
             // The tick as Minecraft's server runs it: the server's tick around the levels', each
             // level's around its world, each player's around the player.
             boolean first = request.has("server_start") && request.get("server_start").getAsBoolean();
