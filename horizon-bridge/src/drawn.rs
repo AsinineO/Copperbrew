@@ -2,22 +2,33 @@
 //! table's metal, a tank's fluid, the items on a crafting station): each block's latest ops,
 //! drawn every frame through Horizon's `block_entity_submit`. Nothing here knows any mod.
 
-use mod_api::{BlockEntityPart, BlockEntitySubmitEvent, BlockPart, ClientHost, ItemDisplayContext, ItemStack, Registrar};
+use mod_api::{BlockEntityDrawContext, BlockEntityPart, BlockEntitySubmitEvent, BlockPart, ClientHost, ItemDisplayContext, ItemStack, Registrar, ServerHost};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// One recorded draw.
-enum Op {
-    /// A quad of a sprite: corners in blocks, texture rectangle in texels, 0xRRGGBB tint.
-    Quad { sprite: String, corners: [[f32; 3]; 4], uv: [f32; 4], tint: u32 },
+pub(super) enum Op {
+    /// Faces of a sprite: 16 numbers each, four corners in blocks and the texture rectangle in
+    /// texels; 0xRRGGBB tint.
+    Quads { sprite: String, tint: u32, v: Vec<f32> },
     /// An item under a pose (moved, turned about an axis by degrees, scaled).
-    Item { item: String, count: u32, nbt: Option<String>, display: ItemDisplayContext, translate: [f32; 3], rotate: [f32; 4], scale: [f32; 3] },
+    Item { stack: ItemStack, display: ItemDisplayContext, translate: [f32; 3], rotate: [f32; 4], scale: [f32; 3] },
 }
 
 /// Each block's latest ops, by position (the shown dimension's; positions rarely meet across them).
-static DRAWN: Mutex<Option<HashMap<[i32; 3], Vec<Op>>>> = Mutex::new(None);
-/// Sprites Horizon did not know, reported once each.
+static DRAWN: Mutex<Option<HashMap<[i32; 3], Drawing>>> = Mutex::new(None);
+
+/// What a block's code drew last and before that, when it came and how long after the one before:
+/// what turns is eased over that time.
+struct Drawing {
+    before: Vec<Op>,
+    now: Vec<Op>,
+    came: Instant,
+    after: Duration,
+}
+/// Sprites and items Horizon did not know, reported once each.
 static UNKNOWN: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
 
 fn f(v: &Value) -> f32 {
@@ -28,50 +39,81 @@ fn three(v: &Value) -> [f32; 3] {
     [f(&v[0]), f(&v[1]), f(&v[2])]
 }
 
-fn parse(op: &Value) -> Option<Op> {
+fn parse(host: &dyn ServerHost, op: &Value) -> Option<Op> {
     match op["t"].as_str()? {
-        "quad" => {
-            let c = op["c"].as_array()?;
-            if c.len() != 12 {
+        "quads" => Some(Op::Quads {
+            sprite: op["sprite"].as_str()?.to_owned(),
+            tint: op["tint"].as_u64().unwrap_or(0xFF_FFFF) as u32,
+            v: op["v"].as_array()?.iter().map(f).collect(),
+        }),
+        "item" => {
+            let item = op["item"].as_str()?;
+            // The whole stack when its data reads (its model may depend on it), else the plain item.
+            let whole = op["nbt"].as_str().and_then(|text| host.item_from_snbt(text));
+            let plain = || ItemStack::new(host.item_key(&mod_api::Identifier::parse(item).ok()?)?, op["count"].as_u64().unwrap_or(1).max(1) as u32);
+            let Some(stack) = whole.or_else(plain) else {
+                unknown("item", item);
                 return None;
-            }
-            let corner = |i: usize| [f(&c[i * 3]), f(&c[i * 3 + 1]), f(&c[i * 3 + 2])];
-            let uv = &op["uv"];
-            Some(Op::Quad {
-                sprite: op["sprite"].as_str()?.to_owned(),
-                corners: [corner(0), corner(1), corner(2), corner(3)],
-                uv: [f(&uv[0]), f(&uv[1]), f(&uv[2]), f(&uv[3])],
-                tint: op["tint"].as_u64().unwrap_or(0xFF_FFFF) as u32,
+            };
+            Some(Op::Item {
+                stack,
+                display: op["display"].as_str().and_then(ItemDisplayContext::from_name).unwrap_or(ItemDisplayContext::Fixed),
+                translate: three(&op["translate"]),
+                rotate: [f(&op["rotate"][0]), f(&op["rotate"][1]), f(&op["rotate"][2]), f(&op["rotate"][3])],
+                scale: three(&op["scale"]),
             })
         }
-        "item" => Some(Op::Item {
-            item: op["item"].as_str()?.to_owned(),
-            count: op["count"].as_u64().unwrap_or(1).max(1) as u32,
-            nbt: op["nbt"].as_str().map(str::to_owned),
-            display: op["display"].as_str().and_then(ItemDisplayContext::from_name).unwrap_or(ItemDisplayContext::Fixed),
-            translate: three(&op["translate"]),
-            rotate: [f(&op["rotate"][0]), f(&op["rotate"][1]), f(&op["rotate"][2]), f(&op["rotate"][3])],
-            scale: three(&op["scale"]),
-        }),
         _ => None,
     }
 }
 
-/// An op and, for a quad drawn from both sides in Java, its back (`"back"`: the corners reversed).
-fn parse_both(op: &Value) -> Vec<Op> {
-    let Some(front) = parse(op) else { return Vec::new() };
-    let back = match (&front, op["back"].as_array()) {
-        (Op::Quad { sprite, uv, tint, .. }, Some(b)) if b.len() == 12 => {
-            let corner = |i: usize| [f(&b[i * 3]), f(&b[i * 3 + 1]), f(&b[i * 3 + 2])];
-            Some(Op::Quad { sprite: sprite.clone(), corners: [corner(0), corner(1), corner(2), corner(3)], uv: *uv, tint: *tint })
+pub(super) fn parse_all(host: &dyn ServerHost, ops: &[Value]) -> Vec<Op> {
+    ops.iter().filter_map(|op| parse(host, op)).collect()
+}
+
+/// Says once of each sprite or item that Horizon does not know it.
+fn unknown(what: &str, name: &str) {
+    if let Ok(mut unknown) = UNKNOWN.lock() {
+        if unknown.get_or_insert_with(Default::default).insert(name.to_owned()) {
+            super::log(&format!("drawing: Horizon has no {what} {name}"));
         }
-        _ => None,
-    };
-    std::iter::once(front).chain(back).collect()
+    }
+}
+
+/// Draws the ops, their faces eased from where `before` had them by `t` when they are the same faces.
+pub(super) fn draw_all(draw: &mut dyn BlockEntityDrawContext, before: &[Op], ops: &[Op], t: f32, tint_of: impl Fn(u32) -> u32) {
+    for (i, op) in ops.iter().enumerate() {
+        match op {
+            Op::Quads { sprite, tint, v } => {
+                let old = match before.get(i) {
+                    Some(Op::Quads { sprite: s, v: old, .. }) if s == sprite && old.len() == v.len() => old,
+                    _ => v,
+                };
+                for (now, old) in v.chunks_exact(16).zip(old.chunks_exact(16)) {
+                    let n = |k: usize| old[k] + (now[k] - old[k]) * t;
+                    let corner = |c: usize| [n(c * 3), n(c * 3 + 1), n(c * 3 + 2)];
+                    if !draw.quad(sprite, [corner(0), corner(1), corner(2), corner(3)], [now[12], now[13], now[14], now[15]], tint_of(*tint)) {
+                        unknown("sprite", sprite);
+                        break;
+                    }
+                }
+            }
+            Op::Item { stack, display, translate, rotate, scale } => {
+                draw.push();
+                draw.translate(*translate);
+                if rotate[3].abs() > 0.001 {
+                    draw.rotate_about([rotate[0], rotate[1], rotate[2]], rotate[3], [0.0, 0.0, 0.0]);
+                }
+                draw.scale(*scale);
+                draw.item(stack, *display, None, 0);
+                draw.pop();
+            }
+        }
+    }
 }
 
 /// What Java's answer said was drawn (`"drawn": [{"pos": [x, y, z], "ops": [...] or null}]`).
-pub fn learn(answer: &Value) {
+pub fn learn(host: &dyn ServerHost, answer: &Value) {
     let Some(list) = answer["drawn"].as_array() else { return };
     let Ok(mut drawn) = DRAWN.lock() else { return };
     let drawn = drawn.get_or_insert_with(HashMap::new);
@@ -80,11 +122,13 @@ pub fn learn(answer: &Value) {
         let pos = [p[0].as_i64().unwrap_or(0) as i32, p[1].as_i64().unwrap_or(0) as i32, p[2].as_i64().unwrap_or(0) as i32];
         match d["ops"].as_array() {
             Some(ops) => {
-                let parsed: Vec<Op> = ops.iter().flat_map(parse_both).collect();
+                let parsed = parse_all(host, ops);
                 if !parsed.is_empty() && !SEEN.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     super::log(&format!("block entity drawing: first block drawn at {pos:?}, {} of {} ops", parsed.len(), ops.len()));
                 }
-                drawn.insert(pos, parsed);
+                let came = Instant::now();
+                let (before, after) = drawn.remove(&pos).map_or((Vec::new(), Duration::ZERO), |last| (last.now, came - last.came));
+                drawn.insert(pos, Drawing { before, now: parsed, came, after });
             }
             None => {
                 drawn.remove(&pos);
@@ -119,7 +163,6 @@ pub fn take_made() -> Vec<[i32; 3]> {
 }
 static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SUBMITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static ITEM_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 struct Drawn;
 
@@ -140,47 +183,16 @@ impl BlockEntityPart for Drawn {
         }
     }
 
-    fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+    fn block_entity_submit(&self, _: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
         let Ok(drawn) = DRAWN.lock() else { return };
-        let Some(ops) = drawn.as_ref().and_then(|d| d.get(&event.pos)) else { return };
+        let Some(drawing) = drawn.as_ref().and_then(|d| d.get(&event.pos)) else { return };
+        let ops = &drawing.now;
         if !ops.is_empty() && !SUBMITTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             super::log(&format!("block entity drawing: Horizon asked to draw {:?} ({} ops)", event.pos, ops.len()));
         }
-        let draw = &mut *event.draw;
-        for op in ops {
-            match op {
-                Op::Quad { sprite, corners, uv, tint } => {
-                    if !draw.quad(sprite, *corners, *uv, *tint) {
-                        if let Ok(mut unknown) = UNKNOWN.lock() {
-                            if unknown.get_or_insert_with(Default::default).insert(sprite.clone()) {
-                                super::log(&format!("block entity drawing: Horizon has no sprite {sprite}"));
-                            }
-                        }
-                    }
-                }
-                Op::Item { item, count, nbt, display, translate, rotate, scale } => {
-                    let Ok(id) = mod_api::Identifier::parse(item) else { continue };
-                    let Some(key) = host.item_key(&id) else {
-                        if !ITEM_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                            super::log(&format!("block entity drawing: Horizon has no item {item}"));
-                        }
-                        continue;
-                    };
-                    // The whole stack when its data reads (its model may depend on it), else the plain item.
-                    let Some(stack) = nbt.as_deref().and_then(|text| host.item_from_snbt(text)).or_else(|| ItemStack::new(key, *count)) else { continue };
-                    draw.push();
-                    draw.translate(*translate);
-                    if rotate[3].abs() > 0.001 {
-                        draw.rotate_about([rotate[0], rotate[1], rotate[2]], rotate[3], [0.0, 0.0, 0.0]);
-                    }
-                    draw.scale(*scale);
-                    let ok = draw.item(&stack, *display, None, 0);
-                    draw.pop();
-                    if !ITEM_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        super::log(&format!("block entity drawing: item {item} as {display:?} at {translate:?} scale {scale:?}: drawn {ok}"));
-                    }
-                }
-            }
-        }
+        // Long after the last one it is a change (a door), not a movement.
+        let eased = !drawing.after.is_zero() && drawing.after < Duration::from_millis(400);
+        let t = if eased { (drawing.came.elapsed().as_secs_f32() / drawing.after.as_secs_f32()).min(1.0) } else { 1.0 };
+        draw_all(&mut *event.draw, &drawing.before, ops, t, |tint| tint);
     }
 }

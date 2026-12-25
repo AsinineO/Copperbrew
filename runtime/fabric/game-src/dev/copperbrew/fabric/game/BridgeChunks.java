@@ -20,6 +20,16 @@ public class BridgeChunks extends ServerChunkCache {
 
     static BridgeChunks create(BridgeLevel level) throws ReflectiveOperationException {
         BridgeChunks chunks = Allocate.instance(BridgeChunks.class);
+        // The parts of the one Minecraft made with the level, if it was constructed.
+        var source = net.minecraft.server.level.ServerLevel.class.getDeclaredField("chunkSource");
+        source.setAccessible(true);
+        Object real = source.get(level);
+        for (var field : ServerChunkCache.class.getDeclaredFields()) {
+            if (real != null && !java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                field.setAccessible(true);
+                field.set(chunks, field.get(real));
+            }
+        }
         var map = ServerChunkCache.class.getDeclaredField("chunkMap");
         map.setAccessible(true);
         map.set(chunks, BridgeChunkMap.create(chunks));

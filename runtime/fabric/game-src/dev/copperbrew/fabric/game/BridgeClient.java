@@ -78,6 +78,7 @@ public final class BridgeClient {
         this.clientLevel = Allocate.instance(StandInLevel.class);
         // Its level data, as a client world has (item tooltips ask it the difficulty).
         var levelData = new ClientLevel.ClientLevelData(net.minecraft.world.Difficulty.NORMAL, false, false);
+        levelData.setSpawn(net.minecraft.world.level.storage.LevelData.RespawnData.DEFAULT);
         set(net.minecraft.world.level.Level.class, clientLevel, "levelData", levelData);
         set(ClientLevel.class, clientLevel, "minecraft", minecraft);
         set(ClientLevel.class, clientLevel, "clientLevelData", levelData);
@@ -135,13 +136,14 @@ public final class BridgeClient {
     private void finish() throws ReflectiveOperationException {
         java.io.File optionsFolder = new java.io.File(System.getProperty("copperbrew.bridge.data", "."));
         set(Minecraft.class, minecraft, "options", new net.minecraft.client.Options(minecraft, optionsFolder));
+        set(Minecraft.class, minecraft, "mouseHandler", new net.minecraft.client.MouseHandler(minecraft));
         setFabricAddon(listener);
         models();
         set(ClientLevel.class, clientLevel, "connection", listener);
         set(Minecraft.class, minecraft, "debugEntries", new net.minecraft.client.gui.components.debug.DebugScreenEntryList(
                 optionsFolder, net.minecraft.util.datafix.DataFixers.getDataFixer()));
-        Allocate.fill(clientLevel);
-        Allocate.fill(listener);
+        Allocate.fill(clientLevel, null);
+        Allocate.fill(listener, null);
         BridgeClientReload.runOnce(); // mods' overlays read what they loaded from the first frame
         try {
             // Minecraft's own constructor, with what the mods' hooks add to it: it needs the options.
@@ -922,6 +924,29 @@ public final class BridgeClient {
             }
             return net.minecraft.client.sounds.SoundEngine.PlayResult.NOT_STARTED;
         }
+
+        // shortcut: a sound that follows something (an engine's hum) is not heard, play it in Horizon when one is missed
+        @Override
+        public void queueTickingSound(net.minecraft.client.resources.sounds.TickableSoundInstance sound) {
+        }
+
+        @Override
+        public void playDelayed(net.minecraft.client.resources.sounds.SoundInstance sound, int ticks) {
+            play(sound);
+        }
+
+        @Override
+        public void stop(net.minecraft.client.resources.sounds.SoundInstance sound) {
+        }
+
+        @Override
+        public void stop(net.minecraft.resources.Identifier sound, net.minecraft.sounds.SoundSource source) {
+        }
+
+        @Override
+        public boolean isActive(net.minecraft.client.resources.sounds.SoundInstance sound) {
+            return false;
+        }
     }
 
     /** The narrator, off. */
@@ -1118,8 +1143,8 @@ public final class BridgeClient {
 
         @Override
         public RegistryAccess registryAccess() {
-            return net.minecraft.client.Minecraft.getInstance() instanceof StandInMinecraft m
-                    ? m.client.bridge.server().registryAccess() : null;
+            BridgeServer server = BridgeServer.current();
+            return server == null ? null : server.registryAccess();
         }
 
         /**
@@ -1128,8 +1153,11 @@ public final class BridgeClient {
          * from it.
          */
         private static Level server() {
-            return net.minecraft.client.Minecraft.getInstance() instanceof StandInMinecraft m && m.client.serverPlayer != null
-                    ? m.client.serverPlayer.level() : null;
+            if (net.minecraft.client.Minecraft.getInstance() instanceof StandInMinecraft m && m.client.serverPlayer != null) {
+                return m.client.serverPlayer.level();
+            }
+            BridgeServer server = BridgeServer.current(); // the overworld until there is a player
+            return server == null ? null : server.overworld();
         }
 
         @Override

@@ -56,14 +56,46 @@ public class BridgeLevel extends ServerLevel {
         updateSkyBrightness();
     }
 
-    @SuppressWarnings("unused")
-    private BridgeLevel() {
-        super(null, null, null, null, null, null, false, 0L, null, false);
-        throw new AssertionError("allocated by BridgeLevel.create, never constructed");
+    private BridgeLevel(BridgeServer server, net.minecraft.world.level.storage.ServerLevelData data) throws java.io.IOException {
+        super(server, Runnable::run, server.levelStorage(), data, Level.OVERWORLD,
+                flat().dimensions().get(net.minecraft.world.level.dimension.LevelStem.OVERWORLD), false, 0L, java.util.List.of(), false);
     }
 
-    static BridgeLevel create(Bridge bridge) throws ReflectiveOperationException {
-        BridgeLevel level = Allocate.instance(BridgeLevel.class);
+    /** A flat world's generator: a level needs one, and Horizon makes the terrain. */
+    static net.minecraft.world.level.levelgen.WorldDimensions flat() {
+        return HorizonExport.registries().lookupOrThrow(net.minecraft.core.registries.Registries.WORLD_PRESET)
+                .getOrThrow(net.minecraft.world.level.levelgen.presets.WorldPresets.FLAT).value()
+                .createWorldDimensions();
+    }
+
+    /**
+     * Minecraft's own constructor runs, so the level holds all a server's does, with what the mods'
+     * mixins add there; the parts Horizon stands in for are put in after. Where a mod's code stops
+     * the constructor, a bare one does.
+     */
+    private static BridgeLevel make(BridgeServer server, net.minecraft.world.level.storage.ServerLevelData data)
+            throws ReflectiveOperationException {
+        try {
+            return new BridgeLevel(server, data);
+        } catch (java.io.IOException | RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: the level was not constructed, a bare one is used: " + e);
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                for (int i = 0; i < Math.min(12, t.getStackTrace().length); i++) {
+                    System.err.println("    at " + t.getStackTrace()[i]);
+                }
+            }
+            return Allocate.instance(BridgeLevel.class);
+        }
+    }
+
+    static BridgeLevel create(Bridge bridge, BridgeServer server) throws ReflectiveOperationException {
+        // The world's data: its time, difficulty and weather, which mobs' goals read.
+        var data = new net.minecraft.world.level.storage.PrimaryLevelData(new net.minecraft.world.level.LevelSettings("copperbrew",
+                net.minecraft.world.level.GameType.SURVIVAL, net.minecraft.world.level.LevelSettings.DifficultySettings.DEFAULT, true,
+                net.minecraft.world.level.WorldDataConfiguration.DEFAULT), net.minecraft.world.level.storage.PrimaryLevelData.SpecialWorldProperty.NONE,
+                com.mojang.serialization.Lifecycle.stable());
+        BridgeLevel level = make(server, data);
+        level.data = data;
         level.chunks = BridgeChunks.create(level);
         var field = ServerLevel.class.getDeclaredField("chunkSource");
         field.setAccessible(true);
@@ -94,14 +126,6 @@ public class BridgeLevel extends ServerLevel {
         if (dimension.get(level) == null) {
             dimension.set(level, Level.OVERWORLD);
         }
-        // The world's data (its time, difficulty, weather), which mobs' goals read, and the map of
-        // multi-part mobs' parts: the level was never constructed, so both are made here.
-        var settings = new net.minecraft.world.level.LevelSettings("copperbrew", net.minecraft.world.level.GameType.SURVIVAL,
-                net.minecraft.world.level.LevelSettings.DifficultySettings.DEFAULT, true,
-                net.minecraft.world.level.WorldDataConfiguration.DEFAULT);
-        level.data = new net.minecraft.world.level.storage.PrimaryLevelData(settings,
-                net.minecraft.world.level.storage.PrimaryLevelData.SpecialWorldProperty.NONE,
-                com.mojang.serialization.Lifecycle.stable());
         var levelData = Level.class.getDeclaredField("levelData");
         levelData.setAccessible(true);
         levelData.set(level, level.data);
@@ -118,7 +142,7 @@ public class BridgeLevel extends ServerLevel {
         } catch (NoSuchFieldException absent) {
             // A loader whose levels keep no such map.
         }
-        Allocate.fill(level);
+        Allocate.fill(level, null);
         return level;
     }
 
@@ -835,11 +859,14 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public MinecraftServer getServer() {
-        return bridge.server();
+        return bridge == null ? super.getServer() : bridge.server(); // null while it is constructed
     }
 
     @Override
     public net.minecraft.world.level.storage.SavedDataStorage getDataStorage() {
+        if (bridge == null) {
+            return super.getDataStorage(); // while it is constructed
+        }
         return bridge.server() instanceof BridgeServer server ? server.storageOf(dimension().identifier().toString())
                 : bridge.server().getDataStorage();
     }
@@ -885,7 +912,7 @@ public class BridgeLevel extends ServerLevel {
     static synchronized BridgeLevel other(Bridge bridge, String dimension) {
         return OTHERS.computeIfAbsent(dimension, d -> {
             try {
-                BridgeLevel made = create(bridge);
+                BridgeLevel made = create(bridge, BridgeServer.current());
                 made.elsewhere = d;
                 var type = typeFor(d);
                 var field = Level.class.getDeclaredField("dimensionTypeRegistration");
@@ -993,7 +1020,7 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public net.minecraft.server.level.ServerChunkCache getChunkSource() {
-        return chunks;
+        return chunks == null ? super.getChunkSource() : chunks;
     }
 
     /** A mod changed a block entity and wants players to see it. */

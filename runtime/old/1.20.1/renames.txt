@@ -74,10 +74,6 @@ onP(re|ost)PlayerTick" => onPlayerP\1Tick"
 neo\("onInteractEntity", player, entity, hand, entity\.position\(\)\) => neo("onInteractEntityAt", player, entity, entity.position(), hand)
 canceled\(neo\("fireBlockBreak", (.*), player, pos, state\)\) => Integer.valueOf(-1).equals(neo("onBlockBreakEvent", \1, player, pos))
 [BridgeServer.java]
-resources\.getClass\(\)\.getMethod\("managers"\) => Names.declaredMethod(resources.getClass(), "managers")
-TagsUpdatedEvent\$ServerDataLoad"\) => TagsUpdatedEvent")
-getConstructor\(net\.minecraft\.server\.ReloadableServerResources\.class, net\.minecraft\.core\.RegistryAccess\.class\) => getConstructor(net.minecraft.core.RegistryAccess.class, boolean.class, boolean.class)
-newInstance\(managers, registryAccess\(\)\) => newInstance(registryAccess(), false, false)
 "unloadConfigs", type\)\.invoke\(instance, server\) => "unloadConfigs", type, Path.class).invoke(instance, server, folder.resolve("serverconfig"))
 drop reloadableRegistries
 [BridgeRegion.java]

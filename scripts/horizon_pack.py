@@ -27,6 +27,15 @@ import zipfile
 from pathlib import Path
 
 
+def readable(data):
+    """Whether a data file is JSON: Minecraft passes over one that is not, Horizon stops at it."""
+    try:
+        json.loads(data.decode("utf-8-sig"), strict=False)
+        return True
+    except ValueError:
+        return False
+
+
 def mod_identity(jar):
     """A mod jar's id and version, from Fabric's fabric.mod.json or NeoForge's neoforge.mods.toml
     (its first mod), and whether it carries assets or data to layer."""
@@ -532,13 +541,16 @@ BODY_TEMPLATES = {"monster": "minecraft:zombie", "creature": "minecraft:wolf", "
 
 
 def creature_bodies(export, mod):
-    """Declares a Horizon body for each of the mods' creatures (`creatures` of the export): a copy
-    of a vanilla mob with the creature's box and health, silent (the creature's own code, in
-    Copperbrew, plays its sounds). Answers how many."""
+    """Declares a Horizon body for each of the mods' entities (`creatures` of the export): a copy
+    of a vanilla mob with the entity's box and health, silent (the entity's own code, in
+    Copperbrew, plays its sounds). What is no creature (a projectile, a machine's moving blocks)
+    gets a parrot's, which nothing hunts. Answers how many."""
     n = 0
     for c in export.get("creatures", []):
         ns, path = c["id"].split(":", 1)
         template = BODY_TEMPLATES.get(c.get("category", "misc"), "minecraft:villager")
+        if not c.get("living", True):
+            template = "minecraft:parrot"
         body = {"template": template, "width": max(0.1, c["width"]), "height": max(0.1, c["height"]),
                 "sounds": {"ambient": "none", "hurt": "none", "death": "none", "step": "none"}}
         health = c.get("attributes", {}).get("minecraft:max_health")
@@ -550,6 +562,8 @@ def creature_bodies(export, mod):
             attributes["minecraft:spawn_reinforcements"] = 0.0
         if attributes:
             body["attributes"] = attributes
+        if not c.get("living", True):
+            body["shadow_radius"] = 0
         write_json(mod / "data" / ns / "horizon" / "entity_type" / f"{path}.json", body)
         n += 1
     return n
@@ -977,6 +991,7 @@ def main():
             continue
         with zipfile.ZipFile(jar) as z:
             replaced = {n for n in z.namelist() if n.startswith(("data/", "assets/")) and (mod / n).is_file()}
+            replaced |= {n for n in z.namelist() if n.startswith("data/") and n.endswith(".json") and not readable(z.read(n))}
         if replaced:
             staging = store / "staging.jar"
             with zipfile.ZipFile(jar) as z, zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED) as out:
@@ -996,6 +1011,12 @@ def main():
             if not target.exists():
                 shutil.copyfile(jar, target)
         jars.append((jar_id, version, digest))
+    # The copies made here for earlier packings, which the launcher would otherwise copy at every start.
+    aside = Path(__file__).resolve().parents[2] / "old-builds" / "packed-jars"
+    for old in store.glob("*.jar"):
+        if re.fullmatch(r"[0-9a-f]{128}", old.stem) and old.stem not in {digest for _, _, digest in jars}:
+            aside.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old), str(aside / old.name))
 
     # With those of mods that add no block or item (world generation only) but had a file rewritten:
     # Horizon refuses all of a mod's content for one file outside its namespaces.

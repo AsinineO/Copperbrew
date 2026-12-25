@@ -5,8 +5,9 @@
 //! `LivingEntityRenderer` places a model: turned with the body, tipped over as it dies, flipped
 //! into the model's frame.
 
+use super::drawn::Op;
 use super::log;
-use mod_api::{BlockEntityDrawContext, EntityRenderState, ModelPart};
+use mod_api::{BlockEntityDrawContext, EntityRenderState, ModelPart, ServerHost};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -25,6 +26,9 @@ struct Posed {
     texture: Option<String>,
     /// What the renderer's layers draw over the body (wool, a saddle, eyes), this tick.
     layers: Arc<Vec<Layer>>,
+    /// Face by face, in the last two ticks, what a renderer without a plain model drew (a
+    /// machine's moving blocks, a spell, a boss); none for one that has a model.
+    faces: Option<(Arc<Vec<Op>>, Arc<Vec<Op>>)>,
 }
 
 /// One model a layer drew: its key in `LAYER_SHAPES`, its last two poses, texture, ARGB tint and
@@ -125,19 +129,27 @@ fn part(o: &Value) -> ModelPart {
     part
 }
 
-/// The creature types with their own models, for `register_entity_renderers`.
+/// Every kind of entity of the mods, for `register_entity_renderers`: its body is another mob's.
 pub(super) fn register(renderers: &mut dyn mod_api::EntityRenderers) {
-    for kind in models().keys() {
-        renderers.register(kind.clone(), Arc::new(JavaModel(kind.clone())));
+    let config: Value = serde_json::from_str(&super::CONFIG).unwrap_or_default();
+    for kind in config["creatures"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        renderers.register(kind.to_owned(), Arc::new(JavaModel(kind.to_owned())));
     }
 }
 
 /// A twin's answer for a tick: its pose, texture and body turn, if its renderer posed it.
-pub(super) fn posed(entity: u32, twin: &Value) {
-    let Some(pose) = twin["pose"].as_array() else {
+pub(super) fn posed(host: &dyn ServerHost, entity: u32, twin: &Value) {
+    // Sent when they changed; else as they were.
+    let faces = twin["draw"].as_array().map(|ops| Arc::new(super::drawn::parse_all(host, ops)));
+    if twin["pose"].is_null() && faces.is_none() {
+        if let Ok(mut guard) = POSES.lock() {
+            if let Some((before, now)) = guard.as_mut().and_then(|p| p.get_mut(&entity)).and_then(|p| p.faces.as_mut()) {
+                *before = now.clone();
+            }
+        }
         return;
-    };
-    let numbers: Arc<Vec<f32>> = Arc::new(pose.iter().map(|n| n.as_f64().unwrap_or(0.0) as f32).collect());
+    }
+    let numbers: Arc<Vec<f32>> = Arc::new(twin["pose"].as_array().into_iter().flatten().map(f).collect());
     let body = twin["body"].as_f64().unwrap_or(0.0) as f32;
     let texture = twin["texture"].as_str().map(str::to_owned);
     let drawn = twin["layers"].as_array();
@@ -193,6 +205,9 @@ pub(super) fn posed(entity: u32, twin: &Value) {
             Some(posed) => {
                 posed.previous = std::mem::replace(&mut posed.current, numbers);
                 posed.body = (posed.body.1, body);
+                if let Some(now) = faces {
+                    posed.faces = Some((posed.faces.take().map_or_else(|| now.clone(), |(_, last)| last), now));
+                }
                 if texture.is_some() {
                     posed.texture = texture;
                 }
@@ -201,7 +216,7 @@ pub(super) fn posed(entity: u32, twin: &Value) {
                 }
             }
             None => {
-                poses.insert(entity, Posed { previous: numbers.clone(), current: numbers, body: (body, body), texture, layers });
+                poses.insert(entity, Posed { previous: numbers.clone(), current: numbers, body: (body, body), texture, layers, faces: faces.map(|f| (f.clone(), f)) });
             }
         }
     }
@@ -230,6 +245,11 @@ struct JavaModel(String);
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+/// How far a dying body has tipped over, in degrees.
+fn tip(death_time: f32) -> Option<f32> {
+    (death_time > 0.0).then(|| ((death_time - 1.0) / 20.0 * 1.6).max(0.0).sqrt().min(1.0) * 90.0)
 }
 
 /// An angle in degrees eased the short way round.
@@ -296,10 +316,24 @@ fn draw_layers(
 
 impl mod_api::EntityRenderer for JavaModel {
     fn submit(&self, entity: &EntityRenderState, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
+        let posed = POSES.lock().ok().and_then(|g| g.as_ref().and_then(|p| p.get(&entity.id).cloned()));
+        if let Some((before, now)) = posed.as_ref().and_then(|p| p.faces.as_ref()) {
+            let hurt = entity.living.is_some_and(|l| l.has_red_overlay);
+            draw.push();
+            if let Some(tip) = entity.living.and_then(|l| tip(l.death_time)) {
+                // Over about the way it faces: its own code drew it turned already.
+                let turn = 180.0 - posed.as_ref().map_or(entity.yaw, |p| p.body.1);
+                draw.rotate_about([0.0, 1.0, 0.0], turn, [0.0; 3]);
+                draw.rotate_about([0.0, 0.0, 1.0], tip, [0.0; 3]);
+                draw.rotate_about([0.0, 1.0, 0.0], -turn, [0.0; 3]);
+            }
+            super::drawn::draw_all(draw, before, now, entity.partial.clamp(0.0, 1.0), |tint| tinted(tint, hurt));
+            draw.pop();
+            return Ok(());
+        }
         let Some((base, default_texture)) = models().get(&self.0) else {
             return Ok(());
         };
-        let posed = POSES.lock().ok().and_then(|g| g.as_ref().and_then(|p| p.get(&entity.id).cloned()));
         let mut model = base.clone();
         let t = entity.partial.clamp(0.0, 1.0);
         let living = entity.living;
@@ -319,9 +353,8 @@ impl mod_api::EntityRenderer for JavaModel {
         }
         draw.rotate_about([0.0, 1.0, 0.0], 180.0 - body, [0.0; 3]);
         if let Some(l) = living {
-            if l.death_time > 0.0 {
-                let tip = (((l.death_time - 1.0) / 20.0 * 1.6).max(0.0)).sqrt().min(1.0);
-                draw.rotate_about([0.0, 0.0, 1.0], tip * 90.0, [0.0; 3]);
+            if let Some(tip) = tip(l.death_time) {
+                draw.rotate_about([0.0, 0.0, 1.0], tip, [0.0; 3]);
             }
         }
         draw.scale([-1.0, -1.0, 1.0]);

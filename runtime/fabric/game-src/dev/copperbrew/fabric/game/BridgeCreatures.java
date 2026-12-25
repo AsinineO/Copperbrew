@@ -20,9 +20,10 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
 
 /**
- * The mods' creatures (their living entity types). Horizon has a body for each one, a copy of a
- * vanilla mob with its own AI switched off; the creature's own code runs here, on a twin of the
- * mod's class, and decides where the body goes, what it does and when it dies.
+ * The mods' entities: creatures, and what is not alive (a thrown spell, a machine's moving part, a
+ * vehicle). Horizon has a body for each one, a copy of a vanilla mob with its own AI switched off;
+ * the entity's own code runs here, on a twin of the mod's class, and decides where the body goes,
+ * what it does and when it dies.
  */
 public final class BridgeCreatures {
     private BridgeCreatures() {
@@ -32,7 +33,7 @@ public final class BridgeCreatures {
     private static int debugged;
 
     /** The twins, by UUID (the body's in Horizon), and the Horizon entity id each body has. */
-    private static final Map<UUID, LivingEntity> TWINS = new HashMap<>();
+    private static final Map<UUID, Entity> TWINS = new HashMap<>();
     private static final Map<UUID, Integer> BODIES = new HashMap<>();
     private static final Map<UUID, String> DIMENSION = new HashMap<>();
 
@@ -87,24 +88,23 @@ public final class BridgeCreatures {
     }
 
     /**
-     * An entity of a creature type Horizon has a body for, added by the mods' code (a spawner, a
-     * boss's minions): it is the twin of the body Horizon summons with its UUID.
+     * A mod's entity added by the mods' code (a boss's minions, a spell cast): it is the twin of the
+     * body Horizon summons with its UUID. One of a vanilla class (a mod's boat) is Horizon's own.
      */
-    static boolean adopt(Entity entity) {
-        if (entity instanceof LivingEntity living && !"minecraft".equals(
-                BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getNamespace())
-                && DefaultAttributes.hasSupplier(entity.getType())) {
+    static boolean adopt(Entity entity, net.minecraft.world.level.Level level) {
+        if (!"minecraft".equals(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getNamespace())
+                && (entity instanceof LivingEntity || BridgeEntities.vanillaOf(entity, level) == null)) {
             if (!hasId(entity)) {
                 entity.setId(entity.level().getNextEntityId());
             }
-            TWINS.put(entity.getUUID(), living);
+            TWINS.put(entity.getUUID(), entity);
             return true;
         }
         return false;
     }
 
     /** The mod creature whose body in Horizon has this entity id, or null. */
-    static LivingEntity twin(int body) {
+    static Entity twin(int body) {
         for (var e : BODIES.entrySet()) {
             if (e.getValue() == body) {
                 return TWINS.get(e.getKey());
@@ -129,22 +129,22 @@ public final class BridgeCreatures {
             BODIES.remove(uuid);
             DIMENSION.remove(uuid);
         }
-        List<LivingEntity> ticking = new ArrayList<>();
+        List<Entity> ticking = new ArrayList<>();
         for (JsonElement e : request.getAsJsonArray("creatures")) {
             JsonObject c = e.getAsJsonObject();
             UUID uuid = UUID.fromString(c.get("uuid").getAsString());
-            LivingEntity twin = TWINS.get(uuid);
+            Entity twin = TWINS.get(uuid);
             JsonArray pos = c.getAsJsonArray("pos");
             double x = pos.get(0).getAsDouble(), y = pos.get(1).getAsDouble(), z = pos.get(2).getAsDouble();
             if (twin == null) {
                 var type = BuiltInRegistries.ENTITY_TYPE.getValue(net.minecraft.resources.Identifier.parse(c.get("type").getAsString()));
                 boolean fresh = c.get("fresh").getAsBoolean();
                 Entity made = type.create(level, fresh ? EntitySpawnReason.NATURAL : EntitySpawnReason.LOAD);
-                if (!(made instanceof LivingEntity living)) {
+                if (made == null) {
                     bridge.problem("creature " + c.get("type").getAsString() + " could not be made");
                     continue;
                 }
-                twin = living;
+                twin = made;
                 if (c.has("saved") && !fresh) {
                     // The twin as it was saved with its body: its health, gear, goals' state.
                     try {
@@ -176,8 +176,8 @@ public final class BridgeCreatures {
         }
         for (JsonElement h : request.getAsJsonArray("hurts")) {
             JsonObject hit = h.getAsJsonObject();
-            LivingEntity twin = TWINS.get(UUID.fromString(hit.get("uuid").getAsString()));
-            if (twin == null || twin.isDeadOrDying()) {
+            Entity twin = TWINS.get(UUID.fromString(hit.get("uuid").getAsString()));
+            if (twin == null || dying(twin)) {
                 continue;
             }
             Entity attacker = hit.has("attacker") && !hit.get("attacker").isJsonNull()
@@ -189,12 +189,16 @@ public final class BridgeCreatures {
             }
         }
         JsonArray out = new JsonArray();
-        for (LivingEntity twin : ticking) {
+        for (Entity twin : ticking) {
             if (!twin.isRemoved()) {
                 try {
                     twin.setOldPosAndRot();
                     twin.tickCount++;
-                    twin.tick();
+                    if (twin.isPassenger()) {
+                        twin.rideTick();
+                    } else {
+                        twin.tick();
+                    }
                 } catch (RuntimeException | LinkageError ex) {
                     bridge.problem(ex);
                 }
@@ -214,25 +218,27 @@ public final class BridgeCreatures {
             r.add("pos", at);
             r.addProperty("yaw", twin.getYRot());
             r.addProperty("pitch", twin.getXRot());
-            r.addProperty("head", twin.getYHeadRot());
-            r.addProperty("health", twin.getHealth());
+            r.addProperty("head", twin instanceof LivingEntity ? twin.getYHeadRot() : twin.getYRot());
+            if (twin instanceof LivingEntity living) {
+                r.addProperty("health", living.getHealth());
+            }
             BridgeModels.pose(twin, r);
             for (String note; (note = BridgeModels.NOTES.poll()) != null; ) {
                 bridge.problem(note);
             }
             // Every 100 ticks (spread over the twins), its save goes with its body.
-            if ((twin.tickCount + twin.getId()) % 100 == 0 && !twin.isRemoved() && !twin.isDeadOrDying()) {
+            if ((twin.tickCount + twin.getId()) % 100 == 0 && !twin.isRemoved() && !dying(twin)) {
                 String saved = save(twin, level);
                 if (saved != null) {
                     r.addProperty("saved", saved);
                 }
             }
-            if (twin.isDeadOrDying()) {
+            if (dying(twin)) {
                 r.addProperty("dead", true);
             } else if (twin.isRemoved()) {
                 r.addProperty("gone", true);
             }
-            if (twin.isRemoved() || twin.isDeadOrDying()) {
+            if (twin.isRemoved() || dying(twin)) {
                 TWINS.remove(twin.getUUID());
                 BODIES.remove(twin.getUUID());
                 DIMENSION.remove(twin.getUUID());
@@ -242,13 +248,17 @@ public final class BridgeCreatures {
         done.add("creatures", out);
     }
 
+    private static boolean dying(Entity twin) {
+        return twin instanceof LivingEntity living && living.isDeadOrDying();
+    }
+
     /** The players of the dimension about to tick (none between ticks). */
     static void enter(List<BridgePlayer> inDimension) {
         players = inDimension;
     }
 
     /** The twin's save ({@code Entity.saveWithoutId}), as base64 NBT. */
-    private static String save(LivingEntity twin, BridgeLevel level) {
+    private static String save(Entity twin, BridgeLevel level) {
         try {
             var out = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
                     net.minecraft.util.ProblemReporter.DISCARDING, level.registryAccess());
@@ -279,12 +289,12 @@ public final class BridgeCreatures {
         return new net.minecraft.world.damagesource.DamageSource(holder, attacker);
     }
 
-    /** The mods' living entity types, for the export: size, category and base attributes. */
+    /** The mods' entity types, for the export: size, category and, of the living, base attributes. */
     public static JsonArray describe(List<String> warnings) {
         JsonArray out = new JsonArray();
         for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
             var id = BuiltInRegistries.ENTITY_TYPE.getKey(type);
-            if (id.getNamespace().equals("minecraft") || !DefaultAttributes.hasSupplier(type)) {
+            if (id.getNamespace().equals("minecraft")) {
                 continue;
             }
             try {
@@ -295,6 +305,11 @@ public final class BridgeCreatures {
                 d.addProperty("height", type.getHeight());
                 d.addProperty("fire_immune", type.fireImmune());
                 d.addProperty("summonable", type.canSummon());
+                d.addProperty("living", DefaultAttributes.hasSupplier(type));
+                if (!DefaultAttributes.hasSupplier(type)) {
+                    out.add(d);
+                    continue;
+                }
                 @SuppressWarnings("unchecked")
                 AttributeSupplier attributes = DefaultAttributes.getSupplier((EntityType<? extends LivingEntity>) type);
                 JsonObject values = new JsonObject();

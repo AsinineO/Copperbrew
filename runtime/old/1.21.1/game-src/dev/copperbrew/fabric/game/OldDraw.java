@@ -1,7 +1,6 @@
 package dev.copperbrew.fabric.game;
 
 import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import java.lang.reflect.Field;
@@ -234,59 +233,12 @@ final class OldDraw implements MultiBufferSource {
         return new Quad(sprite(quad.getSprite().contents().name()), at, uv, -1, false);
     }
 
-    /** The faces as the ops Horizon draws a block entity by. */
+    /** The faces as the ops Horizon draws a block entity or an entity by. */
     JsonArray ops() {
         JsonArray ops = new JsonArray();
         for (Quad quad : quads()) {
-            float u0 = Float.MAX_VALUE, u1 = -Float.MAX_VALUE, v0 = Float.MAX_VALUE, v1 = -Float.MAX_VALUE;
-            for (int i = 0; i < 8; i += 2) {
-                u0 = Math.min(u0, quad.uv[i]);
-                u1 = Math.max(u1, quad.uv[i]);
-                v0 = Math.min(v0, quad.uv[i + 1]);
-                v1 = Math.max(v1, quad.uv[i + 1]);
-            }
-            int start = 0; // the corner with the texture's top left comes first
-            float best = Float.MAX_VALUE;
-            for (int i = 0; i < 4; i++) {
-                float du = quad.uv[i * 2] - u0;
-                float dv = quad.uv[i * 2 + 1] - v0;
-                if (du * du + dv * dv < best) {
-                    best = du * du + dv * dv;
-                    start = i;
-                }
-            }
-            JsonObject op = new JsonObject();
-            op.addProperty("t", "quad");
-            op.addProperty("sprite", quad.sprite);
-            op.add("c", corners(quad.at, start, 1));
-            if (quad.twoSided) {
-                op.add("back", corners(quad.at, start, 3));
-            }
-            JsonArray uv = new JsonArray();
-            for (float edge : new float[] {u0, v0, u1, v1}) {
-                uv.add(edge * 16);
-            }
-            op.add("uv", uv);
-            JsonArray each = new JsonArray();
-            for (float f : quad.uv) {
-                each.add(f * 16);
-            }
-            op.add("uvs", each);
-            op.addProperty("tint", quad.color & 0xFFFFFF);
-            op.addProperty("alpha", quad.color >>> 24);
-            ops.add(op);
+            Faces.add(ops, quad.sprite, quad.at, quad.uv, quad.color, quad.twoSided);
         }
         return ops;
-    }
-
-    private static JsonArray corners(float[] at, int start, int step) {
-        JsonArray out = new JsonArray();
-        for (int k = 0; k < 4; k++) {
-            int corner = (start + k * step) % 4;
-            for (int i = 0; i < 3; i++) {
-                out.add(at[corner * 3 + i]);
-            }
-        }
-        return out;
     }
 }

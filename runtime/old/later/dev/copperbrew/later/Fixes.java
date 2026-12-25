@@ -44,6 +44,25 @@ public final class Fixes {
         return fixed(type(type), new Dynamic<>(JsonOps.INSTANCE, value), from).toString();
     }
 
+    /** For a game whose Java is too old to load this: a line of name, type, version and text (tabs between) asks, one line answers. */
+    public static void main(String[] args) throws Exception {
+        var in = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
+        var out = new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), false, java.nio.charset.StandardCharsets.UTF_8);
+        System.setOut(System.err);
+        for (String line; (line = in.readLine()) != null; ) {
+            String[] ask = line.split("\t", 4);
+            String answer;
+            try {
+                String text = ask[3].translateEscapes();
+                answer = "+" + (ask[0].equals("snbt") ? snbt(ask[1], text, Integer.parseInt(ask[2])) : json(ask[1], text, Integer.parseInt(ask[2])));
+            } catch (Exception | LinkageError e) {
+                answer = "-" + e;
+            }
+            out.print(answer.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r") + "\n");
+            out.flush();
+        }
+    }
+
     private static DSL.TypeReference type(String name) {
         return switch (name) {
             case "ITEM_STACK" -> References.ITEM_STACK;

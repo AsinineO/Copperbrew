@@ -15,8 +15,9 @@ import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.LivingEntity;
+
 import net.minecraft.world.level.block.state.BlockState;
 
 /** Creatures and blocks as Minecraft 1.21.1's client, running unseen, made and draws them. */
@@ -26,10 +27,14 @@ final class OldModels {
 
     /** The renderer the client made for a creature type, if it draws one model. */
     static LivingEntityRenderer<?, ?> renderer(EntityType<?> type) {
+        return any(type) instanceof LivingEntityRenderer<?, ?> living && root(living.getModel()) != null ? living : null;
+    }
+
+    /** The renderer the client made for an entity type. */
+    static Object any(EntityType<?> type) {
         try {
-            var all = (Map<?, ?>) OldDraw.find(Minecraft.getInstance().getEntityRenderDispatcher().getClass(),
-                    Minecraft.getInstance().getEntityRenderDispatcher(), "renderers");
-            return all.get(type) instanceof LivingEntityRenderer<?, ?> living && root(living.getModel()) != null ? living : null;
+            return ((Map<?, ?>) OldDraw.find(Minecraft.getInstance().getEntityRenderDispatcher().getClass(),
+                    Minecraft.getInstance().getEntityRenderDispatcher(), "renderers")).get(type);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
@@ -59,10 +64,22 @@ final class OldModels {
         return new ModelPart(List.of(), parts);
     }
 
-    /** Draws the creature with its own renderer, into nothing: that leaves its model posed for this tick. */
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    static void pose(LivingEntityRenderer renderer, LivingEntity twin) {
-        renderer.render(twin, twin.getYRot(), 1f, new PoseStack(), new OldDraw(), 0xF000F0);
+    /** What an entity's renderer draws now, as ops, in blocks from its place; null if it failed. */
+    static synchronized JsonArray draw(Entity entity) {
+        OldDraw out = new OldDraw();
+        try {
+            var all = Minecraft.getInstance().getEntityRenderDispatcher();
+            all.overrideCameraOrientation(BridgeModels.camera(entity));
+            var renderer = all.getRenderer(entity);
+            var offset = renderer.getRenderOffset(entity, 1f);
+            PoseStack pose = new PoseStack();
+            pose.translate(offset.x, offset.y, offset.z);
+            renderer.render(entity, entity.getYRot(), 1f, pose, out, 0xF000F0);
+        } catch (RuntimeException | LinkageError e) {
+            failed("entity " + net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()), e);
+            return null;
+        }
+        return out.ops();
     }
 
     /** Every face of a block's model with nothing around it, the side it is hidden from and its tint. */

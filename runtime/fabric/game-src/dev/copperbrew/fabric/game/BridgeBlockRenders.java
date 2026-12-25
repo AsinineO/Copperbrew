@@ -10,9 +10,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
@@ -139,7 +141,6 @@ final class BridgeBlockRenders {
     }
 
     private static final Set<String> DRAWN_ONCE = new HashSet<>();
-    private static final ThreadLocal<Boolean> TWO_SIDED = ThreadLocal.withInitial(() -> false);
     private static final ThreadLocal<Set<String>> CALLS = ThreadLocal.withInitial(HashSet::new);
 
     /**
@@ -162,7 +163,70 @@ final class BridgeBlockRenders {
         return ItemDisplayContext.FIXED;
     }
 
-    /** The collector the renderers submit to: custom geometry and items are recorded, the rest left out. */
+    /** Records what {@code draw} draws with {@code type}: on the file {@code texture}, or on sprites for null. */
+    private static void faces(JsonArray ops, String texture, RenderType type, java.util.function.Consumer<VertexConsumer> draw) {
+        boolean twoSided = false;
+        try {
+            twoSided = !type.pipeline().isCull();
+        } catch (RuntimeException | LinkageError e) {
+            // Culled, as most are.
+        }
+        Vertices out = new Vertices(ops, texture, twoSided);
+        draw.accept(out);
+        out.close();
+    }
+
+    /** Whether the render type draws from an atlas (whose sprites say which texture a face has). */
+    private static boolean atlas(RenderType type) {
+        String texture = BridgeModels.textureOf(type);
+        return texture == null || texture.contains(":atlas/");
+    }
+
+    private static void blockQuads(net.minecraft.client.renderer.block.dispatch.BlockStateModelPart part, PoseStack pose,
+            int[] tints, VertexConsumer out) {
+        for (int side = 0; side <= 6; side++) {
+            for (var quad : part.getQuads(side == 6 ? null : net.minecraft.core.Direction.values()[side])) {
+                int tint = quad.materialInfo().tintIndex();
+                int color = tints != null && tint >= 0 && tint < tints.length ? tints[tint] | 0xFF000000 : -1;
+                for (int i = 0; i < 4; i++) {
+                    long uv = quad.packedUV(i);
+                    out.addVertex(pose.last(), quad.position(i)).setColor(color)
+                            .setUv(net.minecraft.client.model.geom.builders.UVPair.unpackU(uv), net.minecraft.client.model.geom.builders.UVPair.unpackV(uv));
+                }
+            }
+        }
+    }
+
+    /** What an entity's renderer draws now, in blocks from its place; null if it has none or it failed. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static synchronized JsonArray drawEntity(net.minecraft.world.entity.Entity entity) {
+        JsonArray ops = new JsonArray();
+        try {
+            var renderer = BridgeModels.entityRenderer(entity.getType());
+            if (renderer == null) {
+                return null;
+            }
+            var state = (net.minecraft.client.renderer.entity.state.EntityRenderState) ((net.minecraft.client.renderer.entity.EntityRenderer) renderer)
+                    .createRenderState(entity, 1f);
+            var offset = ((net.minecraft.client.renderer.entity.EntityRenderer) renderer).getRenderOffset(state);
+            PoseStack pose = new PoseStack();
+            pose.translate(offset.x, offset.y, offset.z);
+            var camera = new net.minecraft.client.renderer.state.level.CameraRenderState();
+            camera.orientation = BridgeModels.camera(entity);
+            recording(ops, () -> ((net.minecraft.client.renderer.entity.EntityRenderer) renderer).submit(state, pose, collector(ops), camera));
+            CALLS.get().clear();
+        } catch (RuntimeException | LinkageError e) {
+            if (FAILED.add(entity.getType() + " " + e)) {
+                BridgeModels.note(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()) + " could not be drawn: " + e
+                        + (e.getStackTrace().length > 0 ? " at " + e.getStackTrace()[0] : ""));
+            }
+            return null;
+        }
+        return ops;
+    }
+
+    /** The collector the renderers submit to: geometry, models, block models and items are recorded, the rest left out. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
     private static SubmitNodeCollector collector(JsonArray ops) {
         InvocationHandler handler = new InvocationHandler() {
             @Override
@@ -173,20 +237,30 @@ final class BridgeBlockRenders {
                         return proxy;
                     }
                     case "submitCustomGeometry" -> {
-                        PoseStack pose = (PoseStack) args[0];
                         var renderer = (SubmitNodeCollector.CustomGeometryRenderer) args[2];
-                        boolean twoSided = false;
-                        try {
-                            twoSided = !((net.minecraft.client.renderer.rendertype.RenderType) args[1]).pipeline().isCull();
-                        } catch (RuntimeException | LinkageError e) {
-                            // Culled, as most are.
+                        var type = (RenderType) args[1];
+                        faces(ops, atlas(type) ? null : BridgeModels.textureOf(type), type,
+                                out -> renderer.render(((PoseStack) args[0]).last(), out));
+                        return null;
+                    }
+                    case "submitModel" -> {
+                        if (method.isDefault()) { // it comes back in the form with a render type and a place on the texture
+                            return InvocationHandler.invokeDefault(proxy, method, args);
                         }
-                        TWO_SIDED.set(twoSided);
-                        try {
-                            renderer.render(pose.last(), vertices(ops));
-                        } finally {
-                            TWO_SIDED.set(false);
-                        }
+                        var model = (net.minecraft.client.model.Model) args[0];
+                        var type = (RenderType) args[3];
+                        var place = (net.minecraft.client.renderer.texture.UvMapping) args[7];
+                        model.setupAnim(args[1]);
+                        faces(ops, place != null ? null : BridgeModels.textureOf(type), type, out -> model.renderToBuffer(
+                                (PoseStack) args[2], place != null ? place.wrap(out) : out, (Integer) args[4], (Integer) args[5], (Integer) args[6]));
+                        return null;
+                    }
+                    case "submitBlockModel" -> {
+                        faces(ops, null, (RenderType) args[1], out -> {
+                            for (var part : (List<net.minecraft.client.renderer.block.dispatch.BlockStateModelPart>) args[2]) {
+                                blockQuads(part, (PoseStack) args[0], (int[]) args[3], out);
+                            }
+                        });
                         return null;
                     }
                     case "submitItem" -> {
@@ -214,187 +288,112 @@ final class BridgeBlockRenders {
                 new Class<?>[] {SubmitNodeCollector.class}, handler);
     }
 
-    /** A vertex consumer gathering quads: every fourth vertex closes one. */
-    private static VertexConsumer vertices(JsonArray ops) {
-        float[][] quad = new float[4][5];
-        int[] color = new int[4];
-        int[] at = {-1};
-        InvocationHandler handler = (proxy, method, args) -> {
-            switch (method.getName()) {
-                case "addVertex" -> {
-                    if (args != null && args.length == 3 && args[0] instanceof Float) {
-                        if (at[0] == 3) {
-                            emit(ops, quad, color);
-                            at[0] = -1;
-                        }
-                        at[0]++;
-                        quad[at[0]][0] = (Float) args[0];
-                        quad[at[0]][1] = (Float) args[1];
-                        quad[at[0]][2] = (Float) args[2];
-                        color[at[0]] = 0xFFFFFFFF;
-                        if (at[0] == 3) {
-                            // Closed once its attributes are set: by the next vertex or the end.
-                            pending(ops, quad, color, at);
-                        }
-                        return proxy;
-                    }
-                    if (args != null && args.length == 11) {
-                        // addVertex(x, y, z, color, u, v, overlay, light, nx, ny, nz)
-                        if (at[0] == 3) {
-                            emit(ops, quad, color);
-                            at[0] = -1;
-                        }
-                        at[0]++;
-                        quad[at[0]][0] = (Float) args[0];
-                        quad[at[0]][1] = (Float) args[1];
-                        quad[at[0]][2] = (Float) args[2];
-                        color[at[0]] = (Integer) args[3];
-                        quad[at[0]][3] = (Float) args[4];
-                        quad[at[0]][4] = (Float) args[5];
-                        if (at[0] == 3) {
-                            emit(ops, quad, color);
-                            at[0] = -1;
-                        }
-                        return null;
-                    }
-                    return InvocationHandler.invokeDefault(proxy, method, args);
-                }
-                case "setColor" -> {
-                    if (at[0] >= 0) {
-                        if (args.length == 1) {
-                            color[at[0]] = (Integer) args[0];
-                        } else if (args[0] instanceof Integer) {
-                            color[at[0]] = ((Integer) args[3] & 255) << 24 | ((Integer) args[0] & 255) << 16
-                                    | ((Integer) args[1] & 255) << 8 | ((Integer) args[2] & 255);
-                        } else {
-                            return InvocationHandler.invokeDefault(proxy, method, args);
-                        }
-                    }
-                    return proxy;
-                }
-                case "setUv" -> {
-                    if (at[0] >= 0) {
-                        quad[at[0]][3] = (Float) args[0];
-                        quad[at[0]][4] = (Float) args[1];
-                        if (at[0] == 3) {
-                            pending(ops, quad, color, at);
-                        }
-                    }
-                    return proxy;
-                }
-                case "hashCode" -> {
-                    return System.identityHashCode(proxy);
-                }
-                case "equals" -> {
-                    return proxy == args[0];
-                }
-                case "toString" -> {
-                    return "Copperbrew's recording vertices";
-                }
-                default -> {
-                    if (method.isDefault()) {
-                        return InvocationHandler.invokeDefault(proxy, method, args);
-                    }
-                    return method.getReturnType() == VertexConsumer.class ? proxy : null;
-                }
-            }
-        };
-        return (VertexConsumer) Proxy.newProxyInstance(VertexConsumer.class.getClassLoader(),
-                new Class<?>[] {VertexConsumer.class}, handler);
-    }
-
     /**
-     * The fourth vertex has its place: the quad is written now and rewritten as its colour and
-     * texture coordinates arrive (the last op is replaced), so a quad is never lost at the end.
+     * Gathers faces of four vertices. Their texture is {@code texture} (a whole file, places on it 0
+     * to 1), or for null the stand-in sprite their places lie on ({@link BridgeAtlas}).
      */
-    private static void pending(JsonArray ops, float[][] quad, int[] color, int[] at) {
-        if (!ops.isEmpty() && ops.get(ops.size() - 1).getAsJsonObject().has("open")) {
-            ops.remove(ops.size() - 1);
-        }
-        JsonObject op = quadOp(quad, color);
-        if (op != null) {
-            op.addProperty("open", true);
-            ops.add(op);
-        }
-    }
+    private static final class Vertices implements VertexConsumer {
+        private final JsonArray ops;
+        private final String texture;
+        private final boolean twoSided;
+        private final float[] at = new float[12];
+        private final float[] uv = new float[8];
+        private int color;
+        private int corner = -1;
 
-    private static void emit(JsonArray ops, float[][] quad, int[] color) {
-        if (!ops.isEmpty() && ops.get(ops.size() - 1).getAsJsonObject().has("open")) {
-            ops.remove(ops.size() - 1);
+        Vertices(JsonArray ops, String texture, boolean twoSided) {
+            this.ops = ops;
+            this.texture = texture;
+            this.twoSided = twoSided;
         }
-        JsonObject op = quadOp(quad, color);
-        if (op != null) {
-            ops.add(op);
-        }
-    }
 
-    /** A quad of one sprite: its corners in blocks, its texture rectangle in texels (16 a side). */
-    private static JsonObject quadOp(float[][] quad, int[] color) {
-        float u = (quad[0][3] + quad[1][3] + quad[2][3] + quad[3][3]) / 4f;
-        var sprite = BridgeAtlas.spriteAt(u);
-        if (sprite == null) {
-            return null;
-        }
-        int index = (int) Math.floor(u);
-        float frame = sprite.getV1() > 0 ? sprite.getV1() : 1f;
-        float u0 = Float.MAX_VALUE, u1 = -Float.MAX_VALUE, v0 = Float.MAX_VALUE, v1 = -Float.MAX_VALUE;
-        for (float[] v : quad) {
-            u0 = Math.min(u0, v[3] - index);
-            u1 = Math.max(u1, v[3] - index);
-            v0 = Math.min(v0, v[4] / frame);
-            v1 = Math.max(v1, v[4] / frame);
-        }
-        JsonObject op = new JsonObject();
-        op.addProperty("t", "quad");
-        op.addProperty("sprite", horizonSprite(sprite.contents().name()));
-        // Horizon maps the rectangle's (u0, v0) corner onto the first corner: start there, keeping
-        // the quad's winding (which way it faces).
-        int start = 0;
-        float best = Float.MAX_VALUE;
-        for (int i = 0; i < 4; i++) {
-            float du = quad[i][3] - index - u0;
-            float dv = quad[i][4] / frame - v0;
-            if (du * du + dv * dv < best) {
-                best = du * du + dv * dv;
-                start = i;
+        @Override
+        public VertexConsumer addVertex(float x, float y, float z) {
+            if (corner == 3) {
+                close();
             }
-        }
-        JsonArray corners = new JsonArray();
-        for (int k = 0; k < 4; k++) {
-            float[] v = quad[(start + k) % 4];
-            corners.add(v[0]);
-            corners.add(v[1]);
-            corners.add(v[2]);
-        }
-        op.add("c", corners);
-        if (TWO_SIDED.get()) {
-            // Drawn without culling in Java: Horizon culls, so the back is a quad of its own.
-            JsonArray back = new JsonArray();
-            for (int k = 0; k < 4; k++) {
-                float[] v = quad[(start + 4 - k) % 4];
-                back.add(v[0]);
-                back.add(v[1]);
-                back.add(v[2]);
+            corner++;
+            at[corner * 3] = x;
+            at[corner * 3 + 1] = y;
+            at[corner * 3 + 2] = z;
+            if (corner == 0) {
+                color = -1;
             }
-            op.add("back", back);
+            return this;
         }
-        JsonArray uv = new JsonArray();
-        // Per corner texture coordinates, in texels: Horizon's quad takes one rectangle, so the
-        // corners' own order is sent too and the bridge maps the rectangle onto it.
-        uv.add(u0 * 16f);
-        uv.add(v0 * 16f);
-        uv.add(u1 * 16f);
-        uv.add(v1 * 16f);
-        op.add("uv", uv);
-        JsonArray each = new JsonArray();
-        for (float[] v : quad) {
-            each.add((v[3] - index) * 16f);
-            each.add(v[4] / frame * 16f);
+
+        @Override
+        public VertexConsumer setColor(int red, int green, int blue, int alpha) {
+            return setColor((alpha & 255) << 24 | (red & 255) << 16 | (green & 255) << 8 | blue & 255);
         }
-        op.add("uvs", each);
-        op.addProperty("tint", color[0] & 0xFFFFFF);
-        op.addProperty("alpha", (color[0] >>> 24) & 255);
-        return op;
+
+        @Override
+        public VertexConsumer setColor(int argb) {
+            if (corner == 0) {
+                color = argb;
+            }
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv(float u, float v) {
+            if (corner >= 0) {
+                uv[corner * 2] = u;
+                uv[corner * 2 + 1] = v;
+            }
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv1(int u, int v) {
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv2(int u, int v) {
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv3(float u, float v) {
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setNormal(float x, float y, float z) {
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setLineWidth(float width) {
+            return this;
+        }
+
+        /** The last vertex has no end of its own: its face is done when the next begins, or at the very end. */
+        void close() {
+            boolean whole = corner == 3 && (color >>> 24) != 0;
+            corner = -1;
+            if (!whole) {
+                return;
+            }
+            if (texture != null) {
+                Faces.add(ops, texture, at, uv, color, twoSided);
+                return;
+            }
+            float middle = (uv[0] + uv[2] + uv[4] + uv[6]) / 4f;
+            var sprite = BridgeAtlas.spriteAt(middle);
+            if (sprite == null) {
+                return;
+            }
+            int index = (int) Math.floor(middle);
+            float frame = sprite.getV1() > 0 ? sprite.getV1() : 1f;
+            float[] own = uv.clone();
+            for (int i = 0; i < 8; i += 2) {
+                own[i] -= index;
+                own[i + 1] /= frame;
+            }
+            Faces.add(ops, horizonSprite(sprite.contents().name()), at, own, color, twoSided);
+        }
     }
 
     /** A texture's name as Horizon names sprites (vanilla's without {@code minecraft:}). */

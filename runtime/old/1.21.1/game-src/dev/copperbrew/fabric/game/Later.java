@@ -29,20 +29,37 @@ import net.minecraft.world.level.block.state.BlockState;
  */
 final class Later {
     private static final int FROM = net.minecraft.SharedConstants.getCurrentVersion().getDataVersion().getVersion();
-    private static final MethodHandle SNBT;
-    private static final MethodHandle JSON;
+    private static final Fix SNBT;
+    private static final Fix JSON;
+
+    private interface Fix {
+        String of(String type, String value) throws Throwable;
+    }
 
     static {
+        String path = System.getProperty("copperbrew.later");
+        String newer = System.getProperty("copperbrew.later.java");
         try {
-            List<URL> urls = new ArrayList<>();
-            for (String path : System.getProperty("copperbrew.later").split(File.pathSeparator)) {
-                urls.add(new File(path).toURI().toURL());
+            if (newer != null) { // this game's own Java is too old for 26.3's classes: they run beside it
+                Process beside = new ProcessBuilder(newer, "-Xmx512m", "-cp", path, "dev.copperbrew.later.Fixes")
+                        .redirectError(ProcessBuilder.Redirect.INHERIT).start(); // ends when this game does, with its input
+                var in = new java.io.BufferedReader(new java.io.InputStreamReader(beside.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
+                var out = new java.io.OutputStreamWriter(beside.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8);
+                SNBT = (type, value) -> ask(in, out, "snbt", type, value);
+                JSON = (type, value) -> ask(in, out, "json", type, value);
+            } else {
+                List<URL> urls = new ArrayList<>();
+                for (String jar : path.split(File.pathSeparator)) {
+                    urls.add(new File(jar).toURI().toURL());
+                }
+                Class<?> fixes = new URLClassLoader(urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader())
+                        .loadClass("dev.copperbrew.later.Fixes");
+                MethodType type = MethodType.methodType(String.class, String.class, String.class, int.class);
+                MethodHandle snbt = MethodHandles.publicLookup().findStatic(fixes, "snbt", type);
+                MethodHandle json = MethodHandles.publicLookup().findStatic(fixes, "json", type);
+                SNBT = (kind, value) -> (String) snbt.invokeExact(kind, value, FROM);
+                JSON = (kind, value) -> (String) json.invokeExact(kind, value, FROM);
             }
-            Class<?> fixes = new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader())
-                    .loadClass("dev.copperbrew.later.Fixes");
-            MethodType type = MethodType.methodType(String.class, String.class, String.class, int.class);
-            SNBT = MethodHandles.publicLookup().findStatic(fixes, "snbt", type);
-            JSON = MethodHandles.publicLookup().findStatic(fixes, "json", type);
         } catch (Exception e) {
             throw new ExceptionInInitializerError(e);
         }
@@ -51,9 +68,27 @@ final class Later {
     private Later() {
     }
 
-    private static String fix(MethodHandle how, String type, String value) {
+    private static String ask(java.io.BufferedReader in, java.io.Writer out, String what, String type, String value) throws java.io.IOException {
+        String line;
+        synchronized (in) {
+            out.write(what + "\t" + type + "\t" + FROM + "\t" + value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r") + "\n");
+            out.flush();
+            line = in.readLine();
+        }
+        if (line == null || line.startsWith("-")) {
+            throw new java.io.IOException(line == null ? "the converter stopped" : line.substring(1));
+        }
+        StringBuilder answer = new StringBuilder();
+        for (int i = 1; i < line.length(); i++) {
+            char c = line.charAt(i);
+            answer.append(c != '\\' ? c : (c = line.charAt(++i)) == 'n' ? '\n' : c == 'r' ? '\r' : c);
+        }
+        return answer.toString();
+    }
+
+    private static String fix(Fix how, String type, String value) {
         try {
-            return (String) how.invokeExact(type, value, FROM);
+            return how.of(type, value);
         } catch (Throwable e) {
             System.err.println("Copperbrew: " + value + " stays as it is: " + e);
             return value;

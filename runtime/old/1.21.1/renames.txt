@@ -26,6 +26,8 @@ new (net\.minecraft\.world\.level\.storage\.PrimaryLevelData\((?:[^;]*?|settings
 [BridgeChunk.java]
 "structureReferences" => "structuresRefences"
 [BridgeServer.java]
+^        set\(server, "worldGenSettings"(?:.*\n){2} =>
+^            // The tags are loaded \(NeoForge(?:.*\n)*?.*TagsUpdatedEvent failed.*\n            \} =>
 getStructureTemplateManager => getStructureManager
 ^    @Override\n(    public DimensionDataStorage getDataStorage) => \1
 ^    @Override\n(    public boolean forceGameMode) => \1
@@ -50,7 +52,7 @@ sequences\.get\(id, 0L\) => sequences.get(id)
 ^                // The recipe types the mods asked to send(?:.*\n)*?.*getRecipeManager\(\)\)\); =>
 [BridgeLevel.java]
 import net.minecraft.world.level.redstone.Orientation; =>
-super\(null, null, null, null, null, null, false, 0L, null, false\); => super(null, null, null, null, null, null, null, false, 0L, null, false, null);
+(LevelStem\.OVERWORLD\)), false, 0L, java\.util\.List\.of\(\), false\); => \1, null, false, 0L, java.util.List.of(), false, null);
 server\.weather\(isRaining\(\), isThundering\(\)\);(?:.*\n)*?        environmentAttributes\(\)\.invalidateTickCache\(\); => data.setRaining(isRaining());\n        data.setThundering(isThundering());\n        data.setDayTime(request.get("day_time").getAsLong());
 drop environmentAttributes
 drop ATTRIBUTES
@@ -232,13 +234,13 @@ drop renderer
 drop context
 put draw => static JsonArray draw(BlockEntity entity) {\n        return OldModels.draw(entity);\n    }
 drop DRAWN_ONCE
-drop TWO_SIDED
+drop drawEntity
 drop CALLS
+drop faces
+drop atlas
+drop blockQuads
 drop collector
-drop vertices
-drop pending
-drop emit
-drop quadOp
+drop Vertices
 drop horizonSprite
 drop RECORDING
 drop RecordingItems
@@ -260,10 +262,6 @@ initial\.([xyz])\(\) => initial.\1
 initial\.([xyz]Rot)\(\) => initial.\1
 initial\.[xyz]Scale\(\) => 1f
 ^    private static String texture\(LivingEntityRenderer renderer, net\.minecraft\.client\.renderer\.entity\.state\.LivingEntityRenderState state\) \{\n        if (?:.*\n)*?        \}\n =>     private static String texture(LivingEntityRenderer renderer, LivingEntity state) {\n
-^            var state = \(net(?:.*\n)*?            walk\(model\.root\(\), numbers\); =>             OldModels.pose(renderer, twin);\n            List<Float> numbers = new ArrayList<>();\n            walk(OldModels.root(renderer.getModel()), numbers);
-texture\(renderer, state\)\) => texture(renderer, twin))
-state\.bodyRot => twin.yBodyRot
-^            JsonArray layers = layers\((?:.*\n)*?.*out\.add\("layers", layers\);\n            \}\n =>
 drop dispatcher
 drop dispatcher
 drop models
@@ -272,10 +270,13 @@ drop StandInModels
 drop StandInBaker
 drop Dispatcher
 drop Preview
-drop NoHeldItems
+put pose => static void pose(net.minecraft.world.entity.Entity entity, JsonObject out) {\n        drawn(entity, OldModels.draw(entity), out);\n    }
+put entityRenderer => static Object entityRenderer(EntityType<?> type) {\n        return OldModels.any(type);\n    }
+drop ALL
+drop walk
+drop UNPOSED
 drop SHAPES_SENT
 drop LAYERS_FAILED
-drop LAYERS_SEEN
 drop LAYER_CALLS
 drop layers
 drop multipart
@@ -312,7 +313,7 @@ drop gui
 drop narrator
 put screenChanged => private Screen shown;
 final StandInMinecraft minecraft; => final Minecraft minecraft;
-put BridgeClient => private BridgeClient(Bridge bridge) throws ReflectiveOperationException {\n        this.bridge = bridge;\n        this.minecraft = Minecraft.getInstance(); // the real one, running unseen\n        this.font = minecraft.font;\n        this.listener = Allocate.instance(StandInListener.class);\n        this.clientLevel = Allocate.instance(StandInLevel.class);\n        listener.client = this;\n        var levelData = new ClientLevel.ClientLevelData(net.minecraft.world.Difficulty.NORMAL, false, false);\n        set(Level.class, clientLevel, "levelData", levelData);\n        set(Level.class, clientLevel, "isClientSide", true);\n        set(Level.class, clientLevel, "dimension", Level.OVERWORLD);\n        set(ClientLevel.class, clientLevel, "minecraft", minecraft);\n        set(ClientLevel.class, clientLevel, "clientLevelData", levelData);\n        set(ClientLevel.class, clientLevel, "connection", listener);\n        set(ClientLevel.class, clientLevel, "levelRenderer", Allocate.instance(StandInExtractor.class));\n        StandInChunks chunks = Allocate.instance(StandInChunks.class);\n        chunks.of = clientLevel;\n        set(ClientLevel.class, clientLevel, "chunkSource", chunks);\n        StandInSounds sounds = Allocate.instance(StandInSounds.class);\n        sounds.client = this;\n        set(Minecraft.class, minecraft, "soundManager", sounds);\n        StandInGameMode gameMode = Allocate.instance(StandInGameMode.class);\n        gameMode.client = this;\n        set(net.minecraft.client.multiplayer.MultiPlayerGameMode.class, gameMode, "minecraft", minecraft);\n        minecraft.gameMode = gameMode;\n        minecraft.level = clientLevel;\n        minecraft.screen = null;\n        setFabricAddon(listener);\n        Allocate.fill(clientLevel);\n        Allocate.fill(listener);\n        resize(width, height);\n        fireClientStarted();\n    }
+put BridgeClient => private BridgeClient(Bridge bridge) throws ReflectiveOperationException {\n        this.bridge = bridge;\n        this.minecraft = Minecraft.getInstance(); // the real one, running unseen\n        this.font = minecraft.font;\n        this.listener = Allocate.instance(StandInListener.class);\n        listener.client = this;\n        var levelData = new ClientLevel.ClientLevelData(net.minecraft.world.Difficulty.NORMAL, false, false);\n        levelData.setSpawn(net.minecraft.core.BlockPos.ZERO, 0f);\n        var levelRenderer = Allocate.instance(StandInExtractor.class);\n        StandInLevel made;\n        try {\n            made = new StandInLevel(listener, levelData, levelRenderer);\n        } catch (RuntimeException | LinkageError e) {\n            System.err.println("Copperbrew: the client's level was not constructed, a bare one is used: " + e);\n            e.printStackTrace();\n            made = Allocate.instance(StandInLevel.class);\n        }\n        this.clientLevel = made;\n        set(Level.class, clientLevel, "levelData", levelData);\n        set(Level.class, clientLevel, "isClientSide", true);\n        set(Level.class, clientLevel, "dimension", Level.OVERWORLD);\n        set(ClientLevel.class, clientLevel, "minecraft", minecraft);\n        set(ClientLevel.class, clientLevel, "clientLevelData", levelData);\n        set(ClientLevel.class, clientLevel, "connection", listener);\n        set(ClientLevel.class, clientLevel, "levelRenderer", levelRenderer);\n        StandInChunks chunks = Allocate.instance(StandInChunks.class);\n        chunks.of = clientLevel;\n        set(ClientLevel.class, clientLevel, "chunkSource", chunks);\n        StandInSounds sounds = Allocate.instance(StandInSounds.class);\n        sounds.client = this;\n        set(Minecraft.class, minecraft, "soundManager", sounds);\n        StandInGameMode gameMode = Allocate.instance(StandInGameMode.class);\n        gameMode.client = this;\n        set(net.minecraft.client.multiplayer.MultiPlayerGameMode.class, gameMode, "minecraft", minecraft);\n        minecraft.gameMode = gameMode;\n        minecraft.level = clientLevel;\n        minecraft.screen = null;\n        setFabricAddon(listener);\n        Allocate.fill(clientLevel, null);\n        Allocate.fill(listener, null);\n        resize(width, height);\n        fireClientStarted();\n    }
 drop finish
 drop models
 put create => static BridgeClient create(Bridge bridge) throws ReflectiveOperationException, IOException {\n        return early = new BridgeClient(bridge);\n    }
@@ -353,7 +354,7 @@ sound\.getIdentifier\(\) => sound.getLocation()
 ^            return net\.minecraft\.client\.sounds\.SoundEngine\.PlayResult\.NOT_STARTED;\n =>
 ^(            return client\.bridge\.server\(\)\.registryAccess\(\);\n        \})\n => \1\n\n        @Override\n        public net.minecraft.world.item.crafting.RecipeManager getRecipeManager() {\n            return client.bridge.server().getRecipeManager();\n        }\n
 put StandInExtractor => static class StandInExtractor extends net.minecraft.client.renderer.LevelRenderer {\n        @SuppressWarnings("unused")\n        private StandInExtractor() {\n            super(null, null, null, null);\n            throw new AssertionError("allocated, never constructed");\n        }\n\n        @Override\n        public void allChanged() {\n        }\n\n        @Override\n        public void blockChanged(net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState from,\n                net.minecraft.world.level.block.state.BlockState to, int flags) {\n        }\n\n        @Override\n        public void setBlockDirty(net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState from, net.minecraft.world.level.block.state.BlockState to) {\n        }\n\n        @Override\n        public void setBlocksDirty(int x0, int y0, int z0, int x1, int y1, int z1) {\n        }\n\n        @Override\n        public void setSectionDirtyWithNeighbors(int x, int y, int z) {\n        }\n\n        @Override\n        public void setSectionDirty(int x, int y, int z) {\n        }\n    }
-super\(null, null, null, null, 0, 0, null, false, 0, 0\) => super(null, null, null, null, 0, 0, null, null, false, 0)
+^        @SuppressWarnings\("unused"\)\n        private StandInLevel\(\) \{\n.*\n.*\n        \} =>         StandInLevel(StandInListener listener, ClientLevelData data, net.minecraft.client.renderer.LevelRenderer renderer) {\n            super(listener, data, Level.OVERWORLD, listener.registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.DIMENSION_TYPE)\n                    .getHolderOrThrow(net.minecraft.world.level.dimension.BuiltinDimensionTypes.OVERWORLD), 3, 3,\n                    () -> net.minecraft.util.profiling.InactiveProfiler.INSTANCE, renderer, false, 0L);\n        }
 ^        @Override\n        public net\.minecraft\.world\.attribute\.EnvironmentAttributeSystem(?:.*\n)*?        \}\n =>
 ^        private net\.minecraft\.client\.ClientClockManager clocks;\n        private long clocksAt;\n =>
 ^        @Override\n        public net\.minecraft\.client\.ClientClockManager(?:.*\n)*?        \}\n =>
@@ -386,3 +387,9 @@ componentDiff\(id, item\.components\(\), (.*)\); => Later.components(item, compo
 "template", (BuiltInRegistries\.(BLOCK|ITEM)\.getKey\(template\)\.toString\(\)) => "template", Later.name("\2", \1)
 "push_reaction", def\.getPistonPushReaction\(\)\.name\(\) => "push_reaction", switch (def.getPistonPushReaction()) { case NORMAL -> "PUSH_PULL"; case PUSH_ONLY -> "PUSH"; case DESTROY -> "POPPED"; case BLOCK -> "IMMOVEABLE"; case IGNORE -> "IGNORE_ENTITY"; }
 "render_shape", def\.getRenderShape\(\)\.name\(\) => "render_shape", "INVISIBLE"
+[BridgeClient.java]
+minecraft\.player = this\.player; => minecraft.player = this.player;\n        minecraft.cameraEntity = this.player;
+[BridgeLevel.java]
+Allocate\.fill\(level, null\); => level.data.setSpawn(net.minecraft.core.BlockPos.ZERO.above(64), 0f);\n        BridgeClient.set(Level.class, level, "profiler", (java.util.function.Supplier<net.minecraft.util.profiling.ProfilerFiller>) () -> net.minecraft.util.profiling.InactiveProfiler.INSTANCE);\n        Allocate.fill(level, null);
+[Bridge.java]
+entity\.interact\(player, hand, entity\.position\(\)\) => entity.interact(player, hand)

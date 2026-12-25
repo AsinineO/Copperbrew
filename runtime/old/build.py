@@ -24,11 +24,15 @@ HERE = Path(__file__).resolve().parent
 OLD = HERE.parent.parent.parent / "cache" / "old"
 # Each version's loader: its installer, the name of what that installs, and its launcher's name for a client.
 LOADERS = {"1.21.1": ("https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-installer.jar", "neoforge-21.1.268"),
-           "1.20.1": ("https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.4.32/forge-1.20.1-47.4.32-installer.jar", "1.20.1-forge-47.4.32")}
+           "1.20.1": ("https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.4.32/forge-1.20.1-47.4.32-installer.jar", "1.20.1-forge-47.4.32"),
+           "1.16.5": ("https://maven.minecraftforge.net/net/minecraftforge/forge/1.16.5-36.2.42/forge-1.16.5-36.2.42-installer.jar", "1.16.5-forge-36.2.42")}
 # A version made from another's sources, with rules and files of its own on top.
-BASED_ON = {"1.20.1": "1.21.1"}
-# The Java the classes are written for (all versions run on the newest).
-RELEASE = {"1.21.1": "21", "1.20.1": "21"}
+BASED_ON = {"1.20.1": "1.21.1", "1.16.5": "1.20.1"}
+# The Java the classes are written for. All versions run on the newest, but those here on Java 8, which
+# their mods were made for: our classes are rewritten for it.
+RELEASE = "21"
+JAVA_8 = {"1.16.5"}
+TOOLS = OLD / "tools"
 
 
 def tool(name):
@@ -44,6 +48,46 @@ def get(url, sha1=None):
     return data
 
 
+def fetched(url):
+    """A tool from its maker's Maven, kept."""
+    file = TOOLS / url.rsplit("/", 1)[1]
+    if not file.exists():
+        TOOLS.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(get(url, get(url + ".sha1").decode().strip()))
+    return file
+
+
+CENTRAL = "https://repo1.maven.org/maven2/"
+DOWNGRADER = CENTRAL + "xyz/wagyourtail/jvmdowngrader/"
+
+
+def java_8(jar, classpath):
+    """The jar's classes rewritten to run on Java 8."""
+    made = jar.with_name("new-" + jar.name)
+    jar.replace(made)
+    subprocess.run([tool("java"), "-jar", str(fetched(DOWNGRADER + "jvmdowngrader/2.0.1/jvmdowngrader-2.0.1-all.jar")), "-c", "52", "-l", "WARN",
+                    "downgrade", "-t", str(made), str(jar), "-cp", os.pathsep.join(map(str, classpath))], check=True)
+
+
+def runtime_8():
+    """Java 8 as Mojang gives it to players, for this computer."""
+    home = OLD / "java-8"
+    here = {"win32": "windows-x64", "darwin": "mac-os"}.get(sys.platform, "linux")
+    java = home / ("jre.bundle/Contents/Home/bin/java" if here == "mac-os" else "bin/java.exe" if here == "windows-x64" else "bin/java")
+    if not java.exists():
+        runtimes = json.loads(get("https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json"))
+        manifest = runtimes[here]["jre-legacy"][0]["manifest"]
+        files = json.loads(get(manifest["url"], manifest["sha1"]))["files"]
+        # The program itself last: with it the runtime is whole.
+        for name, file in sorted(files.items(), key=lambda f: (home / f[0]) == java):
+            if file["type"] == "file":
+                (home / name).parent.mkdir(parents=True, exist_ok=True)
+                (home / name).write_bytes(get(file["downloads"]["raw"]["url"], file["downloads"]["raw"]["sha1"]))
+                if file.get("executable") and sys.platform != "win32":
+                    (home / name).chmod(0o755)
+    return java
+
+
 def install(minecraft, client):
     """The loader's own installer, run once."""
     url, name = LOADERS[minecraft]
@@ -57,23 +101,32 @@ def install(minecraft, client):
     return json.loads(made.read_text())
 
 
+def listing(minecraft, client):
+    """Mojang's description of the version."""
+    file = client / "versions" / minecraft / f"{minecraft}.json"
+    if not file.exists():  # not every installer leaves it
+        versions = json.loads(get("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"))["versions"]
+        version = next(v for v in versions if v["id"] == minecraft)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(get(version["url"], version["sha1"]))
+    return json.loads(file.read_text())
+
+
 def libraries(minecraft, client):
     """Minecraft's own libraries for this computer, downloaded where missing."""
     names = {"win32": "windows", "darwin": "osx"}
     here = names.get(sys.platform, "linux")
     paths = []
-    listing = client / "versions" / minecraft / f"{minecraft}.json"
-    if not listing.exists():  # not every installer leaves it
-        versions = json.loads(get("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"))["versions"]
-        version = next(v for v in versions if v["id"] == minecraft)
-        listing.write_bytes(get(version["url"], version["sha1"]))
-    for library in json.loads(listing.read_text())["libraries"]:
+    for library in listing(minecraft, client)["libraries"]:
         allowed = "rules" not in library
         for rule in library.get("rules", []):
             if rule.get("os", {}).get("name", here) == here:
                 allowed = rule["action"] == "allow"
-        file = library.get("downloads", {}).get("artifact")
-        if allowed and file:
+        files = library.get("downloads", {})
+        natives = files.get("classifiers", {}).get(library.get("natives", {}).get(here))  # in a jar of their own before 1.19
+        for file in (files.get("artifact"), natives) if allowed else ():
+            if not file:
+                continue
             path = client / "libraries" / file["path"]
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -162,21 +215,32 @@ def sources(minecraft, into):
         (into / file).write_text(text, encoding="utf-8")
 
 
-def mojang_names(client, base):
-    """For a loader whose mods call Minecraft's members by numbers (m_123_): Mojang's names for them, as a mapping
-    file from those names to the numbers. Joined from Mojang's own list and the loader's, both by the shipped names."""
+def mojang_names(minecraft, client, base):
+    """For a loader whose mods call Minecraft's members by numbers (m_123_, func_123_a), and its classes by names of
+    its own before 1.17: Mojang's names for them, as a mapping file from those names to the loader's. Joined from
+    Mojang's own list and the loader's, both by the shipped names."""
     out = base / "names.tsrg"
     if out.exists():
         return out
     numbers, inside = {}, None
-    for line in next((client / "libraries" / "de").rglob("*-mappings-merged.txt")).read_text().splitlines()[1:]:
+    theirs = {}
+    folder = client / "libraries" / "de"
+    for line in [*folder.rglob("*-mappings-merged.txt"), *folder.rglob("*-mappings.txt")][0].read_text().splitlines():
         parts = line.strip().split(" ")
+        if line.startswith("tsrg2"):
+            continue
         if not line.startswith("\t"):
             inside = numbers.setdefault(parts[0], {})
+            theirs[parts[0]] = parts[1]
         elif not line.startswith("\t\t"):
             inside[tuple(parts[:-1])] = parts[-1]
     kinds = {"int": "I", "long": "J", "float": "F", "double": "D", "boolean": "Z", "byte": "B", "char": "C", "short": "S", "void": "V"}
-    text = next((client / "libraries" / "net" / "minecraft" / "client").rglob("*-mappings.txt")).read_text()
+    ours = next((client / "libraries" / "net" / "minecraft" / "client").rglob("*-mappings.txt"), None)
+    if ours is None:
+        file = listing(minecraft, client)["downloads"]["client_mappings"]
+        ours = base / "client-mappings.txt"
+        ours.write_bytes(get(file["url"], file["sha1"]))
+    text = ours.read_text()
     short = {m[1].replace(".", "/"): m[2].replace(".", "/") for m in re.finditer(r"^(\S+) -> (\S+):$", text, re.M)}
 
     def kind(name, names):
@@ -190,7 +254,7 @@ def mojang_names(client, base):
         if not line.startswith(" "):
             name = line.split(" -> ")[0].replace(".", "/")
             inside = numbers.get(short[name], {})
-            lines.append(f"{name} {name}")
+            lines.append(f"{name} {theirs.get(short[name], name)}")
             continue
         member, now = line.strip().split(" -> ")
         returns, name = re.sub(r"^(\d+:)*", "", member).split(" ")
@@ -206,7 +270,7 @@ def mojang_names(client, base):
 
 def renamed(client, source, out, names, back, *beside):
     """`source` with its Minecraft members renamed by `names` (`back`: from the numbers to Mojang's)."""
-    fart = next((client / "libraries" / "net" / "minecraftforge" / "ForgeAutoRenamingTool").rglob("*-all.jar"))
+    fart = fetched("https://maven.minecraftforge.net/net/minecraftforge/ForgeAutoRenamingTool/0.1.22/ForgeAutoRenamingTool-0.1.22-all.jar")
     subprocess.run([tool("java"), "-jar", str(fart), "--input", str(source), "--output", str(out), "--map", str(names),
                     *(["--reverse"] if back else []), *(a for b in beside for a in ("--lib", str(b)))], check=True, stdout=subprocess.DEVNULL)
 
@@ -225,15 +289,18 @@ def main(minecraft):
     folder = client / "libraries"
     loader = [folder / library["downloads"]["artifact"]["path"] for library in version["libraries"]]
     names = {p.name for p in loader}
+    if minecraft in JAVA_8:  # what Copperbrew's shared code is written with; both run on Java 8 and still do all they did
+        loader = [p for p in loader if not p.name.startswith("gson-")] + [fetched(CENTRAL + "com/google/code/gson/gson/2.11.0/gson-2.11.0.jar"),
+                                                                       fetched(CENTRAL + "org/joml/joml/1.10.5/joml-1.10.5.jar")]
     classpath = loader + [p for p in libraries(minecraft, client) if p.name not in names]
     launch, game = base / "launch.jar", base / "game.jar"
     src = HERE / minecraft
-    jar(launch, sorted((src / "src").rglob("*.java")), src / "src", classpath, RELEASE[minecraft])
+    jar(launch, sorted((src / "src").rglob("*.java")), src / "src", classpath, RELEASE)
     patched = [p for kind in ("net/minecraft/client", "net/neoforged/neoforge", "net/minecraftforge/forge") for p in (folder / kind).rglob("*.jar") if "slim" not in p.name]
     patched.sort(key=lambda p: ("srg" in p.name, "universal" in p.name))  # what the loader changed first
-    numbered = (folder / "net" / "minecraftforge" / "ForgeAutoRenamingTool").exists()
+    numbered = (folder / "de").exists() and minecraft != "1.21.1"
     if numbered:
-        names, plain = mojang_names(client, base), []
+        names, plain = mojang_names(minecraft, client, base), []
         for p in patched:
             plain.append(base / "named" / p.name)
             if not plain[-1].exists():
@@ -245,7 +312,7 @@ def main(minecraft):
     if numbered:
         (base / "resources").mkdir(exist_ok=True)
         shutil.copy2(names, base / "resources" / "names.tsrg")  # members asked for by name (Names.java)
-    jar(game, sorted(into.rglob("*.java")), base / "resources" if numbered else None, patched + classpath + [*(folder / "net" / "minecraftforge" / "fmlcore").rglob("*.jar")], RELEASE[minecraft],
+    jar(game, sorted(into.rglob("*.java")), base / "resources" if numbered else None, patched + classpath + [*(folder / "net" / "minecraftforge" / "fmlcore").rglob("*.jar")], RELEASE,
         "FMLModType: GAMELIBRARY\nAutomatic-Module-Name: copperbrew.old.game\n")
     if numbered:
         written = base / "game-named.jar"
@@ -255,6 +322,13 @@ def main(minecraft):
                 data = made.read(name)
                 out.writestr(name, data[:6] + bytes([0, 61]) + data[8:] if name.endswith(".class") else data)
         renamed(client, written, game, names, False, *patched)
+    java, beside = tool("java"), []
+    if minecraft in JAVA_8:
+        beside = [f"-Dcopperbrew.game={game}", f"-Dcopperbrew.later.java={java}"]
+        java = str(runtime_8())
+        for made in (launch, game):
+            java_8(made, [*patched, *classpath])
+        classpath.append(fetched(DOWNGRADER + "jvmdowngrader-java-api/2.0.1/jvmdowngrader-java-api-2.0.1-downgraded-8.jar"))
     # 26.3's world upgrader, which turns what this version writes into what Horizon reads (Later.java).
     later = [Path(p) for p in (OLD.parent / "mc-26.3-classpath.txt").read_text(encoding="utf-8").strip().split(os.pathsep)]
     jar(OLD / "later.jar", sorted((HERE / "later").rglob("*.java")), None, later, "25")
@@ -266,7 +340,7 @@ def main(minecraft):
         return text
     arguments = [filled(a) for a in version["arguments"]["game"]]
     arguments[arguments.index("--launchTarget") + 1] = "copperbrewclient"
-    command = [tool("java"), *map(filled, version["arguments"]["jvm"]), "-Dcopperbrew.later=" + os.pathsep.join(map(str, [OLD / "later.jar", *later])),
+    command = [java, *map(filled, version["arguments"]["jvm"]), "-Dcopperbrew.later=" + os.pathsep.join(map(str, [OLD / "later.jar", *later])), *beside,
                "-cp", os.pathsep.join(map(str, [launch, *classpath])),
                version["mainClass"], *arguments, "--gameDir", "{game}"]
     (base / "command.json").write_text(json.dumps(command, indent=1), encoding="utf-8")

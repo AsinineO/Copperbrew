@@ -37,14 +37,13 @@ public class BridgeServer extends DedicatedServer {
         throw new AssertionError("allocated by BridgeServer.create, never constructed");
     }
 
-    static BridgeServer create(Bridge bridge, BridgeLevel overworld, Path folder, HolderLookup.Provider lookup) throws Exception {
+    static BridgeServer create(Bridge bridge, Path folder, HolderLookup.Provider lookup) throws Exception {
         BridgeServer server = Allocate.instance(BridgeServer.class);
         Path data = folder.resolve("data");
         Files.createDirectories(data);
         server.storage = new SavedDataStorage(data, DataFixers.getDataFixer(), lookup);
         server.registries = HorizonExport.registries();
         Map<ResourceKey<Level>, ServerLevel> levels = new LinkedHashMap<>();
-        levels.put(Level.OVERWORLD, overworld);
         set(server, "levels", levels);
         set(server, "savedDataStorage", server.storage);
         // The world's data as a server loads it (recipes, loot, advancements...): vanilla's server
@@ -60,9 +59,25 @@ public class BridgeServer extends DedicatedServer {
                         net.minecraft.world.level.WorldDataConfiguration.DEFAULT),
                 net.minecraft.world.level.storage.PrimaryLevelData.SpecialWorldProperty.NONE, com.mojang.serialization.Lifecycle.stable()));
         server.players = BridgePlayerList.create(bridge, server, folder);
+        set(server, "playerList", server.players);
         server.scoreboard = new net.minecraft.server.ServerScoreboard(server);
         server.folder = folder;
         current = server;
+        set(server, "fixerUpper", DataFixers.getDataFixer());
+        // A server's settings: Minecraft's defaults, as there is no such file.
+        try {
+            Field settings = net.minecraft.server.dedicated.DedicatedServer.class.getDeclaredField("settings");
+            settings.setAccessible(true);
+            settings.set(server, new net.minecraft.server.dedicated.DedicatedServerSettings(folder.resolve("server.properties")));
+        } catch (RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: no server settings, a mod's code failed as they were read: " + e);
+        }
+        loadServerConfigs(folder); // mods read them as a level is made
+        set(server, "worldGenSettings", new net.minecraft.world.level.levelgen.WorldGenSettings(
+                new net.minecraft.world.level.levelgen.WorldOptions(0L, true, false), BridgeLevel.flat()));
+        Allocate.fill(server, folder.toFile());
+        BridgeLevel overworld = BridgeLevel.create(bridge, server);
+        levels.put(Level.OVERWORLD, overworld);
         Field levelServer = ServerLevel.class.getDeclaredField("server");
         levelServer.setAccessible(true);
         levelServer.set(overworld, server);
@@ -80,6 +95,28 @@ public class BridgeServer extends DedicatedServer {
     private Path folder;
 
     private net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager templates;
+    private net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess levelStorage;
+
+    /**
+     * A world folder of the bridge's own, for what Minecraft's code keeps in files. Minecraft locks
+     * one for one process: world generation helpers each have their own.
+     */
+    synchronized net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess levelStorage() throws java.io.IOException {
+        if (levelStorage == null) {
+            Path base = Bridge.HELPER
+                    ? folder.resolve("structures-helpers").resolve(Long.toString(ProcessHandle.current().pid()))
+                    : folder.resolve("structures");
+            Files.createDirectories(base);
+            try {
+                levelStorage = net.minecraft.world.level.storage.LevelStorageSource.createDefault(base).createAccess("world");
+            } catch (java.io.IOException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new java.io.IOException(e);
+            }
+        }
+        return levelStorage;
+    }
 
     /**
      * The structure templates (the {@code .nbt} pieces in the mods' and Minecraft's data, and the
@@ -90,22 +127,26 @@ public class BridgeServer extends DedicatedServer {
     public synchronized net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager getStructureTemplateManager() {
         if (templates == null) {
             try {
-                // Minecraft locks a storage folder for one process: world generation helpers each
-                // keep their own (they read the mods' templates; the world's saved ones are the
-                // main process's).
-                Path base = Bridge.HELPER
-                        ? folder.resolve("structures-helpers").resolve(Long.toString(ProcessHandle.current().pid()))
-                        : folder.resolve("structures");
-                Files.createDirectories(base);
-                var access = net.minecraft.world.level.storage.LevelStorageSource.createDefault(base).createAccess("world");
+                // Helpers read the mods' templates; the world's saved ones are the main process's.
                 templates = new net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager(
-                        new BridgeResources("data"), access, DataFixers.getDataFixer(),
+                        new BridgeResources("data"), levelStorage(), DataFixers.getDataFixer(),
                         net.minecraft.core.registries.BuiltInRegistries.BLOCK);
             } catch (Exception e) {
                 throw new IllegalStateException("structure templates not set up: " + e, e);
             }
         }
         return templates;
+    }
+
+    // The two settings a level's constructor asks for: as a server's defaults, without the file's.
+    @Override
+    public int getMaxChainedNeighborUpdates() {
+        return 1000000;
+    }
+
+    @Override
+    public boolean forceSynchronousWrites() {
+        return false;
     }
 
     private static void set(Object target, String name, Object value) throws ReflectiveOperationException {
@@ -364,6 +405,10 @@ public class BridgeServer extends DedicatedServer {
         sequences = null;
         this.folder = folder;
         templates = null;
+        if (levelStorage != null) {
+            levelStorage.close();
+            levelStorage = null;
+        }
         openStorage(folder);
         loadServerConfigs(folder);
     }

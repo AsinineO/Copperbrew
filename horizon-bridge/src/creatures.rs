@@ -297,7 +297,7 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
         log(&format!("debug: slow creature tick: {dimension}: prepared {} ms, called {} ms ({} us in Java), asked: {asked}",
             prepared.as_millis(), took.as_millis(), answer["java_us"]));
     }
-    super::drawn::learn(&answer);
+    super::drawn::learn(host, &answer);
     super::hud::learn(&answer);
     for c in answer["creatures"].as_array().into_iter().flatten() {
         let Some(entity) = c["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
@@ -407,7 +407,7 @@ fn follow(host: &mut dyn ServerHost, entity: EntityRef, twin: &Value) {
         return;
     }
     entity.teleport_to(host, at, Some([yaw, pitch]));
-    super::models::posed(entity.id(), twin);
+    super::models::posed(host, entity.id(), twin);
     // The body shows the twin's health (health bars, other mods reading it).
     if let Some(health) = twin["health"].as_f64().map(|h| h as f32) {
         let living = mod_api::LivingRef::new(entity);

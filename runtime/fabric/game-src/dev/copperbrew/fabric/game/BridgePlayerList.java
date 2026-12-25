@@ -48,6 +48,14 @@ public class BridgePlayerList extends DedicatedPlayerList {
         list.byUuid = new HashMap<>();
         list.stats = new HashMap<>();
         list.advancements = new HashMap<>();
+        // Minecraft's own code reads its private fields: the same lists.
+        var fields = Map.of("players", list.players, "playersByUUID", list.byUuid, "stats", list.stats, "advancements", list.advancements);
+        for (var field : fields.entrySet()) {
+            java.lang.reflect.Field f = net.minecraft.server.players.PlayerList.class.getDeclaredField(field.getKey());
+            f.setAccessible(true);
+            f.set(list, field.getValue());
+        }
+        Allocate.fill(list, folder.toFile());
         return list;
     }
 

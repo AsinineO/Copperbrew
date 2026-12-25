@@ -63,10 +63,10 @@ public final class Bridge {
         this.in = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
         this.out = out;
         var lookup = HorizonExport.bindComponents(new ArrayList<>());
-        this.level = BridgeLevel.create(this);
         String folder = System.getProperty("copperbrew.bridge.data",
                 System.getProperty("copperbrew.gameDir", ".") + "/copperbrew-bridge");
-        this.server = BridgeServer.create(this, level, java.nio.file.Path.of(folder), lookup);
+        this.server = BridgeServer.create(this, java.nio.file.Path.of(folder), lookup);
+        this.level = (BridgeLevel) server.overworld();
         if (serverCreated != null) {
             serverCreated.accept(server);
         }
@@ -388,8 +388,17 @@ public final class Bridge {
                     entity = BridgeNeighbours.all().get(0);
                 }
                 if (entity != null) {
-                    done.addProperty("result", resultName("attack_entity".equals(kind)
-                            ? BridgeClicks.attackEntity(player, level, entity) : BridgeClicks.useEntity(player, level, hand, entity)));
+                    InteractionResult result = "attack_entity".equals(kind)
+                            ? BridgeClicks.attackEntity(player, level, entity) : BridgeClicks.useEntity(player, level, hand, entity);
+                    if (result == InteractionResult.PASS && !"attack_entity".equals(kind) && BridgeCreatures.twin(id) == entity) {
+                        // The mod's own entity: what Player.interactOn does with it (its body in Horizon knows nothing of it).
+                        result = entity.interact(player, hand, entity.position());
+                        ItemStack held = player.getItemInHand(hand);
+                        if (!result.consumesAction() && !held.isEmpty() && entity instanceof net.minecraft.world.entity.LivingEntity living) {
+                            result = held.interactLivingEntity(player, living, hand);
+                        }
+                    }
+                    done.addProperty("result", resultName(result));
                     done.add("entities", BridgeNeighbours.changes());
                 }
             } finally {
@@ -820,7 +829,7 @@ public final class Bridge {
         }
         var key = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
         String kind = key.toString();
-        boolean twin = BridgeCreatures.adopt(entity);
+        boolean twin = BridgeCreatures.adopt(entity, level);
         if (!twin && !"minecraft".equals(key.getNamespace())) {
             var vanilla = BridgeEntities.vanillaOf(entity, level);
             if (vanilla == null) {

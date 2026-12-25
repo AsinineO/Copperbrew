@@ -102,7 +102,7 @@ public final class BridgeModels {
             atlases.set(made, BridgeAtlas.manager());
             Field items = EntityRendererProvider.Context.class.getDeclaredField("itemModelResolver");
             items.setAccessible(true);
-            items.set(made, Allocate.instance(NoHeldItems.class));
+            items.set(made, Allocate.instance(BridgeBlockRenders.RecordingItems.class));
             Field resources = EntityRendererProvider.Context.class.getDeclaredField("resourceManager");
             resources.setAccessible(true);
             resources.set(made, new BridgeResources("assets"));
@@ -130,20 +130,52 @@ public final class BridgeModels {
         if (renderers.containsKey(type)) {
             return renderers.get(type);
         }
-        LivingEntityRenderer<?, ?, ?> made = null;
-        try {
-            Field field = net.minecraft.client.renderer.entity.EntityRenderers.class.getDeclaredField("PROVIDERS");
-            field.setAccessible(true);
-            var providers = (Map<EntityType<?>, EntityRendererProvider<?>>) field.get(null);
-            EntityRendererProvider provider = providers.get(type);
-            if (provider != null && provider.create(context()) instanceof LivingEntityRenderer<?, ?, ?> living) {
-                made = living;
-            }
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            System.err.println("Copperbrew: no renderer for " + BuiltInRegistries.ENTITY_TYPE.getKey(type) + ": " + e);
-        }
+        LivingEntityRenderer<?, ?, ?> made = entityRenderer(type) instanceof LivingEntityRenderer<?, ?, ?> living ? living : null;
         renderers.put(type, made);
         return made;
+    }
+
+    private static final Map<EntityType<?>, net.minecraft.client.renderer.entity.EntityRenderer<?, ?>> ALL = new HashMap<>();
+
+    /** The renderer of a mod's entity type, whatever it draws; null if it has none. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static synchronized net.minecraft.client.renderer.entity.EntityRenderer<?, ?> entityRenderer(EntityType<?> type) {
+        registerOnce();
+        if (!ALL.containsKey(type)) {
+            net.minecraft.client.renderer.entity.EntityRenderer<?, ?> made = null;
+            try {
+                Field field = net.minecraft.client.renderer.entity.EntityRenderers.class.getDeclaredField("PROVIDERS");
+                field.setAccessible(true);
+                EntityRendererProvider provider = ((Map<EntityType<?>, EntityRendererProvider<?>>) field.get(null)).get(type);
+                made = provider == null ? null : provider.create(context());
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                System.err.println("Copperbrew: no renderer for " + BuiltInRegistries.ENTITY_TYPE.getKey(type) + ": " + e);
+            }
+            ALL.put(type, made);
+        }
+        return ALL.get(type);
+    }
+
+    /** What each twin's renderer last drew, as sent. */
+    private static final Map<net.minecraft.world.entity.Entity, String> DRAWN = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    /** {@code draw}: the faces and items the twin's renderer drew, when they changed since the last tick. */
+    private static void drawn(net.minecraft.world.entity.Entity twin, JsonArray ops, JsonObject out) {
+        if (ops != null && !ops.toString().equals(DRAWN.put(twin, ops.toString()))) {
+            out.add("draw", ops);
+        }
+    }
+
+    /** The way the nearest player looks: what turns to the camera turns to them. */
+    static org.joml.Quaternionf camera(net.minecraft.world.entity.Entity twin) {
+        net.minecraft.world.entity.Entity nearest = null;
+        for (var player : BridgeCreatures.players()) {
+            if (nearest == null || player.distanceToSqr(twin) < nearest.distanceToSqr(twin)) {
+                nearest = player;
+            }
+        }
+        float yaw = nearest == null ? 0 : nearest.getYRot(), pitch = nearest == null ? 0 : nearest.getXRot();
+        return new org.joml.Quaternionf().rotationYXZ((float) Math.PI - yaw * ((float) Math.PI / 180), -pitch * ((float) Math.PI / 180), 0);
     }
 
     /** The model of each mod creature type that has one, for the export. */
@@ -156,6 +188,9 @@ public final class BridgeModels {
                 continue;
             }
             LivingEntityRenderer<?, ?, ?> renderer = renderer(type);
+            if (renderer == null && entityRenderer(type) != null) {
+                continue; // drawn face by face, as it draws itself
+            }
             if (renderer == null) {
                 warnings.add("creature " + id + " has no model Copperbrew can draw");
                 continue;
@@ -284,12 +319,14 @@ public final class BridgeModels {
     /**
      * The twin's model posed by its own renderer for this tick: {@code pose} holds, for each part in
      * the model's order, x, y, z, its three turns, its three scales and 1 or 0 for visible;
-     * {@code texture} its texture now, {@code body} the way its body faces.
+     * {@code texture} its texture now, {@code body} the way its body faces. One whose renderer has no
+     * single model is drawn face by face ({@link #drawn}).
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    static void pose(LivingEntity twin, JsonObject out) {
-        LivingEntityRenderer renderer = renderer(twin.getType());
-        if (renderer == null) {
+    static void pose(net.minecraft.world.entity.Entity entity, JsonObject out) {
+        LivingEntityRenderer renderer = renderer(entity.getType());
+        if (renderer == null || !(entity instanceof LivingEntity twin)) {
+            drawn(entity, BridgeBlockRenders.drawEntity(entity), out);
             return;
         }
         try {
@@ -473,33 +510,12 @@ public final class BridgeModels {
         }
     }
 
-    /** Item models for the renderers: a creature's held items are not part of its posed model. */
-    static final class NoHeldItems extends net.minecraft.client.renderer.item.ItemModelResolver {
-        private NoHeldItems() {
-            super(null);
-        }
-
-        @Override
-        public void updateForTopItem(net.minecraft.client.renderer.item.ItemStackRenderState state,
-                net.minecraft.world.item.ItemStack stack, net.minecraft.world.item.ItemDisplayContext context,
-                net.minecraft.world.level.Level level, net.minecraft.world.entity.ItemOwner owner, int seed) {
-            state.clear();
-        }
-
-        @Override
-        public void appendItemLayers(net.minecraft.client.renderer.item.ItemStackRenderState state,
-                net.minecraft.world.item.ItemStack stack, net.minecraft.world.item.ItemDisplayContext context,
-                net.minecraft.world.level.Level level, net.minecraft.world.entity.ItemOwner owner, int seed) {
-        }
-    }
-
     private static final java.util.Set<EntityType<?>> UNPOSED = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** Layer models whose shape was sent already ({@code type#layer#n}). */
     private static final java.util.Set<String> SHAPES_SENT = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Layers that failed, said once each. */
     private static final java.util.Set<String> LAYERS_FAILED = java.util.concurrent.ConcurrentHashMap.newKeySet();
-    private static final java.util.Set<String> LAYERS_SEEN = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final ThreadLocal<List<String>> LAYER_CALLS = ThreadLocal.withInitial(ArrayList::new);
 
     /**
@@ -554,10 +570,6 @@ public final class BridgeModels {
             });
             try {
                 layer.submit(new com.mojang.blaze3d.vertex.PoseStack(), collector, 0xF000F0, state, state.yRot, state.xRot);
-                if (LAYERS_SEEN.add(prefix)) {
-                    note("layer " + layer.getClass().getName() + " of " + typeId + " drew "
-                            + count[0] + " model(s); calls " + LAYER_CALLS.get());
-                }
                 LAYER_CALLS.get().clear();
             } catch (RuntimeException | LinkageError e) {
                 if (LAYERS_FAILED.add(prefix)) {
@@ -678,9 +690,6 @@ public final class BridgeModels {
             Class<?> submit = Class.forName("net.neoforged.neoforge.client.event.SubmitCustomGeometryEvent");
             post.invoke(bus, submit.getConstructors()[0].newInstance(levelState, collector,
                     new com.mojang.blaze3d.vertex.PoseStack(), List.of()));
-            if (LAYERS_SEEN.add(prefix)) {
-                note("the level events drew " + count[0] + " model(s) for " + typeId + "'s parts");
-            }
         } catch (ClassNotFoundException notNeoForge) {
             noMultipart = true;
             return null;
@@ -749,7 +758,7 @@ public final class BridgeModels {
 
     /** A render type's main texture (its {@code Sampler0}) as Horizon names a sprite, or null. */
     @SuppressWarnings("unchecked")
-    private static String textureOf(net.minecraft.client.renderer.rendertype.RenderType type) {
+    static String textureOf(net.minecraft.client.renderer.rendertype.RenderType type) {
         try {
             Field state = net.minecraft.client.renderer.rendertype.RenderType.class.getDeclaredField("state");
             state.setAccessible(true);
