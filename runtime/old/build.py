@@ -81,6 +81,26 @@ def fabrics_mixin():
     return newer or sys.exit("Fabric's Mixin is missing: run python scripts/fetch_mixin_libs.py first")
 
 
+def one_at_a_time(jar):
+    """Has Connector convert one class after another: its threads share a remapper that is not made for it, and left
+    a few classes, others each time, half in Fabric's names."""
+    changes = {"org/sinytra/connector/transformer/jar/JarTransformer.class": (rb"(?<=\xbf)[\x2a\x2b]\xb9..\x01\x00(\xb8..)", b"\x04\0\0\0\0\0\\1"),
+               "reloc/net/minecraftforge/fart/internal/AsyncHelper.class": (rb"\x1b(\xb8..\xb5)", b"\x04\\1")}
+    with zipfile.ZipFile(jar) as z:
+        inside = {i: z.read(i) for i in z.infolist()}
+    made = 0
+    for i, data in inside.items():
+        if i.filename in changes:
+            pattern, to = changes[i.filename]
+            inside[i], n = re.subn(pattern, to, data, flags=re.S)
+            made += n
+    if made:
+        assert made == 2, f"{jar.name}: {made} places start threads"
+        with zipfile.ZipFile(jar, "w", zipfile.ZIP_DEFLATED) as z:
+            for i, data in inside.items():
+                z.writestr(i, data)
+
+
 def connector(minecraft):
     """Those jars beside the engine; scripts/test_mods.py puts them with the mods when a Fabric mod is there.
     1.20.1's has a Mixin inside: mods are converted with that one ("connector-first") and run with today's."""
@@ -89,11 +109,12 @@ def connector(minecraft):
         if not file.exists():
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(get(MODRINTH + url, sha1))
+        first = file.parent.parent / "connector-first" / file.name
+        one_at_a_time(first if first.exists() else file)
         with zipfile.ZipFile(file) as z:
-            if "fabric-mixin.jar" not in z.namelist() or (file.parent.parent / "connector-first" / file.name).exists():
+            if "fabric-mixin.jar" not in z.namelist() or first.exists():
                 continue
             inside = {i: z.read(i) for i in z.infolist()}
-        first = file.parent.parent / "connector-first" / file.name
         first.parent.mkdir(exist_ok=True)
         shutil.copy2(file, first)
         with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as z:

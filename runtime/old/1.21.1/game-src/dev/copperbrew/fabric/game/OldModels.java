@@ -190,6 +190,9 @@ final class OldModels {
                     break;
                 }
             }
+            for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
+                System.err.println("  because of " + cause + (cause.getStackTrace().length > 0 ? " at " + cause.getStackTrace()[0] : ""));
+            }
         }
     }
 

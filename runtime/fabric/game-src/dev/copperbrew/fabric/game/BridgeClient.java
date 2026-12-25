@@ -1157,6 +1157,12 @@ public final class BridgeClient {
         }
 
         @Override
+        public net.minecraft.world.damagesource.DamageSources damageSources() {
+            Level server = server();
+            return server == null ? null : server.damageSources();
+        }
+
+        @Override
         public RegistryAccess registryAccess() {
             BridgeServer server = BridgeServer.current();
             return server == null ? null : server.registryAccess();

@@ -50,6 +50,7 @@ final class Bridge {
         in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         JsonObject ready = new JsonObject();
         ready.addProperty("ready", true);
+        System.gc(); // starting leaves gigabytes nothing uses, and Java 8 gives them back only after this
         send(ready);
         String line;
         while ((line = in.readLine()) != null) {

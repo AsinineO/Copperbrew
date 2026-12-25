@@ -41,7 +41,7 @@ final class Later {
         String newer = System.getProperty("copperbrew.later.java");
         try {
             if (newer != null) { // this game's own Java is too old for 26.3's classes: they run beside it
-                Process beside = new ProcessBuilder(newer, "-Xmx512m", "-cp", path, "dev.copperbrew.later.Fixes")
+                Process beside = new ProcessBuilder(newer, "-Xmx512m", "-XX:+UseSerialGC", "-Xms16m", "-XX:TieredStopAtLevel=1", "-cp", path, "dev.copperbrew.later.Fixes")
                         .redirectError(ProcessBuilder.Redirect.INHERIT).start(); // ends when this game does, with its input
                 var in = new java.io.BufferedReader(new java.io.InputStreamReader(beside.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
                 var out = new java.io.OutputStreamWriter(beside.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8);

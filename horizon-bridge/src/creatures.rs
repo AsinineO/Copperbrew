@@ -457,7 +457,8 @@ fn follow(host: &mut dyn ServerHost, entity: EntityRef, twin: &Value) {
     entity.teleport_to(host, at, Some([yaw, pitch]));
     super::models::posed(host, entity.id(), twin);
     // The body shows the twin's health (health bars, other mods reading it).
-    if let Some(health) = twin["health"].as_f64().map(|h| h as f32) {
+    // A twin without any (a projectile) still has a body that can be killed.
+    if let Some(health) = twin["health"].as_f64().or(Some(1.0)).map(|h| h as f32) {
         let living = mod_api::LivingRef::new(entity);
         if health > 0.0 && living.health(host).is_some_and(|h| (h - health).abs() > 0.01) {
             living.set_health(host, health);

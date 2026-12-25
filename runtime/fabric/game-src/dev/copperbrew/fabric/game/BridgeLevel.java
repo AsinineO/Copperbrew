@@ -582,19 +582,27 @@ public class BridgeLevel extends ServerLevel {
         }
     }
 
-    /** The loaders' {@code BlockEntity.onLoad}: told once, before its first tick, when what is around it can be asked about. */
+    /** The loaders' {@code BlockEntity.onLoad}, and what a server does with a new one: once, before its first tick, when what is around it can be asked about. */
     private static final java.lang.reflect.Method ON_LOAD = java.util.Arrays.stream(BlockEntity.class.getMethods())
             .filter(m -> m.getName().equals("onLoad") && m.getParameterCount() == 0).findFirst().orElse(null);
     private static final java.util.Set<BlockEntity> TOLD_LOADED = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
 
     private static void tellLoaded(BlockEntity entity) {
-        if (ON_LOAD != null && TOLD_LOADED.add(entity)) {
+        if (!TOLD_LOADED.add(entity)) {
+            return;
+        }
+        if (ON_LOAD != null) {
             try {
                 ON_LOAD.invoke(entity);
             } catch (ReflectiveOperationException | LinkageError e) {
                 Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
                 System.err.println("Copperbrew: " + entity.getClass().getName() + ".onLoad failed: " + cause);
             }
+        }
+        try {
+            entity.getUpdatePacket(); // a server sends it to the players near before the first tick, and mods make their storage then
+        } catch (RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: " + entity.getClass().getName() + ".getUpdatePacket failed: " + e);
         }
     }
 

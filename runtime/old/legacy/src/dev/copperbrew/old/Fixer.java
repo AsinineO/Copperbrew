@@ -17,7 +17,7 @@ public final class Fixer {
     public Fixer(int from) {
         this.from = from;
         try {
-            Process beside = new ProcessBuilder(System.getProperty("copperbrew.later.java"), "-Xmx512m", "-cp", System.getProperty("copperbrew.later"),
+            Process beside = new ProcessBuilder(System.getProperty("copperbrew.later.java"), "-Xmx512m", "-XX:+UseSerialGC", "-Xms16m", "-XX:TieredStopAtLevel=1", "-cp", System.getProperty("copperbrew.later"),
                     "dev.copperbrew.later.Fixes").redirectError(ProcessBuilder.Redirect.INHERIT).start(); // ends when this game does, with its input
             in = new BufferedReader(new InputStreamReader(beside.getInputStream(), StandardCharsets.UTF_8));
             out = new OutputStreamWriter(beside.getOutputStream(), StandardCharsets.UTF_8);

@@ -190,6 +190,16 @@ final class BridgeBlockRenders {
         return texture == null || texture.contains(":atlas/");
     }
 
+    /** The one of a call's arguments that is of this kind, or null. */
+    private static <T> T given(Object[] args, Class<T> kind) {
+        for (Object arg : args) {
+            if (kind.isInstance(arg)) {
+                return kind.cast(arg);
+            }
+        }
+        return null;
+    }
+
     private static void blockQuads(net.minecraft.client.renderer.block.dispatch.BlockStateModelPart part, PoseStack pose,
             int[] tints, VertexConsumer out) {
         for (int side = 0; side <= 6; side++) {
@@ -277,18 +287,10 @@ final class BridgeBlockRenders {
                                 }));
                         return null;
                     }
-                    case "submitMultiLayerBlockModel" -> { // NeoForge's
-                        faces(ops, null, null, out -> {
-                            for (var part : (List<net.minecraft.client.renderer.block.dispatch.BlockStateModelPart>) args[1]) {
-                                blockQuads(part, (PoseStack) args[0], (int[]) args[3], out);
-                            }
-                        });
-                        return null;
-                    }
-                    case "submitBlockModel" -> {
-                        faces(ops, null, (RenderType) args[1], out -> {
-                            for (var part : (List<net.minecraft.client.renderer.block.dispatch.BlockStateModelPart>) args[2]) {
-                                blockQuads(part, (PoseStack) args[0], (int[]) args[3], out);
+                    case "submitMultiLayerBlockModel", "submitBlockModel" -> { // NeoForge has more of them, their parts elsewhere
+                        faces(ops, null, given(args, RenderType.class), out -> {
+                            for (var part : (List<net.minecraft.client.renderer.block.dispatch.BlockStateModelPart>) given(args, List.class)) {
+                                blockQuads(part, (PoseStack) args[0], given(args, int[].class), out);
                             }
                         });
                         return null;

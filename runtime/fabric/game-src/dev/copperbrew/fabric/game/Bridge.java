@@ -93,6 +93,7 @@ public final class Bridge {
         if (bridge.server != null) {
             BridgeServer.runs(bridge.server);
         }
+        System.gc(); // starting leaves gigabytes nothing uses, and Java gives them back only after this
         bridge.send(object("ready", true));
         String line;
         while ((line = bridge.in.readLine()) != null) {

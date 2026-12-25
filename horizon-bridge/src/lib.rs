@@ -112,9 +112,15 @@ impl Link {
 /// Starts a stopped helper of group `g` in the background; the main process does its work meanwhile.
 fn wake_helper(g: usize) {
     let Some(group) = group(g) else { return };
+    // One at a time, so that the next one sees what this one took.
+    static STARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !memory_for_helper() || STARTING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let Some(i) = group.helpers.iter().position(|h| {
         h.state.compare_exchange(HELPER_STOPPED, HELPER_STARTING, Ordering::AcqRel, Ordering::Relaxed).is_ok()
     }) else {
+        STARTING.store(false, Ordering::Release);
         return;
     };
     std::thread::spawn(move || {
@@ -132,7 +138,36 @@ fn wake_helper(g: usize) {
             }
             None => helper.state.store(HELPER_STOPPED, Ordering::Release),
         }
+        STARTING.store(false, Ordering::Release);
     });
+}
+
+/// Whether the computer has the memory for one more whole game: without it Windows ends processes,
+/// the mods' own among them.
+#[cfg(windows)]
+fn memory_for_helper() -> bool {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Status {
+        length: u32,
+        load: u32,
+        /// Whole and free: memory, memory with the page file, this process's addresses; then a reserved one.
+        sizes: [u64; 7],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut Status) -> i32;
+    }
+    let mut status = Status { length: size_of::<Status>() as u32, ..Default::default() };
+    // SAFETY: the struct is MEMORYSTATUSEX's layout, and `length` says its size.
+    let known = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+    !known || status.sizes[1] > 6 << 30 && status.sizes[3] > 12 << 30
+}
+
+/// shortcut: always yes, read /proc/meminfo when Copperbrew runs on Linux.
+#[cfg(not(windows))]
+fn memory_for_helper() -> bool {
+    true
 }
 
 /// Stops helpers that had no world generation work for a while, freeing their memory.

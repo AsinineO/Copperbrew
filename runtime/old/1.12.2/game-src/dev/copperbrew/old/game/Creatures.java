@@ -123,6 +123,10 @@ final class Creatures {
             if (twin != null && !dying(twin)) {
                 Entity attacker = hit.has("attacker") && !hit.get("attacker").isJsonNull() ? world.getEntityFromUuid(UUID.fromString(hit.get("attacker").getAsString())) : null;
                 try {
+                    if (hit.get("type").getAsString().equals("minecraft:generic_kill")) { // the command
+                        twin.onKillCommand();
+                        continue;
+                    }
                     twin.attackEntityFrom(Names.damage(hit.get("type").getAsString(), attacker), hit.get("amount").getAsFloat());
                 } catch (RuntimeException | LinkageError ex) {
                     Bridge.problem(ex);
