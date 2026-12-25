@@ -76,6 +76,9 @@ public final class Client {
         MinecraftForge.EVENT_BUS.register(ears);
     }
 
+    /** The client's end of the connection; Minecraft forgets its own whenever a world loads. */
+    private static NetworkManager link;
+
     /** The first player joins, as over a network: every message of the mods goes the way it would. The calling thread is the server's. */
     static void join(GameProfile profile) {
         SocketAddress address = BridgeServer.current.getNetworkSystem().addLocalEndpoint();
@@ -95,7 +98,7 @@ public final class Client {
             manager.setNetHandler(new NetHandlerLoginClient(manager, minecraft, null));
             manager.scheduleOutboundPacket(new C00Handshake(5, address.toString(), 0, EnumConnectionState.LOGIN));
             manager.scheduleOutboundPacket(new C00PacketLoginStart(profile));
-            minecraft.myNetworkManager = manager;
+            minecraft.myNetworkManager = link = manager;
             return null;
         });
         long until = System.nanoTime() + 60_000_000_000L;
@@ -107,8 +110,8 @@ public final class Client {
                 BridgeServer.settle();
                 return;
             }
-            if (System.nanoTime() > until || !minecraft.myNetworkManager.isChannelOpen()) {
-                throw new IllegalStateException("the player did not join: " + minecraft.myNetworkManager.getExitMessage());
+            if (System.nanoTime() > until || !link.isChannelOpen()) {
+                throw new IllegalStateException("the player did not join: " + link.getExitMessage());
             }
             try {
                 Thread.sleep(5);
@@ -120,9 +123,9 @@ public final class Client {
 
     static void leave() {
         Sides.onClient(() -> {
-            if (minecraft.myNetworkManager != null) {
-                minecraft.myNetworkManager.closeChannel(new net.minecraft.util.ChatComponentText("closed"));
-                minecraft.myNetworkManager = null;
+            if (link != null) {
+                link.closeChannel(new net.minecraft.util.ChatComponentText("closed"));
+                minecraft.myNetworkManager = link = null;
             }
             minecraft.theIntegratedServer = null; // or it would wait for that to stop itself
             try {
@@ -142,7 +145,7 @@ public final class Client {
 
     /** Waits until what either side has sent has reached the other's queue. */
     static void quiet() {
-        NetworkManager manager = minecraft.myNetworkManager;
+        NetworkManager manager = link;
         if (manager == null || minecraft.theWorld == null) { // during a login the network waits for the client
             return;
         }
@@ -165,7 +168,7 @@ public final class Client {
 
     /** What has come for the client is done; whether there was anything, for either side. */
     static boolean settle() {
-        NetworkManager manager = minecraft.myNetworkManager;
+        NetworkManager manager = link;
         if (manager == null) {
             return false;
         }
@@ -569,7 +572,7 @@ public final class Client {
 
     /** What every answer says of the player's screen. The calling thread is the server's. */
     static void answer(JsonObject done) {
-        if (minecraft == null || minecraft.myNetworkManager == null) {
+        if (minecraft == null || link == null) {
             return;
         }
         GuiScreen now = minecraft.currentScreen instanceof GuiGameOver ? null : minecraft.currentScreen;
@@ -582,7 +585,7 @@ public final class Client {
         told = now;
         done.add("screen", screen);
         quiet();
-        boolean waiting = !minecraft.myNetworkManager.receivedPacketsQueue.isEmpty();
+        boolean waiting = !link.receivedPacketsQueue.isEmpty();
         for (NetworkManager end : new ArrayList<NetworkManager>(BridgeServer.current.getNetworkSystem().networkManagers)) {
             waiting |= !end.receivedPacketsQueue.isEmpty();
         }

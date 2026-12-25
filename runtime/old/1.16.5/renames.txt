@@ -33,7 +33,7 @@ Component\.literal\( => new net.minecraft.network.chat.TextComponent(
 getEyePosition\(\) => getEyePosition(1f)
 (?:net\.minecraft\.client\.)?Minecraft\.getInstance\(\)\.getBlockEntityRenderDispatcher\(\) => net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher.instance
 \bdev\.copperbrew\.since\.Holder<(net\.minecraft\.world\.level\.(?:dimension\.DimensionType|biome\.Biome))> => \1
-([\w.]+)\.getBlock\(\)\.isEntityBlock\(\) => \1.hasTileEntity()
+([\w.]+(?:\(\w+\))?)\.getBlock\(\)\.isEntityBlock\(\) => \1.hasTileEntity()
 \(BlockEntity entity\) \{\n        BlockPos pos = entity\.getBlockPos\(\)\.immutable\(\); => (BlockPos at, BlockEntity entity) {\n        BlockPos pos = at.immutable();
 \.getType\(\)\.isValid\(state\) => .getType().isValid(state.getBlock())
 \btype\.isValid\(state\) => type.isValid(state.getBlock())
@@ -329,6 +329,7 @@ return dimensionTypeRegistration\(\)\.value\(\) => return typeNow()
 ^import net\.minecraft\.world\.level\.entity\.EntityInLevelCallback;\n => 
 "", java\.util\.Optional\.empty\(\), java\.util\.Optional\.empty\(\), net\.minecraft\.client\.User\.Type\.LEGACY => "", "legacy"
 minecraft\.getBlockEntityRenderDispatcher\(\)\.prepare\(clientLevel, camera, null\) => net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher.instance.prepare(clientLevel, minecraft.getTextureManager(), minecraft.font, camera, null)
+ClientAdvancements\(minecraft, null\) => ClientAdvancements(minecraft)
 menu\.initializeContents\(.*\); => menu.setAll(content.getItems());
 player\.containerMenu\.setCarried\( => player.inventory.setCarried(
 menu\.setItem\(slot\.getSlot\(\), slot\.getStateId\(\), => menu.setItem(slot.getSlot(),

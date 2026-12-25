@@ -304,6 +304,20 @@ public final class BridgeClient {
             }
         }
         mirror();
+        tellAdvancements();
+    }
+
+    /** A client that joins is told every advancement; mods load what theirs unlock on it (Patchouli its books). */
+    private void tellAdvancements() {
+        try {
+            var told = new net.minecraft.client.multiplayer.ClientAdvancements(minecraft, null);
+            set(ClientPacketListener.class, listener, "advancements", told);
+            told.update(new net.minecraft.network.protocol.game.ClientboundUpdateAdvancementsPacket(true,
+                    bridge.server().getAdvancements().getAllAdvancements().stream().map(a -> new net.minecraft.network.protocol.game.ClientboundUpdateAdvancementsPacket.PositionedAdvancement(a, 0f, 0f)).toList(),
+                    java.util.Set.of(), java.util.Map.of(), false));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            bridge.problem(e);
+        }
     }
 
     private net.minecraft.client.Camera camera;

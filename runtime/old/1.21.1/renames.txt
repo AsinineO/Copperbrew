@@ -182,6 +182,9 @@ CompletableFuture<Void> reload\(SharedState state, Executor prepare, Preparation
 io\.netty\.channel\.ChannelFutureListener listener => net.minecraft.network.PacketSendListener listener
 [BridgeKeys.java]
 ^.*getCategory\(\)\.label\(\)(?:.*\n){2}.*\} =>                 o.addProperty("category", key.getCategory());
+[NeoBridgeNetworking.java]
+# This NeoForge keeps one table of what mods registered, for both ways; a two-way one's handler asks the context.
+put handlers => private static Map<ResourceLocation, IPayloadHandler<?>> handlers(String unused) {\n        try {\n            Field f = NetworkRegistry.class.getDeclaredField("PAYLOAD_REGISTRATIONS");\n            f.setAccessible(true);\n            var play = ((Map<ConnectionProtocol, Map<ResourceLocation, net.neoforged.neoforge.network.registration.PayloadRegistration<?>>>) f.get(null)).get(ConnectionProtocol.PLAY);\n            return play == null ? Map.of() : com.google.common.collect.Maps.transformValues(play, made -> made.handler());\n        } catch (ReflectiveOperationException e) {\n            throw new IllegalStateException(e);\n        }\n    }
 [BridgeChunkMap.java]
 super\(null, null, null\);(\n            throw new AssertionError\("allocated) => super(null, null);\1
 public boolean blockChanged\( => public void blockChanged(
@@ -403,9 +406,12 @@ properties\.add\(BuiltInRegistries\.BLOCK\.getKey\(block\)\.toString\(\), names\
 itemIds\.add\(id\.toString\(\)\) => itemIds.add(Later.item(id.toString()))
 componentDiff\(id, item\.components\(\), (.*)\); => Later.components(item, componentDiff(id, item.components(), \1));
 "template", (BuiltInRegistries\.(BLOCK|ITEM)\.getKey\(template\)\.toString\(\)) => "template", Later.name("\2", \1)
+net\.minecraft\.client\.color\.block\.BlockColors\.createDefault\(\) => net.minecraft.client.Minecraft.getInstance().getBlockColors()
 s\.getOcclusionShape\(\) => s.getOcclusionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO)
 "push_reaction", def\.getPistonPushReaction\(\)\.name\(\) => "push_reaction", switch (def.getPistonPushReaction()) { case NORMAL -> "PUSH_PULL"; case PUSH_ONLY -> "PUSH"; case DESTROY -> "POPPED"; case BLOCK -> "IMMOVEABLE"; case IGNORE -> "IGNORE_ENTITY"; }
 [BridgeClient.java]
+getAllAdvancements\(\)\.stream\(\)\.map\(a -> .*\)\.toList\(\), => getAllAdvancements(),
+java\.util\.Set\.of\(\), java\.util\.Map\.of\(\), false\) => java.util.Set.of(), java.util.Map.of())
 minecraft\.player = this\.player; => minecraft.player = this.player;\n        minecraft.cameraEntity = this.player;
 [BridgeLevel.java]
 Allocate\.fill\(level, null\); => level.data.setSpawn(net.minecraft.core.BlockPos.ZERO.above(64), 0f);\n        BridgeClient.set(Level.class, level, "profiler", (java.util.function.Supplier<net.minecraft.util.profiling.ProfilerFiller>) () -> net.minecraft.util.profiling.InactiveProfiler.INSTANCE);\n        Allocate.fill(level, null);
