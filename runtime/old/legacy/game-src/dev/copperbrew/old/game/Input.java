@@ -87,6 +87,21 @@ final class Input {
         }
     }
 
+    /** The keyboard's own keys held now, for mods that ask it and not the game. */
+    static void held(com.google.gson.JsonArray names) {
+        try {
+            ByteBuffer down = (ByteBuffer) field(Keyboard.class, "keyDownBuffer").get(null);
+            for (int i = 0; i < down.capacity(); i++) {
+                down.put(i, (byte) 0);
+            }
+            for (com.google.gson.JsonElement name : names) {
+                down.put(key(name.getAsString()), (byte) 1);
+            }
+        } catch (ReflectiveOperationException e) {
+            Bridge.problem(e);
+        }
+    }
+
     private static Field field(Class<?> of, String name) throws ReflectiveOperationException {
         Field f = of.getDeclaredField(name);
         f.setAccessible(true);
@@ -128,7 +143,7 @@ final class Input {
         Object[][] named = {{"escape", Keyboard.KEY_ESCAPE}, {"enter", Keyboard.KEY_RETURN}, {"backspace", Keyboard.KEY_BACK}, {"left.shift", Keyboard.KEY_LSHIFT},
             {"right.shift", Keyboard.KEY_RSHIFT}, {"left.control", Keyboard.KEY_LCONTROL}, {"right.control", Keyboard.KEY_RCONTROL}, {"left.alt", Keyboard.KEY_LMENU},
             {"right.alt", Keyboard.KEY_RMENU}, {"page.up", Keyboard.KEY_PRIOR}, {"page.down", Keyboard.KEY_NEXT}, {"equal", Keyboard.KEY_EQUALS},
-            {"left.bracket", Keyboard.KEY_LBRACKET}, {"right.bracket", Keyboard.KEY_RBRACKET}, {"grave.accent", Keyboard.KEY_GRAVE}, {"caps.lock", Keyboard.KEY_CAPITAL},
+            {"left.bracket", Keyboard.KEY_LBRACKET}, {"right.bracket", Keyboard.KEY_RBRACKET}, {"delete", Keyboard.KEY_DELETE}, {"grave.accent", Keyboard.KEY_GRAVE}, {"caps.lock", Keyboard.KEY_CAPITAL},
             {"keypad.enter", Keyboard.KEY_NUMPADENTER}, {"keypad.add", Keyboard.KEY_ADD}, {"keypad.subtract", Keyboard.KEY_SUBTRACT},
             {"keypad.multiply", Keyboard.KEY_MULTIPLY}, {"keypad.divide", Keyboard.KEY_DIVIDE}, {"keypad.decimal", Keyboard.KEY_DECIMAL}};
         for (Object[] one : named) {

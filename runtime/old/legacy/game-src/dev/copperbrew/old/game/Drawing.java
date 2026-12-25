@@ -47,6 +47,14 @@ final class Drawing {
     static float[] pose() {
         MATRIX.clear();
         GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, MATRIX);
+        if (!flat) {
+            GL11.glPushMatrix();
+            GL11.glLoadIdentity();
+            look(-1);
+            GL11.glMultMatrix(MATRIX);
+            GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, MATRIX);
+            GL11.glPopMatrix();
+        }
         float[] out = new float[16];
         MATRIX.get(out);
         return out;
@@ -69,11 +77,20 @@ final class Drawing {
     private static final int ROOM = 64;
     private static final int WINDOW = 8192;
 
+    /** The game's camera is never quite straight, and mods divide by what is only 0 in a straight one's matrix: this one is turned, and the room back. */
+    private static void look(int way) {
+        GL11.glRotatef(10 * way, 1, 1, 1);
+    }
+
     /** What {@code draw} draws around the point it takes as 0, 0, 0, in ops for Horizon's world. */
     static JsonArray world(Runnable draw) {
         JsonArray ops = new JsonArray();
         Faces faces = new Faces(ops);
-        begin(WINDOW, WINDOW, () -> GL11.glOrtho(-ROOM, ROOM, -ROOM, ROOM, -ROOM, ROOM));
+        begin(WINDOW, WINDOW, () -> {
+            GL11.glOrtho(-ROOM, ROOM, -ROOM, ROOM, -ROOM, ROOM);
+            look(-1);
+        });
+        look(1);
         try {
             flat = false;
             Gl.record(draw, new Gl.Sink() {

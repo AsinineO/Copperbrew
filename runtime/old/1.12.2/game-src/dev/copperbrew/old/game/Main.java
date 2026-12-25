@@ -74,6 +74,7 @@ public final class Main {
         Sides.client = Thread.currentThread();
         Sides.server = server;
         Client.install(minecraft);
+        net.minecraft.entity.Entity.nextEntityID = 1 << 30; // never one of Horizon's
         server.start();
         Sides.serveClient();
         if (failed[0] != null) {

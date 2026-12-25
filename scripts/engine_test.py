@@ -15,6 +15,7 @@ import collections
 import json
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
@@ -63,7 +64,7 @@ class Engine:
         self.process = subprocess.Popen(command, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
                                         encoding="utf-8", errors="replace")
         self.blocks, self.asked, self.faults, self.about = {}, collections.Counter(), {}, "start"
-        self.changed, self.told, self.spawned = set(), [], []
+        self.changed, self.told, self.spawned, self.worn = set(), [], [], {}
         self.read()  # ready
 
     def state(self, x, y, z):
@@ -118,6 +119,8 @@ class Engine:
         done["ms"] = round((time.time() - began) * 1000)
         for text in ([f"{done['error']}\n{done.get('trace', '')}"] if "error" in done else []) + done.get("problems", []):
             self.fault(text)
+        for w in done.get("worn", []):
+            self.worn[w["id"]] = sorted({o.get("sprite", o.get("item")) for o in w["ops"] or []})
         self.told += done.get("to_players", done.get("players", []))
         return done
 
@@ -131,7 +134,10 @@ class Engine:
         changed, self.changed = [list(c) for c in self.changed], set()
         return self.call(op="creatures", dim="minecraft:overworld", players=[self.player()], game_time=now, day_time=now, clock_time=now,
                          weather=[0.0, 0.0], creatures=list(creatures), hurts=[], gone=list(gone), changed=changed, unloaded=[], world_seed=1,
-                         entities=[], server_start=now == 0, made_block_entities=[list(p) for p in made])
+                         entities=self.near, server_start=now == 0, made_block_entities=[list(p) for p in made])
+
+    near = [{"id": 901, "type": "minecraft:zombie", "head": 20.0, "body": 0.0,
+             "nbt": {"C": {"Pos": [{"D": 4.5}, {"D": 64.0}, {"D": -6.5}], "Rotation": [{"F": 0.0}, {"F": 0.0}], "Health": {"F": 20.0}}}}]
 
     held = None  # an item's id, in the player's hand
 
@@ -142,7 +148,7 @@ class Engine:
 
     def player(self):
         hand = [[0, json.dumps({"id": self.held, "count": 1})]] if self.held else []
-        return {"uuid": PLAYER, "name": "Tester", "pos": [0.5, 64.0, -6.5], "sneaking": False, "creative": True, "selected": 0,
+        return {"uuid": PLAYER, "id": 900, "body": 0.0, "name": "Tester", "pos": [0.5, 64.0, -6.5], "sneaking": False, "creative": True, "selected": 0,
                 "look": [0.0, 0.0], "health": 20.0, "max_health": 20.0, "food": [20, 5.0], "effects": [],
                 "xp": {"level": 0, "progress": 0.0, "total": 0}, "inventory": hand, "inventory_hash": "0"}
 
@@ -238,6 +244,12 @@ def main():
             e.set(pos, "minecraft:stone" if pos[1] < 64 else "minecraft:air")
         if left_there:
             e.blocks.clear()
+        born = [m for m in e.told if m.get("kind") == "entity"]  # a spawn egg's creature would stand where the next block goes
+        if born:
+            e.told = [m for m in e.told if m not in born]
+            clock += 1
+            e.tick(clock, gone=[str(uuid.UUID(bytes=struct.pack(">4i", *map(int, i)))) for m in born
+                                if (i := re.findall(r"-?\d+", (re.search(r"UUID:\s*\[I;([^\]]*)", m["nbt"]) or [0, ""])[1]))])
             clock += 1
             e.tick(clock)
     grown, slowest = collections.Counter(), (0, "")
@@ -259,6 +271,7 @@ def main():
     if len(drawn) <= 12:
         print("faces drawn:", drawn)
     print("not drawn:", ", ".join(blank)[:1500])
+    print("drawn on others:", e.worn)
     for key, (n, about, lines) in sorted(e.faults.items(), key=lambda f: -f[1][0])[:args.faults]:
         print(f"\n{n} x ({about[:120]})\n  " + "\n  ".join(l.strip()[:230] for l in lines[:args.lines]))
     # What the loader's event bus or the bridge only logged.

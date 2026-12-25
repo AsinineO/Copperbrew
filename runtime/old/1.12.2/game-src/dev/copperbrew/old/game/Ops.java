@@ -89,6 +89,7 @@ final class Ops {
                         (float) (hit.x - pos.getX()), (float) (hit.y - pos.getY()), (float) (hit.z - pos.getZ()));
                 done.addProperty("result", used ? "success" : "pass");
             }
+            case "died" -> Neighbours.died(world, player(request), request, done);
             case "click" -> click(request, done, world, pos);
             case "item" -> {
                 BridgePlayer player = player(request);
@@ -276,6 +277,7 @@ final class Ops {
             }
             FMLCommonHandler.instance().onPreWorldTick(world);
             Creatures.tick(world, request, done);
+            Neighbours.tick(world);
             List<BlockPos> made = new ArrayList<>();
             list(request, "made_block_entities").forEach(p -> made.add(pos(p.getAsJsonArray())));
             world.tickTiles(made, players);

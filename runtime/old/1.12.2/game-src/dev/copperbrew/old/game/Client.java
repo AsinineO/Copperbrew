@@ -86,6 +86,9 @@ public final class Client {
         loader.setActiveModContainer(null);
     }
 
+    /** The client's end of the line; the game forgets its own once the player is in the world. */
+    private static NetworkManager manager;
+
     /** The first player joins, as over a network: every message of the mods goes the way it would. The calling thread is the server's. */
     static void join(GameProfile profile) {
         SocketAddress address = BridgeServer.current.getNetworkSystem().addLocalEndpoint();
@@ -96,7 +99,7 @@ public final class Client {
             hello.hasFMLMarker = true; // as it is after being sent and read
             manager.sendPacket(hello);
             manager.sendPacket(new CPacketLoginStart(profile));
-            minecraft.networkManager = manager;
+            minecraft.networkManager = Client.manager = manager;
             return null;
         });
         long until = System.nanoTime() + 30_000_000_000L;
@@ -108,8 +111,8 @@ public final class Client {
                 BridgeServer.settle();
                 return;
             }
-            if (System.nanoTime() > until || !minecraft.networkManager.isChannelOpen()) {
-                throw new IllegalStateException("the player did not join: " + minecraft.networkManager.getExitMessage());
+            if (System.nanoTime() > until || !manager.isChannelOpen()) {
+                throw new IllegalStateException("the player did not join: " + manager.getExitMessage());
             }
             try {
                 Thread.sleep(5);
@@ -121,15 +124,16 @@ public final class Client {
 
     static void leave() {
         Sides.onClient(() -> {
-            if (minecraft.networkManager != null) {
-                minecraft.networkManager.closeChannel(new net.minecraft.util.text.TextComponentString("closed"));
-                minecraft.networkManager = null;
+            if (manager != null) {
+                manager.closeChannel(new net.minecraft.util.text.TextComponentString("closed"));
+                manager = minecraft.networkManager = null;
             }
             minecraft.integratedServer = null; // or it would wait for that to stop itself
             minecraft.loadWorld(null);
             minecraft.integratedServer = BridgeServer.current;
             minecraft.currentScreen = null;
             DRAWN.clear();
+            Mirrors.clear();
             return null;
         });
         BridgeServer.current.getNetworkSystem().terminateEndpoints();
@@ -138,7 +142,7 @@ public final class Client {
 
     /** Waits until what either side has sent has reached the other's queue. */
     static void quiet() {
-        NetworkManager manager = minecraft.networkManager;
+        NetworkManager manager = Client.manager;
         if (manager == null) {
             return;
         }
@@ -161,11 +165,11 @@ public final class Client {
 
     /** What has come for the client is done; whether there was anything. */
     static boolean settle() {
-        if (minecraft.networkManager == null || minecraft.scheduledTasks.isEmpty() && minecraft.world != null) {
+        if (manager == null || minecraft.scheduledTasks.isEmpty() && minecraft.world != null) {
             return false;
         }
         return Sides.onClient(() -> {
-            minecraft.networkManager.processReceivedPackets();
+            manager.processReceivedPackets();
             boolean any = false;
             while (true) {
                 FutureTask<?> task;
@@ -347,8 +351,14 @@ public final class Client {
             if (request.get("keys") instanceof JsonObject keys) {
                 keys(keys);
             }
+            List<Entity> near = Neighbours.all();
+            Set<Integer> horizons = new HashSet<>();
+            near.forEach(e -> horizons.add(e.getEntityId()));
+            near.addAll(Creatures.all(world));
             try {
+                Mirrors.follow(minecraft, near);
                 minecraft.runTick();
+                net.minecraftforge.fml.common.FMLCommonHandler.instance().onRenderTickStart(1);
             } catch (RuntimeException | LinkageError e) {
                 Bridge.once("the client's tick", e);
             }
@@ -356,6 +366,10 @@ public final class Client {
             JsonArray drawn = tiles(world, real);
             if (drawn.size() > 0) {
                 done.add("drawn", drawn);
+            }
+            JsonArray worn = Mirrors.worn(minecraft, horizons, real.horizon);
+            if (worn.size() > 0) {
+                done.add("worn", worn);
             }
             if (request.get("hud") instanceof JsonObject hud) {
                 JsonArray size = hud.getAsJsonArray("size");
@@ -375,6 +389,8 @@ public final class Client {
         mine.lastTickPosZ = mine.prevPosZ = real.posZ;
         mine.prevRotationYaw = real.rotationYaw;
         mine.prevRotationPitch = real.rotationPitch;
+        mine.rotationYawHead = mine.prevRotationYawHead = real.rotationYaw;
+        mine.renderYawOffset = mine.prevRenderYawOffset = real.renderYawOffset;
         mine.motionX = mine.motionY = mine.motionZ = 0;
         mine.inventory.currentItem = real.inventory.currentItem;
         mine.capabilities.isCreativeMode = real.capabilities.isCreativeMode;
@@ -519,7 +535,7 @@ public final class Client {
 
     /** What every answer says of the player's screen. The calling thread is the server's. */
     static void answer(JsonObject done) {
-        if (minecraft == null || minecraft.networkManager == null) {
+        if (minecraft == null || manager == null) {
             return;
         }
         GuiScreen now = minecraft.currentScreen instanceof GuiGameOver ? null : minecraft.currentScreen;
@@ -582,6 +598,7 @@ public final class Client {
                     });
                 }
             }
+            attempt("the overlay", () -> net.minecraftforge.fml.common.FMLCommonHandler.instance().onRenderTickEnd(1));
         });
     }
 
@@ -638,6 +655,9 @@ public final class Client {
 
     /** What Horizon says of the keys: {@code {"down": [names], "clicks": {name: times}}}. */
     private static void keys(JsonObject said) {
+        if (said.has("raw") && minecraft.currentScreen == null) {
+            Input.held(said.getAsJsonArray("raw"));
+        }
         Set<String> down = new HashSet<>();
         said.getAsJsonArray("down").forEach(name -> down.add(name.getAsString()));
         JsonObject clicks = said.getAsJsonObject("clicks");

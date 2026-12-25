@@ -16,7 +16,7 @@ fn call_worldgen(request: Value) -> Option<Value> {
 }
 
 /// Standard base64, as Java's `Base64.getEncoder()` writes it.
-fn base64(text: &str) -> Vec<u8> {
+pub(super) fn base64(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0u32);
     for c in text.bytes() {

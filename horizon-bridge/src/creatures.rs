@@ -298,6 +298,7 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
             prepared.as_millis(), took.as_millis(), answer["java_us"]));
     }
     super::drawn::learn(host, &answer);
+    super::drawn::learn_worn(host, &answer);
     super::hud::learn(&answer);
     for c in answer["creatures"].as_array().into_iter().flatten() {
         let Some(entity) = c["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
@@ -340,11 +341,53 @@ pub(super) fn near(host: &mut dyn ServerHost, dimension: &str, players: &[mod_ap
             if kind == "minecraft:player" {
                 continue;
             }
-            let Some(nbt) = entity.nbt(host) else { continue };
-            out.push(json!({ "id": id, "type": kind, "nbt": json_of(&mod_api::Tag::Compound(nbt)) }));
+            out.extend(neighbour(host, entity, &kind));
         }
     }
     out
+}
+
+/// One of Horizon's own entities, as the mods' side reads it.
+fn neighbour(host: &mut dyn ServerHost, entity: EntityRef, kind: &str) -> Option<Value> {
+    Some(json!({ "id": entity.id(), "type": kind, "nbt": json_of(&mod_api::Tag::Compound(entity.nbt(host)?)),
+        "head": entity.head_yaw(host), "body": entity.body_yaw(host) }))
+}
+
+/// One of Horizon's own mobs, or a player, died: each front end's mods hear of it, and take, change
+/// or add drops in turn.
+pub(super) fn died(host: &mut dyn ServerHost, event: &mut mod_api::LivingDropsEvent<'_>) {
+    let Some(entity) = host.entity(event.entity) else { return };
+    let everyone = |host: &dyn ServerHost, dimension: &str| host.level(dimension).and_then(|l| l.online_players(host)).unwrap_or_default();
+    let Some(dimension) = entity.level(host).and_then(|l| l.dimension().id(host)) else { return };
+    let players = everyone(host, &dimension);
+    let told = |host: &dyn ServerHost, id: u32| players.iter().find(|p| p.entity().id() == id).map(|p| super::player_json(host, *p));
+    let who = if event.kind == "minecraft:player" { None } else { neighbour(host, entity, event.kind) };
+    let killer = event.source.causing as u32;
+    let mut request = json!({
+        "op": "died", "dim": dimension, "entity": who, "player": told(host, if event.kind == "minecraft:player" { event.entity } else { killer }),
+        "type": event.source.damage_type, "attacker": (killer != 0).then_some(killer), "recently_hit": event.recently_hit,
+    });
+    if killer != 0 && request["player"].is_null() {
+        if let Some((attacker, kind)) = host.entity(killer).and_then(|a| Some((a, a.kind(host)?.id(host)))) {
+            request["killer"] = json!(neighbour(host, attacker, &kind.to_string()));
+        }
+    }
+    let at = entity.position(host).unwrap_or_default();
+    for g in 0..super::group_count() {
+        request["drops"] = event.drops.iter().map(|d| json!(d.stack.to_nbt(host).map(|n| super::snbt(&mod_api::Tag::Compound(n))))).collect();
+        let Some(answer) = super::call_group(host, &dimension, g, &request) else { continue };
+        let gone: HashSet<usize> = answer["taken"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|i| i as usize).collect();
+        let mut index = 0;
+        event.drops.retain(|_| {
+            index += 1;
+            !gone.contains(&(index - 1))
+        });
+        for text in answer["added"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if let Some(stack) = host.item_from_snbt(text) {
+                event.drops.push(mod_api::ItemDrop::new(stack, [at[0], at[1] + 0.5, at[2]], [0.0, 0.2, 0.0], 10));
+            }
+        }
+    }
 }
 
 /// A tag as typed JSON (Java's `BridgeNeighbours` reads and writes the same).

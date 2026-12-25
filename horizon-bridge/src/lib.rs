@@ -1199,6 +1199,8 @@ fn player_json(host: &dyn ServerHost, player: PlayerRef) -> Value {
     let uuid = uuid_string(player.uuid());
     let mut out = json!({
         "uuid": uuid,
+        "id": player.entity().id(),
+        "body": player.entity().body_yaw(host),
         "name": player.name(host),
         "pos": player.entity().position(host),
         "sneaking": player.entity().is_shift_key_down(host).unwrap_or(false),
@@ -1534,6 +1536,10 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
                     sound_source(item["source"].as_str().unwrap_or_default()),
                     item["volume"].as_f64().unwrap_or(1.0) as f32, item["pitch"].as_f64().unwrap_or(1.0) as f32);
             }
+            continue;
+        }
+        if kind == "picture" {
+            drawn::picture(item);
             continue;
         }
         if kind == "level_event" {
@@ -2637,9 +2643,13 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    /// A creature's body drops nothing: its twin dropped the mod's own loot.
-    fn living_drops(&self, _host: &mut dyn ServerHost, event: &mut mod_api::LivingDropsEvent<'_>) -> Flow {
-        if creatures::is_creature(event.kind) { Flow::Cancel } else { Flow::Continue }
+    /// A creature's body drops nothing: its twin dropped the mod's own loot. Horizon's own ask the mods.
+    fn living_drops(&self, host: &mut dyn ServerHost, event: &mut mod_api::LivingDropsEvent<'_>) -> Flow {
+        if creatures::is_creature(event.kind) {
+            return Flow::Cancel;
+        }
+        creatures::died(host, event);
+        Flow::Continue
     }
 
     fn living_experience_drop(&self, _host: &mut dyn ServerHost, event: &mut mod_api::LivingExperienceDropEvent<'_>) -> Flow {
@@ -2662,6 +2672,7 @@ impl Hooks for Mod {
         }
         send_input();
         keys::client_tick(host);
+        drawn::client_tick(host);
         hud::client_tick(host);
         match SCREEN_WANTED.swap(0, Ordering::Relaxed) {
             SCREEN_OPEN => {
@@ -2767,6 +2778,10 @@ impl Hooks for Mod {
     /// The mods' creatures drawn by their own models (see `models`).
     fn register_entity_renderers(&self, _: &RegistrationContext, event: &mut mod_api::RegisterEntityRenderersEvent<'_>) {
         models::register(event.renderers);
+    }
+
+    fn register_entity_layers(&self, _: &RegistrationContext, event: &mut mod_api::RegisterEntityLayersEvent<'_>) {
+        drawn::register_layers(&mut *event.layers);
     }
 
     /// Items whose model the mods' own code decides: drawn as the Java side resolves them (see `items`).

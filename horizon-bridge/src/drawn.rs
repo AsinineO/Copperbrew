@@ -28,6 +28,14 @@ struct Drawing {
     came: Instant,
     after: Duration,
 }
+
+impl Drawing {
+    /// How far from `before` to `now` it is; long after the last one it is a change (a door), not a movement.
+    fn eased(&self) -> f32 {
+        let moves = !self.after.is_zero() && self.after < Duration::from_millis(400);
+        if moves { (self.came.elapsed().as_secs_f32() / self.after.as_secs_f32()).min(1.0) } else { 1.0 }
+    }
+}
 /// Sprites and items Horizon did not know, reported once each.
 static UNKNOWN: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
 
@@ -112,6 +120,86 @@ pub(super) fn draw_all(draw: &mut dyn BlockEntityDrawContext, before: &[Op], ops
     }
 }
 
+/// What the mods draw on Horizon's own creatures and players (a hat, a backpack, wings), by the
+/// entity's id and the front end that draws it, with the way the body faced there.
+static WORN: Mutex<Option<HashMap<u32, HashMap<String, (f32, Drawing)>>>> = Mutex::new(None);
+
+/// `"worn": [{"id", "by", "body", "ops": [...] or null}]`.
+pub(super) fn learn_worn(host: &dyn ServerHost, answer: &Value) {
+    let Some(list) = answer["worn"].as_array() else { return };
+    let Ok(mut worn) = WORN.lock() else { return };
+    let worn = worn.get_or_insert_with(HashMap::new);
+    for w in list {
+        let (Some(id), Some(by)) = (w["id"].as_u64(), w["by"].as_str()) else { continue };
+        let on = worn.entry(id as u32).or_default();
+        let last = on.remove(by);
+        if let Some(ops) = w["ops"].as_array() {
+            let came = Instant::now();
+            let (before, after) = last.map_or((Vec::new(), Duration::ZERO), |(_, last)| (last.now, came - last.came));
+            on.insert(by.to_owned(), (f(&w["body"]), Drawing { before, now: parse_all(host, ops), came, after }));
+        }
+        if on.is_empty() {
+            worn.remove(&(id as u32));
+        }
+    }
+}
+
+struct Worn;
+
+impl mod_api::EntityRenderLayer for Worn {
+    fn submit(&self, entity: &mod_api::EntityRenderState, _: Option<&mod_api::PosedParts>, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
+        let Ok(worn) = WORN.lock() else { return Ok(()) };
+        for (body, drawing) in worn.as_ref().and_then(|w| w.get(&entity.id)).into_iter().flat_map(HashMap::values) {
+            draw.push();
+            // Drawn there in the world's directions, and here in the body's.
+            draw.rotate_about([0.0, 1.0, 0.0], *body, [0.0; 3]);
+            let t = drawing.eased();
+            draw_all(draw, &drawing.before, &drawing.now, t, |tint| tint);
+            draw.pop();
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn register_layers(layers: &mut dyn mod_api::EntityLayers) {
+    use mod_api::LayerTarget;
+    let layer = std::sync::Arc::new(Worn);
+    for model in layers.player_models() {
+        let _ = layers.add(LayerTarget::Player(model), layer.clone());
+    }
+    for kind in layers.entity_types() {
+        // Two draw in ways of their own that take no layers.
+        if layers.is_living(&kind) && !matches!(kind.as_str(), "minecraft:armor_stand" | "minecraft:ender_dragon") {
+            let _ = layers.add(LayerTarget::Entity(kind), layer.clone());
+        }
+    }
+}
+
+/// Pictures the mods' code made, on their way to Horizon's atlas: name, width, height, RGBA.
+static PICTURES: Mutex<Vec<(String, u32, u32, Vec<u8>)>> = Mutex::new(Vec::new());
+
+pub(super) fn picture(told: &Value) {
+    let (Some(name), Some(rgba)) = (told["name"].as_str(), told["rgba"].as_str()) else { return };
+    let side = |i: usize| told["size"][i].as_u64().unwrap_or(0) as u32;
+    if let Ok(mut pictures) = PICTURES.lock() {
+        pictures.push((name.to_owned(), side(0), side(1), super::dimensions::base64(rgba)));
+    }
+}
+
+pub(super) fn client_tick(host: &mut dyn ClientHost) {
+    let Ok(mut pictures) = PICTURES.lock() else { return };
+    for (name, w, h, rgba) in pictures.drain(..) {
+        let Ok(id) = mod_api::Identifier::parse(&name) else { continue };
+        let mut done = host.create_dynamic_texture(&id, w, h, &rgba);
+        if matches!(done, Err(mod_api::DynamicTextureError::NameTaken)) {
+            done = host.update_dynamic_texture(&id, w, h, &rgba);
+        }
+        if let Err(e) = done {
+            super::log(&format!("drawing: Horizon takes no picture {name} ({w} by {h}): {e:?}"));
+        }
+    }
+}
+
 /// What Java's answer said was drawn (`"drawn": [{"pos": [x, y, z], "ops": [...] or null}]`).
 pub fn learn(host: &dyn ServerHost, answer: &Value) {
     let Some(list) = answer["drawn"].as_array() else { return };
@@ -190,9 +278,7 @@ impl BlockEntityPart for Drawn {
         if !ops.is_empty() && !SUBMITTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             super::log(&format!("block entity drawing: Horizon asked to draw {:?} ({} ops)", event.pos, ops.len()));
         }
-        // Long after the last one it is a change (a door), not a movement.
-        let eased = !drawing.after.is_zero() && drawing.after < Duration::from_millis(400);
-        let t = if eased { (drawing.came.elapsed().as_secs_f32() / drawing.after.as_secs_f32()).min(1.0) } else { 1.0 };
+        let t = drawing.eased();
         draw_all(&mut *event.draw, &drawing.before, ops, t, |tint| tint);
     }
 }
