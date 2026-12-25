@@ -49,6 +49,7 @@ def with_mods(loader, folder):
             shutil.copy2(engine / "game" / name, game / name)
     test_mods.place(test_mods.usable(sorted(folder.glob("*.jar")), notes, loader), game / "mods")
     print("\n".join(f"left out {name}: {why}" for name, why in notes.items()))
+    test_mods.convert(engine, "try")
     test_mods.run_export(test_mods.engine_command(engine, "try"), game, engine / "export.json", f"{loader}-try")
 
 

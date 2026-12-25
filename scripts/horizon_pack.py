@@ -18,6 +18,7 @@ The mod folder is rewritten on every run. Keys starting with "java_" are Copperb
 the behaviour bridge, not Horizon's, and are left out.
 """
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import re
@@ -44,7 +45,7 @@ def mod_identity(jar):
     with zipfile.ZipFile(jar) as z:
         names = z.namelist()
         if "fabric.mod.json" in names:
-            meta = json.loads(z.read("fabric.mod.json").decode("utf-8"))
+            meta = json.loads(z.read("fabric.mod.json").decode("utf-8"), strict=False)
             mod_id, version = meta["id"], str(meta["version"])
         elif "META-INF/neoforge.mods.toml" not in names:  # only carries other jars
             mod_id, version = re.sub(r"[^a-z0-9_]+", "_", Path(jar).stem.lower()), "0"
@@ -80,7 +81,8 @@ def within(value, least, most):
     return max(least, min(most, value)) if isinstance(value, int) else value
 
 
-def declaration(entry, properties):
+def declaration(entry, properties, types=None):
+    """An entry of the export as Horizon reads it, with only the component `types` Horizon knows."""
     out = {k: v for k, v in entry.items() if k != "id" and not k.startswith("java_")}
     if "state_light" in out:
         out["state_light"] = within(out["state_light"], 0, 15)
@@ -88,6 +90,13 @@ def declaration(entry, properties):
                                     ("properties", "max_stack_size", 1, 99), ("components", "minecraft:max_stack_size", 1, 99)):
         if key in (out.get(where) or {}):
             out[where] = {**out[where], key: within(out[where][key], least, most)}
+    own = out.get("components")
+    if own and types:
+        out["components"] = {k: v for k, v in own.items() if k.lstrip("!") in types}
+        if "minecraft:unbreakable" in own and "minecraft:unbreakable" not in types:  # no durability, so it never breaks
+            for key in ("minecraft:max_damage", "minecraft:damage"):
+                out["components"].pop(key, None)
+                out["components"]["!" + key] = {}
     if properties is not None and isinstance(out.get("properties"), dict):
         out["properties"] = {k: v for k, v in out["properties"].items() if k in properties}
     return out
@@ -604,9 +613,31 @@ def creature_bodies(export, mod):
     return n
 
 
+class Made:
+    """A file or folder this script makes in the mod, kept in memory until `gathered`: written one by one and
+    read again, a hundred thousand small files take minutes. Used as a Path is."""
+
+    def __init__(self, files, name=""):
+        self.files, self.name = files, name
+
+    def __truediv__(self, part):
+        return Made(self.files, f"{self.name}/{part}".lstrip("/"))
+
+    def exists(self):
+        return self.name in self.files
+
+    def read_bytes(self):
+        return self.files[self.name]
+
+    def read_text(self, encoding="utf-8"):
+        return self.files[self.name].decode(encoding)
+
+    def write_bytes(self, data):
+        self.files[self.name] = data
+
+
 def write_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
+    path.write_bytes(json.dumps(value).encode())
 
 
 def toml_string(s):
@@ -654,19 +685,29 @@ def common_tags(export, mod):
 OWN_FOLDERS = {"gui", "item", "block", "font", "environment", "misc", "painting", "entity", "particle", "mob_effect", "map", "trims"}
 
 
-def gathered(mod, out):
-    """Moves the files made here into the jar `out`, whose names it answers: the launcher copies loose files one
-    by one at every start. What Horizon looks for in the mod itself (its declarations) stays."""
-    names = set()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("META-INF/neoforge.mods.toml", '[[mods]]\nmodId = "copperbrew_made"\nversion = "1"\n')
-        for file in sorted(f for side in ("assets", "data") for f in (mod / side).rglob("*") if f.is_file()):
-            name = file.relative_to(mod).as_posix()
-            side, ns, kind = name.split("/")[:3]
-            if side == "assets" or ns != "copperbrew_bridge" and kind != "horizon":
-                names.add(name)
-                z.write(file, name)
-                file.unlink()
+def gathered(made, mod, out):
+    """Puts the files made here into the jar `out`, whose names it answers: the launcher copies loose files one
+    by one at every start. What Horizon looks for in the mod itself (its declarations) goes there."""
+    names, loose = set(), {}
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+            z.writestr("META-INF/neoforge.mods.toml", '[[mods]]\nmodId = "copperbrew_made"\nversion = "1"\n')
+            for name, data in sorted(made.files.items()):
+                side, ns, kind = name.split("/")[:3]
+                if side == "assets" or ns != "copperbrew_bridge" and kind != "horizon":
+                    names.add(name)
+                    z.writestr(name, data)
+    for name, data in made.files.items():
+        if name not in names:
+            loose.setdefault((mod / name).parent, []).append((name, data))
+
+    def written(folder):
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, data in loose[folder]:
+            (mod / name).write_bytes(data)
+    with concurrent.futures.ThreadPoolExecutor() as many:
+        list(many.map(written, loose))
     return names
 
 
@@ -746,8 +787,7 @@ def kind_lists(jars, mod, minecraft=None):
                 text = z.read(name).decode("utf-8", "replace")
                 changed = KIND_LIST.sub(asked, text)
                 if changed != text:
-                    (mod / name).parent.mkdir(parents=True, exist_ok=True)
-                    (mod / name).write_text(changed, encoding="utf-8", newline="\n")
+                    (mod / name).write_bytes(changed.encode())
                     count += 1
     return count
 
@@ -855,7 +895,6 @@ def vanilla_changes(export, jars, mod, minecraft=None):
     on (`add_pack_finders`). For one its mod switches off, vanilla's own (from the jar `minecraft`) goes in."""
     vanilla = zipfile.ZipFile(minecraft) if minecraft else None
     pack = mod / "data" / "copperbrew_bridge" / "datapacks" / "vanilla_changes"
-    rewritten = mod / "data" / "minecraft"
     files = {}
     for jar in jars:
         with zipfile.ZipFile(jar) as z:
@@ -863,7 +902,7 @@ def vanilla_changes(export, jars, mod, minecraft=None):
                 changes = name.startswith("data/minecraft/") and "/tags/" not in name
                 if (changes or PACK_ONLY.match(name)) and name.endswith((".json", ".nbt", ".mcfunction")):
                     copy = mod / name  # answered or rewritten above
-                    data = copy.read_bytes() if copy.is_file() else z.read(name)
+                    data = copy.read_bytes() if copy.exists() else z.read(name)
                     if name.endswith(".json"):
                         try:
                             if json.loads(data.decode("utf-8-sig")).get("neoforge:conditions") == [{"type": "neoforge:false"}]:
@@ -874,9 +913,8 @@ def vanilla_changes(export, jars, mod, minecraft=None):
                         except (ValueError, AttributeError):
                             continue  # broken in the jar: Java leaves it out too
                     files[name] = data
-    for copy in list(rewritten.rglob("*")):
-        if copy.is_file() and copy.relative_to(rewritten).parts[0] != "tags":
-            copy.unlink()  # Horizon refuses the whole mod for one outside a data pack
+    for name in [n for n in mod.files if n.startswith("data/minecraft/") and not n.startswith("data/minecraft/tags/")]:
+        del mod.files[name]  # Horizon refuses the whole mod for one outside a data pack
     # A biome layout the mods' code made, in the dimension's own file.
     for of, source in export.get("biome_layouts", {}).items():
         dimension = {"minecraft:nether": "minecraft:the_nether"}.get(of, of)
@@ -890,7 +928,6 @@ def vanilla_changes(export, jars, mod, minecraft=None):
     if files:
         write_json(pack / "pack.mcmeta", {"pack": {"description": "What the mods change of vanilla", "min_format": 121, "max_format": 121}})
     for name, data in files.items():
-        (pack / name).parent.mkdir(parents=True, exist_ok=True)
         (pack / name).write_bytes(data)
     return len(files)
 
@@ -1048,6 +1085,7 @@ def main():
     exports = without_twice([json.loads(Path(e).read_text(encoding="utf-8")) for e in args.export])
     if len(exports) > 1 and (len(args.bridge) != len(exports) or len(args.loader) != len(exports)):
         ap.error("several exports need one --bridge and one --loader each, in the same order")
+    types = set(exports[0].get("vanilla_component_types", []))
     export = merge_exports(exports)
     # Each process's group: the loader, its command, the namespaces its mods own, and the vanilla
     # ids its mods replaced (filled as the jars are read).
@@ -1067,16 +1105,17 @@ def main():
     if args.bridge:
         # One Horizon mod: the bridge carries the content too, as Horizon lets one mod only own a
         # namespace, and the bridge's code (dimensions, load conditions) must be in the mods' ones.
-        mod = copy_bridge(home)
+        place = copy_bridge(home)
     else:
-        mod = content
-        mod.mkdir(parents=True)
+        place = content
+        place.mkdir(parents=True)
+    mod = Made({f.relative_to(place).as_posix(): f.read_bytes() for side in ("assets", "data") for f in (place / side).rglob("*") if f.is_file()})
 
     counts = {}
     for kind, folder in (("blocks", "block"), ("items", "item"), ("creative_tabs", "creative_tab")):
         for entry in export.get(kind, []):
             ns, path = entry["id"].split(":", 1)
-            write_json(mod / "data" / ns / "horizon" / folder / f"{path}.json", declaration(entry, properties))
+            write_json(mod / "data" / ns / "horizon" / folder / f"{path}.json", declaration(entry, properties, types))
             counts[kind] = counts.get(kind, 0) + 1
 
     if args.bridge:
@@ -1096,7 +1135,7 @@ def main():
     for jar in args.jar:
         with zipfile.ZipFile(jar) as z:
             for path, holds in answered.items():
-                if path in z.namelist():
+                if path in z.NameToInfo:
                     data = json.loads(z.read(path).decode("utf-8"))
                     data["neoforge:conditions"] = [{"type": "neoforge:true" if holds else "neoforge:false"}]
                     write_json(mod / path, data)
@@ -1124,15 +1163,15 @@ def main():
 
     # With those of mods that add no block or item (world generation only) but had a file rewritten:
     # Horizon refuses all of a mod's content for one file outside its namespaces.
-    written = {d.name for side in ("data", "assets") for d in (mod / side).glob("*") if d.is_dir()}
-    made = gathered(mod, home / "copperbrew" / "made.jar") if args.bridge else set()
+    written = {name.split("/")[1] for name in mod.files}
+    made = gathered(mod, place, home / "copperbrew" / "made.jar" if args.bridge else None)
 
     # Horizon's copy of each jar. Horizon reads some files from every layer (biome and structure
     # modifiers add up rather than replace), so a file this script rewrote above is left out of the
     # jar's copy: only the rewritten one is read. The player's jar itself is never changed.
     jars = []
     store = home / "jars"
-    packed = mod / "data" / "copperbrew_bridge" / "datapacks" / "vanilla_changes"
+    packed = "data/copperbrew_bridge/datapacks/vanilla_changes/"
     store.mkdir(parents=True, exist_ok=True)
     ours = [home / "copperbrew" / "made.jar"] if args.bridge else []
     for jar in [*args.jar, pictures(args.jar, home / "copperbrew" / "pictures.jar"), *ours]:
@@ -1141,7 +1180,7 @@ def main():
             continue
         with zipfile.ZipFile(jar) as z:
             replaced = {n for n in z.namelist() if n.startswith(("data/", "assets/")) and
-                        (jar not in ours and n in made or (mod / n).is_file() or (packed / n).is_file())}
+                        (jar not in ours and n in made or n in mod.files and n not in made or packed + n in mod.files)}
             replaced |= {n for n in z.namelist() if n.startswith("data/") and n.endswith(".json") and not readable(z.read(n))}
         if replaced:
             staging = store / "staging.jar"
@@ -1176,14 +1215,14 @@ def main():
                       f"sha512 = {toml_string(digest)}"]
     namespace_line = "namespaces = [" + ", ".join(toml_string(ns) for ns in namespaces) + "]"
     if args.bridge:
-        manifest = (mod / "horizon-mod.toml").read_text(encoding="utf-8").splitlines()
+        manifest = (place / "horizon-mod.toml").read_text(encoding="utf-8").splitlines()
         at = next(i for i, line in enumerate(manifest) if line.startswith("["))
         manifest = manifest[:at] + [namespace_line, ""] + manifest[at:] + jar_lines
-        (mod / "horizon-mod.toml").write_text("\n".join(manifest) + "\n", encoding="utf-8", newline="\n")
+        (place / "horizon-mod.toml").write_text("\n".join(manifest) + "\n", encoding="utf-8", newline="\n")
         enable(home, args.id, on=False)
         for other in args.disable:
             enable(home, other, on=False)
-        install_bridge(home, mod, export, groups)
+        install_bridge(home, place, export, groups)
     lines = [
         f"id = {toml_string(args.id)}",
         'name = "Mods through Copperbrew"',
@@ -1196,12 +1235,12 @@ def main():
         namespace_line,
     ] + jar_lines
     if not args.bridge:
-        (mod / "horizon-mod.toml").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        (place / "horizon-mod.toml").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
         enable(home, args.id)
         for other in args.disable:
             enable(home, other, on=False)
 
-    print(f"{mod}: {counts.get('blocks', 0)} blocks, {counts.get('items', 0)} items, "
+    print(f"{place}: {counts.get('blocks', 0)} blocks, {counts.get('items', 0)} items, "
           f"{counts.get('creative_tabs', 0)} creative tabs, {len(jars)} jar layers, "
           f"{counts.get('java_features', 0)} features placed by the mods' own code, "
           f"{counts.get('conditions', 0)} conditional data files answered by the mods, "

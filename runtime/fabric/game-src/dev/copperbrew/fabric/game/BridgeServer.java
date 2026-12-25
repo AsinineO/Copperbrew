@@ -85,12 +85,60 @@ public class BridgeServer extends DedicatedServer {
             // Fabric, or a version without it.
         }
         sided("setServer", server);
+        stem(server, resources);
         BridgeLevel overworld = BridgeLevel.create(bridge, server);
         levels.put(Level.OVERWORLD, overworld);
         Field levelServer = ServerLevel.class.getDeclaredField("server");
         levelServer.setAccessible(true);
         levelServer.set(overworld, server);
         return server;
+    }
+
+    /** Makes what a world is started from: mods' mixins take its registries, data and settings as it is made. */
+    private static void stem(BridgeServer server, Object resources) {
+        try {
+            var layers = net.minecraft.server.RegistryLayer.createRegistryAccess();
+            var fixed = layers.compositeAccess();
+            java.util.List<Object> parts = new java.util.ArrayList<>(java.util.List.of(server.getWorldData(),
+                    layers.replaceFrom(net.minecraft.server.RegistryLayer.WORLD, new net.minecraft.core.RegistryAccess.ImmutableRegistryAccess(
+                            java.util.stream.Stream.<net.minecraft.core.Registry<?>>concat(server.registryAccess().registries()
+                                    .filter(entry -> fixed.registries().noneMatch(f -> f.key() == entry.key())).map(entry -> entry.value()),
+                                    java.util.stream.Stream.of(HorizonExport.levelStems())).toList()).freeze())));
+            for (Class<?> c = server.getClass(); c != null; c = c.getSuperclass()) {
+                addFields(server, c, parts);
+            }
+            if (resources != null) {
+                addFields(resources, resources.getClass(), parts);
+            }
+            made(Class.forName("net.minecraft.server.WorldStem"), parts);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: a mod's code failed as the world's stem was made: " + (e.getCause() == null ? e : e.getCause()));
+        }
+    }
+
+    private static void addFields(Object from, Class<?> declared, java.util.List<Object> parts) throws ReflectiveOperationException {
+        for (Field field : declared.getDeclaredFields()) {
+            if (!java.lang.reflect.Modifier.isStatic(field.getModifiers()) && !field.getType().isPrimitive()) {
+                field.setAccessible(true);
+                Object value = field.get(from);
+                if (value != null) {
+                    parts.add(value);
+                }
+            }
+        }
+    }
+
+    /** A record of these parts, each found by its type. */
+    private static Object made(Class<?> record, java.util.List<Object> parts) throws ReflectiveOperationException {
+        var constructor = record.getDeclaredConstructors()[0];
+        constructor.setAccessible(true);
+        Object[] values = new Object[constructor.getParameterCount()];
+        for (int i = 0; i < values.length; i++) {
+            Class<?> type = constructor.getParameterTypes()[i];
+            Object part = parts.stream().filter(type::isInstance).findFirst().orElse(null);
+            values[i] = part == null && type.isRecord() ? made(type, parts) : part;
+        }
+        return constructor.newInstance(values);
     }
 
     /** Tells Forge's and NeoForge's {@code LogicalSidedProvider} (whose queue a mod's work goes on) of a side. */

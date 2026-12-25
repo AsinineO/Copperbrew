@@ -327,7 +327,7 @@ def noise(o, _):
     """The same noise: it is as loud as the old way of evening it out made it."""
     if "amplitudes" not in o:
         return o
-    a = o["amplitudes"]
+    a = [abs(v) for v in o["amplitudes"]]  # 26.3 takes none below 0; an octave upside down is as good a noise
     used = [i for i, v in enumerate(a) if v]
     out = {"base_octave": o["firstOctave"], "octave_count": len(a)}
     if used:

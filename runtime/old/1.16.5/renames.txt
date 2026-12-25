@@ -250,6 +250,10 @@ getDataVersion\(\)\.getVersion\(\) => getWorldVersion()
 p\.sendSystemMessage\(message, overlay\) => p.sendMessage(message, type, from)
 
 [BridgeServer.java]
+drop stem
+drop addFields
+drop made
+ +stem\(server, resources\); =>
 ^            Object bus = (.*)\n(.*)\n\n( +)for \(String name : new String\[\] \{"ServerStartingEvent" => \3net.minecraftforge.fml.LogicalSidedProvider.setServer(() -> this);\n\3Object bus = \1\n\2\n\3for (String name : new String[] {"FMLServerAboutToStartEvent", "FMLServerStartingEvent"
 "ServerStartedEvent" => "FMLServerStartedEvent"
 "net\.minecraftforge\.event\.server\." => "net.minecraftforge.fml.event.server."

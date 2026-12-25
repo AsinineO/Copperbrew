@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -753,6 +754,16 @@ public final class HorizonExport {
         JsonArray mc = new JsonArray();
         modComponents.forEach(mc::add);
         root.add("mod_component_types_left_out", mc);
+        // Horizon refuses all content for a component type that none of Minecraft's own items has.
+        Set<String> vanilla = new java.util.TreeSet<>();
+        for (Item item : BuiltInRegistries.ITEM) {
+            if (BuiltInRegistries.ITEM.getKey(item).getNamespace().equals("minecraft")) {
+                item.components().keySet().forEach(type -> vanilla.add(String.valueOf(BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(type))));
+            }
+        }
+        JsonArray types = new JsonArray();
+        vanilla.forEach(types::add);
+        root.add("vanilla_component_types", types);
         JsonArray w = new JsonArray();
         warnings.forEach(w::add);
         root.add("warnings", w);
@@ -760,6 +771,19 @@ public final class HorizonExport {
     }
 
     // ---- blocks ----
+
+    /** Minecraft's own block state properties. */
+    private static final Set<Object> MINECRAFTS = new HashSet<>();
+
+    static {
+        for (var field : net.minecraft.world.level.block.state.properties.BlockStateProperties.class.getFields()) {
+            try {
+                MINECRAFTS.add(field.get(null));
+            } catch (IllegalAccessException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+    }
 
     private JsonObject block(Identifier id, Block block, Set<Item> blockItems) {
         List<BlockState> states = block.getStateDefinition().getPossibleStates();
@@ -782,11 +806,14 @@ public final class HorizonExport {
         // mod's renderer (what Copperbrew records of it) is drawn.
         decl.addProperty("java_block_entity", !(template instanceof net.minecraft.world.level.block.EntityBlock)
                 && modBlockEntity(block));
-        boolean declared = template == Blocks.STONE && !props.isEmpty();
-        if (declared) {
+        if (!props.isEmpty()) {
             JsonObject sp = new JsonObject();
             JsonObject ds = new JsonObject();
             for (Property<?> p : props) {
+                ds.addProperty(p.getName(), valueName(def, p));
+                if (template != Blocks.STONE && MINECRAFTS.contains(p)) {
+                    continue; // the template has it (but not one that a mod added to Minecraft's own block)
+                }
                 JsonObject one = new JsonObject();
                 if (p instanceof BooleanProperty) {
                     one.addProperty("type", "boolean");
@@ -799,14 +826,9 @@ public final class HorizonExport {
                     one.add("values", values);
                 }
                 sp.add(p.getName(), one);
-                ds.addProperty(p.getName(), valueName(def, p));
             }
-            decl.add("state_properties", sp);
-            decl.add("default_state", ds);
-        } else if (!props.isEmpty()) {
-            JsonObject ds = new JsonObject();
-            for (Property<?> p : props) {
-                ds.addProperty(p.getName(), valueName(def, p));
+            if (sp.size() > 0) {
+                decl.add("state_properties", sp);
             }
             decl.add("default_state", ds);
         }

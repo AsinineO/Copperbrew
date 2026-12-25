@@ -75,13 +75,30 @@ CONNECTOR = {
                "Aqlf1Shp/versions/C4eskNuR/forgified-fabric-api-0.116.15%2B2.3.6%2B1.21.1.jar": "1fe1ca9f440cd30c86186e42505694b70ececc11"}}
 
 
+def fabrics_mixin():
+    """Fabric's Mixin of today, which Fabric's mods of today count on, whatever Minecraft they are for."""
+    newer = max((OLD.parent / "mixin-libs").glob("sponge-mixin-*.jar"), default=None)
+    return newer or sys.exit("Fabric's Mixin is missing: run python scripts/fetch_mixin_libs.py first")
+
+
 def connector(minecraft):
-    """Those jars beside the engine; scripts/test_mods.py puts them with the mods when a Fabric mod is there."""
+    """Those jars beside the engine; scripts/test_mods.py puts them with the mods when a Fabric mod is there.
+    1.20.1's has a Mixin inside: mods are converted with that one ("connector-first") and run with today's."""
     for url, sha1 in CONNECTOR.get(minecraft, {}).items():
         file = OLD / minecraft / "connector" / url.rsplit("/", 1)[1].replace("%2B", "+")
         if not file.exists():
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(get(MODRINTH + url, sha1))
+        with zipfile.ZipFile(file) as z:
+            if "fabric-mixin.jar" not in z.namelist() or (file.parent.parent / "connector-first" / file.name).exists():
+                continue
+            inside = {i: z.read(i) for i in z.infolist()}
+        first = file.parent.parent / "connector-first" / file.name
+        first.parent.mkdir(exist_ok=True)
+        shutil.copy2(file, first)
+        with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as z:
+            for i, data in inside.items():
+                z.writestr(i, fabrics_mixin().read_bytes() if i.filename == "fabric-mixin.jar" else data)
 
 
 def java_8(jar, classpath):
@@ -360,6 +377,9 @@ def main(minecraft):
         loader = [p for p in loader if not p.name.startswith("gson-")] + [fetched(CENTRAL + "com/google/code/gson/gson/2.11.0/gson-2.11.0.jar"),
                                                                        fetched(CENTRAL + "org/joml/joml/1.10.5/joml-1.10.5.jar")]
     classpath = loader + [p for p in libraries(minecraft, client) if p.name not in names]
+    first = classpath
+    if minecraft in CONNECTOR:
+        classpath = [fabrics_mixin() if p.name.startswith(("sponge-mixin-", "mixin-0")) else p for p in classpath]
     launch, game = base / "launch.jar", base / "game.jar"
     src = HERE / minecraft
     jar(launch, sorted([*(src / "src").rglob("*.java"), *(HERE / "patches").rglob("*.java")]), src / "src", classpath, RELEASE)
@@ -407,6 +427,9 @@ def main(minecraft):
                "-cp", os.pathsep.join(map(str, [launch, *classpath])),
                version["mainClass"], *arguments, "--gameDir", "{game}"]
     (base / "command.json").write_text(json.dumps(command, indent=1), encoding="utf-8")
+    if (base / "connector-first").exists():
+        command[command.index("-cp") + 1] = os.pathsep.join(map(str, [launch, *first]))
+        (base / "command-first.json").write_text(json.dumps([command[0], "-Dcopperbrew.convert=true", *command[1:]], indent=1), encoding="utf-8")
     settings = base / "game" / "config" / "fml.toml"
     if settings.exists():  # 1.16's mods register themselves in a list that loses some when they start side by side
         settings.write_text(settings.read_text(encoding="utf-8").replace("maxThreads = -1", "maxThreads = 1"), encoding="utf-8")

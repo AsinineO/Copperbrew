@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 
 import horizon_pack
+import old_data
 import test_mods
 
 
@@ -44,7 +45,7 @@ with tempfile.TemporaryDirectory() as folder:
 
 # What mods change of vanilla goes into one data pack, never beside the mods' own files.
 with tempfile.TemporaryDirectory() as folder:
-    first, second, out = Path(folder) / "a.jar", Path(folder) / "b.jar", Path(folder) / "out"
+    first, second, out = Path(folder) / "a.jar", Path(folder) / "b.jar", horizon_pack.Made({})
     changed = "data/minecraft/worldgen/biome/plains.json"
     for jar, about in ((first, {"from": "a"}), (second, {"from": "b"})):
         with zipfile.ZipFile(jar, "w") as z:
@@ -57,7 +58,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert horizon_pack.vanilla_changes(layouts, [first, second], out) == 3
     pack = out / "data/copperbrew_bridge/datapacks/vanilla_changes"
     assert json.loads((pack / changed).read_text()) == {"from": "b"}
-    assert (pack / "data/minecraft/dimension/the_nether.json").is_file() and (pack / "pack.mcmeta").is_file()
+    assert (pack / "data/minecraft/dimension/the_nether.json").exists() and (pack / "pack.mcmeta").exists()
     terrain = {f"data/m/worldgen/density_function/{name}.json": json.dumps(value).encode() for name, value in {
         "own": {"type": "m:own"}, "on_own": {"type": "minecraft:abs", "input": "m:own"},
         "deeper": {"type": "minecraft:abs", "input": "m:on_own"}, "plain": {"type": "minecraft:abs", "input": 1}}.items()}
@@ -69,7 +70,9 @@ with tempfile.TemporaryDirectory() as folder:
             z.writestr(arrows, json.dumps({"values": [entry]}))
     horizon_pack.forgiving_tags([first, second], out)
     assert json.loads((out / arrows).read_text())["values"] == [{"id": "a:bolt", "required": False}, "minecraft:arrow"]
-    (out / arrows).unlink()
-    assert [f.name for f in (out / "data/minecraft").rglob("*.json")] == ["logs.json"]
+    assert [n for n in out.files if n.startswith("data/minecraft/")] == ["data/minecraft/tags/block/logs.json", arrows]
+    item = {"id": "a:b", "components": {"minecraft:unbreakable": {}, "minecraft:max_damage": 5, "minecraft:tool": {}}}
+    assert list(horizon_pack.declaration(item, None, {"minecraft:tool"})["components"]) == ["minecraft:tool", "!minecraft:max_damage", "!minecraft:damage"]
+    assert old_data.noise({"firstOctave": -3, "amplitudes": [-1.0, 2.0]}, None)["amplitude_modifiers"] == [1.0, 2.0]
 
 print("ok")

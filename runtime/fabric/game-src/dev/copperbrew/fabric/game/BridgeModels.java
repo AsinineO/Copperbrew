@@ -589,9 +589,14 @@ public final class BridgeModels {
         @Override
         @SuppressWarnings("unchecked")
         public <S extends net.minecraft.client.renderer.entity.state.EntityRenderState> net.minecraft.client.renderer.entity.EntityRenderer<?, ? super S> getRenderer(S state) {
-            return state instanceof net.minecraft.client.renderer.entity.state.AvatarRenderState player
-                    ? (net.minecraft.client.renderer.entity.EntityRenderer<?, ? super S>) (Object) getRenderer(player)
-                    : (net.minecraft.client.renderer.entity.EntityRenderer<?, ? super S>) entityRenderer(state.entityType);
+            Object renderer = state instanceof net.minecraft.client.renderer.entity.state.AvatarRenderState player ? getRenderer(player)
+                    : entityRenderer(state.entityType);
+            try {
+                return (net.minecraft.client.renderer.entity.EntityRenderer<?, ? super S>) (renderer != null ? renderer
+                        : new net.minecraft.client.renderer.entity.NoopRenderer<>(context()));
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
         }
 
         @Override
@@ -608,12 +613,7 @@ public final class BridgeModels {
             return super.getRenderer(state);
         }
 
-        /**
-         * A creature's renderer for a screen's preview of it. Horizon's screens cannot draw a
-         * creature yet ({@link BridgeGraphics#entity} leaves it out), so its state is only made,
-         * of the creature renderer's own kind, and not filled in from the creature (which would
-         * read the client's world: its light, its shadow).
-         */
+        /** A creature's renderer for one that shows another creature, or a screen's preview: without its light and shadow. */
         @Override
         @SuppressWarnings("unchecked")
         public <T extends net.minecraft.world.entity.Entity> net.minecraft.client.renderer.entity.EntityRenderer<? super T, ?> getRenderer(T entity) {
@@ -643,8 +643,17 @@ public final class BridgeModels {
         }
 
         @Override
+        @SuppressWarnings({"unchecked", "rawtypes"})
         public void extractRenderState(net.minecraft.world.entity.Entity entity,
                 net.minecraft.client.renderer.entity.state.EntityRenderState state, float partialTick) {
+            state.entityType = entity.getType();
+            if (of != null) {
+                try {
+                    ((net.minecraft.client.renderer.entity.EntityRenderer) of).extractRenderState(entity, state, partialTick);
+                } catch (RuntimeException | LinkageError e) {
+                    note(entity.getType() + " is shown as it stands: " + e);
+                }
+            }
         }
 
         @Override

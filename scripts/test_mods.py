@@ -192,10 +192,10 @@ def connector(version):
     return sorted((OLD_ENGINES / version / "connector").glob("*.jar"))
 
 
-def engine_command(engine, game="game"):
+def engine_command(engine, game="game", start="command.json"):
     """How the engine in this folder is started as a bridge, playing in its folder `game`."""
     game = engine / game
-    command = [a.replace("{game}", str(game)) for a in json.loads((engine / "command.json").read_text(encoding="utf-8"))]
+    command = [a.replace("{game}", str(game)) for a in json.loads((engine / start).read_text(encoding="utf-8"))]
     bridge_jar(engine, command, game)
     command[1:1] = ["-Dcopperbrew.bridge=true", f"-Dcopperbrew.bridge.data={game / 'bridge'}", f"-Dcopperbrew.gameDir={game}"]
     return command
@@ -204,7 +204,8 @@ def engine_command(engine, game="game"):
 def without_newer(engines, jars, notes):
     """`engines` without the mods that are there for a newer Minecraft too (`jars` are 26.3's), unless another
     mod of their own version needs them; and, of those left, the ones whose newer version the game shows."""
-    ids = lambda jar: {mod.lower() for mod in mod_ids(jar)}  # Botania's became botania
+    # Botania's became botania. Each engine keeps its own jars for Fabric's mods.
+    ids = lambda jar: set() if jar.parent.name == "connector" else {mod.lower() for mod in mod_ids(jar)}
     there = {mod for jar in jars for mod in ids(jar)}
     left, shown = {}, []
     for version, those in engines.items():
@@ -443,10 +444,91 @@ def run_export(command, cwd, export, label):
     for l in summary[-3:]:
         say(f"    {l.strip()[:200]}")
     if not export.exists():
-        say(f"  {label} export failed (exit {r.returncode}); the end of {log}:")
-        for l in lines[-25:]:
+        say(f"  {label} export failed (exit {r.returncode}); from {log}:")
+        at = next((i for i, l in enumerate(lines) if l.startswith("FAILED ")), len(lines) - 20)
+        for l in lines[max(at - 10, 0):at + 15]:
             say(f"    {l[:220]}")
         raise NotStarted("\n".join(lines))
+
+
+def those_that_start(new, good, starts):
+    """Of `new` (libraries first), the jars `starts(good + some of new)` can live with, found by halves."""
+    if starts([*good, *new]):
+        return new
+    if len(new) == 1:
+        return []
+    first = those_that_start(new[:len(new) // 2], good, starts)
+    return first + those_that_start(new[len(new) // 2:], [*good, *first], starts)
+
+
+def convert(engine, game="game"):
+    """Has Connector convert the Fabric mods placed in an engine's folder `game`, where that takes a start of its own
+    (runtime/old/build.py, connector): only when they are others than last time."""
+    mods, done = engine / game / "mods", engine / game / "converted.json"
+    firsts = [f for f in engine.glob("connector-first/*.jar") if (mods / f.name).exists()]
+    now = {n: about for n, about in jar_list(mods).items() if not n.startswith("copperbrew-")}
+    if not firsts or done.exists() and json.loads(done.read_text(encoding="utf-8")) == now:
+        return
+    say(f"- {engine.name}: converting its Fabric mods")
+    for first in firsts:
+        shutil.copy2(first, mods / first.name)
+    with open(WORK / f"convert-{engine.name}.log", "w", encoding="utf-8", errors="replace") as log:
+        r = subprocess.run(engine_command(engine, game, "command-first.json"), cwd=engine / game, stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=1800)
+    for first in firsts:
+        shutil.copy2(engine / "connector" / first.name, mods / first.name)
+    if r.returncode == 0:
+        done.write_text(json.dumps(now), encoding="utf-8")
+
+
+def start_engine(version, those, export, notes):
+    """Exports an old engine's mods; if it does not start with them, without the ones it cannot start with.
+    Answers the mods it has, so one bad jar costs neither the other mods nor the other engines."""
+    engine = OLD_ENGINES / version
+    ran = []  # what the last export that worked had
+
+    def starts(jars):
+        jars = usable(jars, {}, version)
+        if ran and export.exists() and {j.name for j in ran[-1]} == {j.name for j in jars}:
+            return True
+        place(jars, engine / "game" / "mods")
+        command = engine_command(engine)
+        convert(engine)
+        try:
+            run_export(command, engine / "game", export, version)
+        except NotStarted as e:
+            failed.append(e)
+            return False
+        ran.append(jars)
+        return True
+
+    failed = []
+    if starts(those) or not (failed[0].mods or failed[0].files) and starts(those):  # some starts fail by chance
+        return those
+    before = jars_last_time() or {}
+    now = jar_list(DROP)
+    ours = [j for j in those if j.parent.name == "connector"]
+    named = {j.name for j in those if j.name in failed[0].files or mod_ids(j) & failed[0].mods}
+    needs = {c["file"]: {d["id"] for d in c["deps"] if d["required"]} for c in scan(those, version)["checks"]}
+    left, order = [j for j in those if j not in ours], []
+    while left:
+        ready = [j for j in left if not any(needs.get(j.name, set()) & mod_ids(k) for k in left if k is not j)] or left
+        order += ready
+        left = [j for j in left if j not in ready]
+    # First without those the loader's own message names, else without those added since last time.
+    known = [j for j in order if j.name not in named] if named else [j for j in order if before.get(j.name) == now.get(j.name)]
+    new = [j for j in order if j not in known]
+    if not new or known and not starts([*ours, *known]):
+        known, new = [], order
+    say(f"  {version}: looking for the mod it does not start with, among {len(new)}")
+    kept = [*known, *those_that_start(new, [*ours, *known], starts)]
+    lost = {}
+    kept = usable([*ours, *kept], lost, version)
+    notes.update(lost)
+    notes.update({j.name: "it does not start here with the other mods of its Minecraft" for j in order if j not in kept and j.name not in lost})
+    if not starts(kept) or {j.name for j in ran[-1]} != {j.name for j in kept}:
+        raise NotStarted(f"{version} does not start")
+    place(kept, engine / "game" / "mods")
+    return kept
 
 
 def main():
@@ -612,21 +694,27 @@ def prepare_jars(args, notes):
     for version, those in engines.items():
         if not those:
             continue
-        engine = OLD_ENGINES / version
-        place(those, engine / "game" / "mods")
-        command = engine_command(engine)
         export = WORK / f"export-{version}.json"
-        starts.append((command, engine / "game", export, version))
-        loaders.append(version); bridges.append(json.dumps(command)); exports.append(export)
+        loaders.append(version); bridges.append(json.dumps(engine_command(OLD_ENGINES / version))); exports.append(export)
+
+    with concurrent.futures.ThreadPoolExecutor() as both:
+        runs = [both.submit(run_export, *start) for start in starts]
+        old = {version: both.submit(start_engine, version, those, WORK / f"export-{version}.json", notes)
+               for version, those in engines.items() if those}
+        for run in runs:
+            run.result()
+        engines.update({version: run.result() for version, run in old.items()})
+
+    for version, those in engines.items():
+        if not those:
+            continue
+        engine = OLD_ENGINES / version
         if version in LEGACY:
             layered[version] = [j for j in those if j in shown]
             continue
         assets += translate.layers([j for j in those if j in shown], engine / "client" / "versions" / version / f"{version}.jar",
                                    MC_CLASSPATH.read_text(encoding="utf-8").split(os.pathsep)[0], WORK / "layers" / version)
 
-    with concurrent.futures.ThreadPoolExecutor() as both:
-        for run in [both.submit(run_export, *start) for start in starts]:
-            run.result()
     for version in engines:
         export = WORK / f"export-{version}.json"
         if export in exports:

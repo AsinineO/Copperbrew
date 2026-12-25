@@ -24,6 +24,15 @@ public final class Launch extends ForgeClientLaunchHandler {
     }
 
     @Override
+    public cpw.mods.modlauncher.api.ServiceRunner launchService(String[] args, ModuleLayer game) {
+        if (Boolean.getBoolean("copperbrew.convert")) {
+            Runtime.getRuntime().halt(0); // Connector has converted the Fabric mods by now
+        }
+        Patches.levels();
+        return super.launchService(args, game);
+    }
+
+    @Override
     protected void clientService(String[] args, ModuleLayer game) throws Throwable {
         Patches.mayMiss();
         Class<?> main = Class.forName(game.findModule("copperbrew.old.game").orElseThrow(), "dev.copperbrew.old.game.Main");

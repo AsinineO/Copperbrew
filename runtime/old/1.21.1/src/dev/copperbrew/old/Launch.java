@@ -24,6 +24,12 @@ public final class Launch extends NeoForgeClientLaunchHandler {
     }
 
     @Override
+    public cpw.mods.modlauncher.api.ServiceRunner launchService(String[] args, ModuleLayer game) {
+        Patches.levels();
+        return super.launchService(args, game);
+    }
+
+    @Override
     protected void runService(String[] args, ModuleLayer game) throws Throwable {
         Patches.mayMiss();
         Class<?> main = Class.forName(game.findModule("copperbrew.old.game").orElseThrow(), "dev.copperbrew.old.game.Main");

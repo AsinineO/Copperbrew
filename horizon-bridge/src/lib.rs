@@ -52,6 +52,11 @@ struct Link {
     ready: bool,
     /// The group (see [`Group`]) this process belongs to.
     group: usize,
+    /// A request sent and not collected yet ([`send_ahead`]), and the thread that will.
+    owed: Option<std::thread::ThreadId>,
+    /// The owed request's next message (its answer, or a question), read by another request that
+    /// came between: Java serves that one inside its question.
+    parked: Option<Value>,
 }
 
 /// One loader's Java side: a front end (Fabric's or NeoForge's) with its mods, as one process for
@@ -330,7 +335,7 @@ fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<V
                     wake_helper(g);
                 }
                 if let Ok(mut guard) = group(g)?.link.try_lock() {
-                    if let Some(link) = guard.as_mut().filter(|l| l.ready) {
+                    if let Some(link) = guard.as_mut().filter(|l| l.ready && !l.taken()) {
                         return exchange(link, blocks, request);
                     }
                 }
@@ -501,7 +506,7 @@ fn start(command: &Value, dir: Option<&str>, group: usize) -> Option<Link> {
             let to = child.stdin.take()?;
             let from = BufReader::new(child.stdout.take()?);
             log(&format!("started {program} ({} arguments)", args.len()));
-            Some(Link { _child: child, to, from, ready: false, group })
+            Some(Link { _child: child, to, from, ready: false, group, owed: None, parked: None })
         }
         Err(e) => {
             log(&format!("could not start {}: {e}", command.join(" ")));
@@ -538,6 +543,11 @@ impl Link {
         self.to.flush().ok()
     }
 
+    /// Whether another thread's request is on its way here.
+    fn taken(&self) -> bool {
+        self.owed.is_some_and(|thread| thread != std::thread::current().id())
+    }
+
     fn wait_ready(&mut self) -> Option<()> {
         while !self.ready {
             let message = self.receive()?;
@@ -557,10 +567,14 @@ fn call_in(host: &mut dyn ServerHost, dimension: &str, request: Value) -> Option
     match route(&request) {
         Route::One(g) => call_group(host, dimension, g, &request),
         Route::All => {
-            // Every group, answers merged: their lists (creatures, entities...) side by side.
+            // Every group, answers merged: their lists (creatures, entities...) side by side. All
+            // get the request first and work at once; their questions are answered in turn.
+            let requests: Vec<Value> = (0..group_count()).map(|g| for_group(g, &request)).collect();
+            let ahead: Vec<bool> = requests.iter().enumerate().map(|(g, r)| send_ahead(g, r)).collect();
             let mut merged: Option<Value> = None;
-            for g in 0..group_count() {
-                let Some(answer) = call_group(host, dimension, g, &for_group(g, &request)) else { continue };
+            for (g, request) in requests.iter().enumerate() {
+                let answer = if ahead[g] { collect(host, dimension, g, request) } else { call_group(host, dimension, g, request) };
+                let Some(answer) = answer else { continue };
                 merged = Some(match merged {
                     None => answer,
                     Some(mut all) => {
@@ -584,6 +598,37 @@ fn call_in(host: &mut dyn ServerHost, dimension: &str, request: Value) -> Option
     }
 }
 
+/// Sends `request` to group `g` without waiting for its answer, which [`collect`] gets; false when
+/// the group is in the middle of another request of this thread.
+fn send_ahead(g: usize, request: &Value) -> bool {
+    if nested_link(g).is_some() {
+        return false;
+    }
+    let Some(mut guard) = group(g).and_then(|group| group.link.lock().ok()) else { return false };
+    let Some(link) = guard.as_mut().filter(|link| link.owed.is_none()) else { return false };
+    let mut request = request.clone();
+    if link.wait_ready().is_none() {
+        return false;
+    }
+    strip_sent(g, &mut request);
+    if link.send(&request).is_none() {
+        return false;
+    }
+    link.owed = Some(std::thread::current().id());
+    true
+}
+
+/// The answer to what [`send_ahead`] sent.
+fn collect(host: &mut dyn ServerHost, dimension: &str, g: usize, request: &Value) -> Option<Value> {
+    let answer = {
+        let mut guard = group(g)?.link.lock().ok()?;
+        let link = guard.as_mut()?;
+        link.owed = None;
+        serve(link, Some(&mut ServerBlocks(&mut *host, dimension)), request)?
+    };
+    delivered(host, answer)
+}
+
 /// [`call_in`] on one group.
 fn call_group(host: &mut dyn ServerHost, dimension: &str, g: usize, request: &Value) -> Option<Value> {
     let mut request = request.clone();
@@ -598,6 +643,11 @@ fn call_group(host: &mut dyn ServerHost, dimension: &str, g: usize, request: &Va
             exchange(link, Some(&mut ServerBlocks(&mut *host, dimension)), request)?
         }
     };
+    delivered(host, answer)
+}
+
+/// What the mods did to players and their inventories, passed on.
+fn delivered(host: &mut dyn ServerHost, answer: Value) -> Option<Value> {
     queue_inventory_writes(&answer);
     write_inventories(host);
     let mut items: Vec<Value> = std::mem::take(&mut *UNDELIVERED.lock().ok()?);
@@ -664,7 +714,12 @@ fn call_client_waiting(g: usize, request: Value, wait: std::time::Duration) -> O
     let link = &group(g)?.link;
     let mut guard = loop {
         match link.try_lock() {
-            Ok(guard) => break guard,
+            Ok(guard) if !guard.as_ref().is_some_and(Link::taken) => break guard,
+            Ok(_) if started.elapsed() >= wait => return None,
+            Ok(guard) => {
+                drop(guard);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
             Err(_) if started.elapsed() < wait => std::thread::sleep(std::time::Duration::from_millis(2)),
             Err(_) => return None,
         }
@@ -707,10 +762,24 @@ fn nested_link(g: usize) -> Option<&'static mut Link> {
 
 /// One request and its answer; Copperbrew's questions about the world are answered from the
 /// server's level when there is a server at hand, else as if nothing were there.
-fn exchange(link: &mut Link, mut host: Option<&mut dyn Blocks>, request: &Value) -> Option<Value> {
+fn exchange(link: &mut Link, host: Option<&mut dyn Blocks>, request: &Value) -> Option<Value> {
+    if link.owed.is_some() && link.parked.is_none() {
+        link.parked = Some(link.receive()?);
+    }
     link.send(request)?;
+    let parked = link.parked.take(); // the owed request's, not this one's
+    let answer = serve(link, host, request);
+    link.parked = parked;
+    answer
+}
+
+/// Answers Copperbrew's questions until the request sent before is done.
+fn serve(link: &mut Link, mut host: Option<&mut dyn Blocks>, request: &Value) -> Option<Value> {
     loop {
-        let message = link.receive()?;
+        let message = match link.parked.take() {
+            Some(parked) => parked,
+            None => link.receive()?,
+        };
         if message["done"].as_bool() == Some(true) {
             for note in message["notes"].as_array().into_iter().flatten() {
                 log(&format!("  {}", note.as_str().unwrap_or_default()));
@@ -2699,7 +2768,7 @@ impl Hooks for Mod {
     /// A hit on a creature's body: the body shows it (its red flash) but loses no health; the twin
     /// takes the hit by its own code.
     fn living_incoming_damage(&self, _level: &mut dyn mod_api::LevelRandomHost, event: &mut mod_api::LivingIncomingDamageEvent<'_>) -> Flow {
-        if creatures::is_creature(event.kind) && event.source.damage_type != "minecraft:generic_kill" {
+        if creatures::is_creature(event.kind) && !creatures::dying(event.entity as u32) {
             creatures::hurt(event.entity as u32, event.source.damage_type, event.container.new_damage(), event.source.causing);
             event.container.set_new_damage(0.0);
         }

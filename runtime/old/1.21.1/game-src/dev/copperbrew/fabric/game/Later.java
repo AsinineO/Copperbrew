@@ -87,6 +87,8 @@ final class Later {
     }
 
     private static String fix(Fix how, String type, String value) {
+        // Minecraft's own conversion leaves the names of the components a stack is without.
+        value = value.replace("!minecraft:fire_resistant", "!minecraft:damage_resistant").replaceAll("!minecraft:hide_(additional_)?tooltip", "!minecraft:tooltip_display");
         try {
             return how.of(type, value);
         } catch (Throwable e) {

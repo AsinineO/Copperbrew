@@ -82,6 +82,67 @@ public final class Patches implements IMixinErrorHandler {
         needed.setInt(options, 0);
     }
 
+    /** Fabric Loader's versions from which it gave mods each of these levels of its Mixin (newest first). */
+    private static final Object[][] LEVELS = {{"0.19.4", 17004}, {"0.19.0", 17001}, {"0.18.4", 17000}, {"0.17.3", 16005}, {"0.16.0", 14000}};
+
+    /**
+     * Fabric's Mixin treats each mod as the Fabric Loader it asks for did, and Connector tells it of levels up to
+     * 0.10 only: a mod's additions to Minecraft's enums need the level the mod asked for. Before any game class loads.
+     */
+    static void levels() {
+        Pattern wanted = Pattern.compile("\"fabric-?loader\"\\s*:\\s*\\[?\\s*\"[^\"0-9]*([0-9.]+)");
+        for (Config each : Mixins.getConfigs()) {
+            IMixinConfig config = each.getConfig();
+            try {
+                if (!config.hasDecoration("fabric-compat") || !config.hasDecoration("fabric-modId")) {
+                    continue; // not a Fabric mod's
+                }
+                Object loader = Class.forName("net.fabricmc.loader.api.FabricLoader", true, Thread.currentThread().getContextClassLoader())
+                        .getMethod("getInstance").invoke(null);
+                Object mod = call(loader, "getModContainer", config.<Object>getDecoration("fabric-modId"));
+                // Connector's own list of what mods need is empty this early.
+                Object about = call(call(mod, "orElseThrow"), "findPath", "fabric.mod.json");
+                Matcher needs = wanted.matcher(java.nio.file.Files.readString((java.nio.file.Path) call(about, "orElseThrow")));
+                String asked = needs.find() ? needs.group(1) : "0";
+                for (Object[] level : LEVELS) {
+                    if (Runtime.Version.parse(plain(asked)).compareTo(Runtime.Version.parse(plain((String) level[0]))) >= 0) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> decorations = (Map<String, Object>) read(config, "decorations");
+                        decorations.put("fabric-compat", level[1]);
+                        break;
+                    }
+                }
+            } catch (ReflectiveOperationException | java.io.IOException | RuntimeException e) {
+                // A mod with no Fabric description of its own (made for Forge as well) keeps the level it has.
+            }
+        }
+    }
+
+    /** "0.19.4-beta" as Java's own version numbers, which start above 0: "1.19.4". */
+    private static String plain(String version) {
+        Matcher numbers = Pattern.compile("0\\.(\\d+)(?:\\.(\\d+))?").matcher(version);
+        return !numbers.lookingAt() ? "1" : "1." + numbers.group(1) + (numbers.group(2) == null || numbers.group(2).matches("0+") ? "" : "." + numbers.group(2));
+    }
+
+    private static Object call(Object on, String name, Object... args) throws ReflectiveOperationException {
+        for (Class<?> kind = on.getClass(); kind != null; kind = kind.getSuperclass()) {
+            for (java.lang.reflect.Method method : kind.getDeclaredMethods()) {
+                if (method.getName().equals(name) && method.getParameterCount() == args.length && !method.isBridge()) {
+                    if (kind.getModule() != Object.class.getModule()) {
+                        method.setAccessible(true);
+                    }
+                    return method.invoke(on, args);
+                }
+            }
+        }
+        for (java.lang.reflect.Method method : on.getClass().getMethods()) {
+            if (method.getName().equals(name) && method.getParameterCount() == args.length) {
+                return method.invoke(on, args);
+            }
+        }
+        throw new NoSuchMethodException(name + " in " + on.getClass().getName());
+    }
+
     private static Collection<?> configs() throws ReflectiveOperationException {
         Object transformer = MixinEnvironment.getCurrentEnvironment().getActiveTransformer();
         return transformer == null ? List.of() : (Collection<?>) read(read(transformer, "processor"), "configs");
@@ -116,6 +177,9 @@ public final class Patches implements IMixinErrorHandler {
                 cause = cause.getCause();
             }
             System.err.println("skipped patch " + which + " of " + name + ": " + cause.getMessage());
+            if (!cause.getClass().getName().startsWith("org.spongepowered.")) {
+                cause.printStackTrace(); // Mixin's own faults say it all in their message
+            }
         }
         return found;
     }

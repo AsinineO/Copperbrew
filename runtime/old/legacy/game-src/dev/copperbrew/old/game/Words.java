@@ -26,7 +26,7 @@ final class Words {
     }
 
     private static final String[][] DAMAGES = {{"inFire", "in_fire"}, {"onFire", "on_fire"}, {"lightningBolt", "lightning_bolt"}, {"hotFloor", "hot_floor"},
-        {"inWall", "in_wall"}, {"outOfWorld", "out_of_world"}, {"flyIntoWall", "fly_into_wall"}, {"dragonBreath", "dragon_breath"}, {"fallingBlock", "falling_block"},
+        {"inWall", "in_wall"}, {"outOfWorld", "out_of_world"}, {"outOfWorld", "generic_kill"}, {"flyIntoWall", "fly_into_wall"}, {"dragonBreath", "dragon_breath"}, {"fallingBlock", "falling_block"},
         {"mob", "mob_attack"}, {"player", "player_attack"}, {"indirectMagic", "indirect_magic"}, {"explosion.player", "player_explosion"}, {"anvil", "falling_anvil"}};
     private static final List<String> SAME = java.util.Arrays.asList("lava", "cramming", "drown", "starve", "cactus", "fall", "generic", "magic", "wither", "arrow", "thrown",
             "thorns", "explosion", "fireworks", "fireball");

@@ -207,6 +207,10 @@ public final class BridgeCreatures {
             Entity attacker = hit.has("attacker") && !hit.get("attacker").isJsonNull()
                     ? byUuid(UUID.fromString(hit.get("attacker").getAsString())) : null;
             try {
+                if (hit.get("type").getAsString().equals("minecraft:generic_kill")) { // the command
+                    twin.kill(level);
+                    continue;
+                }
                 twin.hurtServer(level, damage(level, hit.get("type").getAsString(), attacker), hit.get("amount").getAsFloat());
             } catch (RuntimeException ex) {
                 bridge.problem(ex);

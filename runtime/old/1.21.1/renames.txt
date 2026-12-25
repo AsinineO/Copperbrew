@@ -26,6 +26,7 @@ new (net\.minecraft\.world\.level\.storage\.PrimaryLevelData\((?:[^;]*?|settings
 [BridgeChunk.java]
 "structureReferences" => "structuresRefences"
 [BridgeServer.java]
+RegistryLayer\.WORLD, => RegistryLayer.WORLDGEN,
 ^        set\(server, "worldGenSettings"(?:.*\n){2} =>
 ^            // The tags are loaded \(NeoForge(?:.*\n)*?.*TagsUpdatedEvent failed.*\n            \} =>
 getStructureTemplateManager => getStructureManager
@@ -138,6 +139,7 @@ MOB_EFFECT\.get\((net\.minecraft\.resources\.ResourceLocation\.parse\(.*\))\)$ =
 public boolean hurtServer\(ServerLevel level, => public boolean hurt(
 , float yaw, float pitch, boolean setCamera\) => , float yaw, float pitch)
 [BridgeCreatures.java]
+twin\.kill\(level\) => twin.kill()
 entity\.level\(\)\.getNextEntityId\(\) => ((BridgeLevel) entity.level()).getNextEntityId()
 [BridgeRegion.java]
 ^    @Override\n(    public long getGameTime) => \1

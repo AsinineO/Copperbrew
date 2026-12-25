@@ -266,12 +266,24 @@ fn scan(mut args: impl Iterator<Item = String>) {
     }
     let files = jar_files(&paths);
     // Jars are only read, never written or moved: the jars folder is read-only by rule.
+    // Each processor takes the next jar.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let read: Vec<std::sync::OnceLock<Result<JarReport, String>>> = files.iter().map(|_| Default::default()).collect();
+    std::thread::scope(|all| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()).min(files.len()) {
+            all.spawn(|| {
+                while let Some((f, slot)) = files.iter().zip(&read).nth(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let name = f.file_name().unwrap().to_string_lossy().to_string();
+                    let _ = slot.set(std::fs::read(f).map_err(|e| e.to_string()).and_then(|b| read_jar(&name, &b)).map_err(|e| format!("skipped {name}: {e}")));
+                }
+            });
+        }
+    });
     let mut reports: Vec<JarReport> = vec![];
-    for f in &files {
-        let name = f.file_name().unwrap().to_string_lossy().to_string();
-        match std::fs::read(f).map_err(|e| e.to_string()).and_then(|b| read_jar(&name, &b)) {
+    for one in read.into_iter().filter_map(std::sync::OnceLock::into_inner) {
+        match one {
             Ok(r) => reports.push(r),
-            Err(e) => eprintln!("skipped {name}: {e}"),
+            Err(e) => eprintln!("{e}"),
         }
     }
     let checks = check(&reports, &target);

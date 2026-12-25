@@ -175,6 +175,11 @@ pub(super) fn chunk_unloaded(dimension: &str, chunk: [i32; 2]) {
     with(|s| s.unloaded.entry(dimension.to_owned()).or_default().push(chunk));
 }
 
+/// Whether the body only plays its twin's death.
+pub(super) fn dying(entity: u32) -> bool {
+    with(|s| s.dying.contains(&entity)).unwrap_or(false)
+}
+
 /// A hit on a body: the twin takes it (its own armour, its own reaction).
 pub(super) fn hurt(entity: u32, damage_type: &str, amount: f32, causing: i32) {
     with(|s| s.hurts.push((entity, damage_type.to_owned(), amount, causing)));
