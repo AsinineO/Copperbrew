@@ -448,6 +448,12 @@ public final class BridgeModels {
             throw new AssertionError("allocated, never constructed");
         }
 
+        /** Models ask it for the blocks' atlas. */
+        @Override
+        public net.minecraft.client.renderer.texture.AbstractTexture getTexture(net.minecraft.resources.Identifier id) {
+            return BridgeAtlas.atlas(id);
+        }
+
         @Override
         public void registerAndLoad(net.minecraft.resources.Identifier id, net.minecraft.client.renderer.texture.ReloadableTexture texture) {
         }

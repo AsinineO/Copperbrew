@@ -157,6 +157,8 @@ def java_features(jar, mod, ids=None):
                     # namespace, so the Java-run copy is the bridge's, and the mods' biomes name it.
                     write_json(mod / "data" / "copperbrew_bridge" / "worldgen" / "placed_feature" / "java"
                                / parts[1] / f"{path}.json", java)
+                    if parts[1] == "minecraft":  # and vanilla's biomes name this one (`vanilla_changes` takes it along)
+                        write_json(mod / name, java)
                     PLACED_REDIRECTS[f"{parts[1]}:{path}"] = f"copperbrew_bridge:java/{parts[1]}/{path}"
                     if ids is not None:
                         ids.append(f"{parts[1]}:{path}")

@@ -183,7 +183,8 @@ final class BridgeBakedModels {
             }
             BlockStateModel model = root.bake(state, BridgeItemModels.baker());
             Faces faces = new Faces();
-            boolean ambientOcclusion = collect(model, state, faces);
+            boolean ambientOcclusion = collect(model, BlockAndTintGetter.EMPTY, BlockPos.ZERO, state,
+                    (quad, side) -> faces.add(quad, side, quad.materialInfo().tintIndex(), null));
             out.addProperty(name(state), model(faces, model.particleMaterial().sprite().contents().name(), ambientOcclusion, null));
         }
         return out;
@@ -193,7 +194,8 @@ final class BridgeBakedModels {
      * The model's faces, through the loader's own form of the call where there is one (a model made
      * for it may answer nothing to Minecraft's). Whether it has ambient occlusion.
      */
-    private static boolean collect(BlockStateModel model, BlockState state, Faces faces) throws ReflectiveOperationException {
+    static boolean collect(BlockStateModel model, BlockAndTintGetter level, BlockPos pos, BlockState state,
+            java.util.function.BiConsumer<BakedQuad, Direction> faces) throws ReflectiveOperationException {
         RandomSource random = RandomSource.create(42);
         Method fabric = method(BlockStateModel.class, "emitQuads", 6);
         if (fabric != null) {
@@ -202,7 +204,7 @@ final class BridgeBakedModels {
                     .invoke(method(Class.forName(api + "Renderer"), "get", 0).invoke(null));
             Class<?> meshType = Class.forName(api + "mesh.MutableMesh");
             Class<?> quadType = Class.forName(api + "mesh.QuadView");
-            fabric.invoke(model, method(meshType, "emitter", 0).invoke(mesh), BlockAndTintGetter.EMPTY, BlockPos.ZERO, state, random,
+            fabric.invoke(model, method(meshType, "emitter", 0).invoke(mesh), level, pos, state, random,
                     (java.util.function.Predicate<Direction>) side -> false);
             Method u = method(quadType, "u", 1);
             Method cull = method(quadType, "cullFace", 0);
@@ -213,7 +215,7 @@ final class BridgeBakedModels {
                     var sprite = BridgeAtlas.spriteAt(middle);
                     if (sprite != null) {
                         BakedQuad baked = (BakedQuad) bake.invoke(quad, sprite);
-                        faces.add(baked, (Direction) cull.invoke(quad), baked.materialInfo().tintIndex(), null);
+                        faces.accept(baked, (Direction) cull.invoke(quad));
                     }
                 } catch (ReflectiveOperationException e) {
                     throw new IllegalStateException(e);
@@ -224,14 +226,14 @@ final class BridgeBakedModels {
         List<BlockStateModelPart> parts = new ArrayList<>();
         Method neoForge = method(BlockStateModel.class, "collectParts", 5);
         if (neoForge != null) {
-            neoForge.invoke(model, BlockAndTintGetter.EMPTY, BlockPos.ZERO, state, random, parts);
+            neoForge.invoke(model, level, pos, state, random, parts);
         } else {
             model.collectParts(random, parts);
         }
         for (BlockStateModelPart part : parts) {
-            part.getQuads(null).forEach(q -> faces.add(q, null, q.materialInfo().tintIndex(), null));
+            part.getQuads(null).forEach(q -> faces.accept(q, null));
             for (Direction side : Direction.values()) {
-                part.getQuads(side).forEach(q -> faces.add(q, side, q.materialInfo().tintIndex(), null));
+                part.getQuads(side).forEach(q -> faces.accept(q, side));
             }
         }
         return parts.isEmpty() || parts.getFirst().useAmbientOcclusion();

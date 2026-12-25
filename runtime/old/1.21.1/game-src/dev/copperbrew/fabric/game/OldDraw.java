@@ -216,6 +216,10 @@ final class OldDraw implements MultiBufferSource {
         }
     }
 
+    void add(Quad quad, int color) {
+        quads.add(new Quad(quad.sprite, quad.at, quad.uv, color, quad.twoSided));
+    }
+
     /** A baked model's face, in the numbers a block's vertices are packed in. */
     static Quad of(BakedQuad quad) {
         int[] packed = quad.getVertices();

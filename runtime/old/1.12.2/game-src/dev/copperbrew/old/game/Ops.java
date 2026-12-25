@@ -307,6 +307,7 @@ final class Ops {
         }
         BridgePlayer player = BridgeServer.player(UUID.fromString(told.get("uuid").getAsString()), told.has("name") ? told.get("name").getAsString() : "Player", BridgeServer.world(Bridge.here));
         player.told(told);
+        Client.holds(player);
         return player;
     }
 

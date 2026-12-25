@@ -143,7 +143,7 @@ final class BridgeAtlas {
         try {
             var resource = assets().getResource(file);
             if (resource.isEmpty()) {
-                return null;
+                return new com.mojang.blaze3d.platform.NativeImage(16, 16, true); // blank: models read every one
             }
             java.awt.image.BufferedImage decoded;
             try (InputStream in = resource.get().open()) {

@@ -1270,6 +1270,12 @@ public final class BridgeClient {
         }
 
         @Override
+        public void addAlwaysVisibleParticle(net.minecraft.core.particles.ParticleOptions particle, boolean overrideLimiter,
+                double x, double y, double z, double dx, double dy, double dz) {
+            addParticle(particle, overrideLimiter, true, x, y, z, dx, dy, dz);
+        }
+
+        @Override
         public void playLocalSound(double x, double y, double z, net.minecraft.sounds.SoundEvent sound, net.minecraft.sounds.SoundSource source,
                 float volume, float pitch, boolean delay) {
             if (server() instanceof net.minecraft.server.level.ServerLevel server) {

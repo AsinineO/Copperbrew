@@ -64,6 +64,31 @@ final class OldModels {
         return new ModelPart(List.of(), parts);
     }
 
+    /** Whether the block's look depends on its block entity's data: by what that tells, or what its model asks. */
+    static boolean byData(BlockState state, net.minecraft.world.level.block.entity.BlockEntity made) {
+        return BridgeBlockRenders.answers(made.getClass(), "getModelData", 0) || BridgeBlockRenders.answers(
+                Minecraft.getInstance().getBlockRenderer().getBlockModel(state).getClass(), "getModelData", 4);
+    }
+
+    /** The block's model as it is told by its block entity. */
+    private static void model(net.minecraft.world.level.block.entity.BlockEntity entity, OldDraw out) {
+        var level = entity.getLevel();
+        var pos = entity.getBlockPos();
+        BlockState state = entity.getBlockState();
+        var model = Minecraft.getInstance().getBlockRenderer().getBlockModel(state);
+        var data = model.getModelData(level, pos, state, entity.getModelData());
+        for (int i = 0; i <= 6; i++) {
+            Direction side = i == 6 ? null : Direction.values()[i];
+            if (side != null && !net.minecraft.world.level.block.Block.shouldRenderFace(state, level, pos, side, pos.relative(side))) {
+                continue;
+            }
+            for (var quad : model.getQuads(state, side, RandomSource.create(42), data, null)) {
+                int color = quad.isTinted() ? Minecraft.getInstance().getBlockColors().getColor(state, level, pos, quad.getTintIndex()) : -1;
+                out.add(OldDraw.of(quad), color | 0xFF000000);
+            }
+        }
+    }
+
     /** What an entity's renderer draws now, as ops, in blocks from its place; null if it failed. */
     static synchronized JsonArray draw(Entity entity) {
         OldDraw out = new OldDraw();
@@ -199,11 +224,18 @@ final class OldModels {
     /** What a block entity's renderer draws now, as ops; null if it has none or it failed. */
     static synchronized JsonArray draw(net.minecraft.world.level.block.entity.BlockEntity entity) {
         var renderer = Minecraft.getInstance().getBlockEntityRenderDispatcher().getRenderer(entity);
-        if (renderer == null) {
+        boolean byData = BridgeBlockRenders.byData(entity.getBlockState());
+        if (renderer == null && !byData) {
             return null;
         }
         OldDraw out = new OldDraw();
         try {
+            if (byData) {
+                model(entity, out);
+            }
+            if (renderer == null) {
+                return out.ops();
+            }
             renderer.render(entity, 0f, new PoseStack(), out, 0xF000F0, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY);
         } catch (RuntimeException | LinkageError e) {
             failed("block entity " + net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType()), e);

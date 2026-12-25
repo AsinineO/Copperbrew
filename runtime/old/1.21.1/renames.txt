@@ -235,6 +235,10 @@ drop renderer
 drop context
 put draw => static JsonArray draw(BlockEntity entity) {\n        return OldModels.draw(entity);\n    }
 drop DRAWN_ONCE
+drop DATA
+drop model
+DATA\.stream\(\)\.anyMatch\(name -> answers\(made\.getClass\(\), name, 0\)\) => OldModels.byData(state, made)
+drop blockQuad
 drop drawEntity
 drop CALLS
 drop faces
@@ -316,7 +320,7 @@ private static final class Faces \{ => private static final class Faces implemen
 [BridgeClient.java]
 ^        BridgeModels\.pictures\(minecraft\);\n =>
 boolean overrideLimiter, boolean alwaysShow,\n +double x => boolean always, double x
-addParticle\(particle, (false|true), \1, => addParticle(particle, \1,
+addParticle\(particle, (false|true|overrideLimiter), (?:false|true), => addParticle(particle, \1,
 ^import net\.minecraft\.client\.input\..*\n =>
 ^import net\.minecraft\.client\.gui\.Gui;\n =>
 drop gui
@@ -399,8 +403,8 @@ properties\.add\(BuiltInRegistries\.BLOCK\.getKey\(block\)\.toString\(\), names\
 itemIds\.add\(id\.toString\(\)\) => itemIds.add(Later.item(id.toString()))
 componentDiff\(id, item\.components\(\), (.*)\); => Later.components(item, componentDiff(id, item.components(), \1));
 "template", (BuiltInRegistries\.(BLOCK|ITEM)\.getKey\(template\)\.toString\(\)) => "template", Later.name("\2", \1)
+s\.getOcclusionShape\(\) => s.getOcclusionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO)
 "push_reaction", def\.getPistonPushReaction\(\)\.name\(\) => "push_reaction", switch (def.getPistonPushReaction()) { case NORMAL -> "PUSH_PULL"; case PUSH_ONLY -> "PUSH"; case DESTROY -> "POPPED"; case BLOCK -> "IMMOVEABLE"; case IGNORE -> "IGNORE_ENTITY"; }
-"render_shape", def\.getRenderShape\(\)\.name\(\) => "render_shape", "INVISIBLE"
 [BridgeClient.java]
 minecraft\.player = this\.player; => minecraft.player = this.player;\n        minecraft.cameraEntity = this.player;
 [BridgeLevel.java]

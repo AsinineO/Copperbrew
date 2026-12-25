@@ -384,6 +384,18 @@ public final class Client {
         BridgeServer.settle();
     }
 
+    /** What the player has in hand now is there for the client too, before a mod's screen asks for it. */
+    static void holds(BridgePlayer real) {
+        var mine = minecraft.player;
+        if (mine != null && mine.getUniqueID().equals(real.getUniqueID())) {
+            real.inventoryContainer.detectAndSendChanges();
+            Sides.onClient(() -> {
+                mirror(real);
+                return null;
+            });
+        }
+    }
+
     /** The client's player is where the server's is: Horizon moves them. */
     private static void mirror(BridgePlayer real) {
         var mine = minecraft.player;

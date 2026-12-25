@@ -97,6 +97,71 @@ final class BridgeBlockRenders {
         return context;
     }
 
+    /** How the loaders name what a block entity tells its block's model (a cable's connections, a tank's fluid). */
+    private static final List<String> DATA = List.of("getModelData", "getRenderData");
+    private static final java.util.Map<net.minecraft.world.level.block.Block, Boolean> BY_DATA = new java.util.HashMap<>();
+
+    /** Whether the block's look depends on more than its state: its faces are then read where it stands, by {@link #draw}. */
+    static synchronized boolean byData(net.minecraft.world.level.block.state.BlockState state) {
+        Boolean known = BY_DATA.get(state.getBlock());
+        if (known == null) {
+            try {
+                BlockEntity made = state.getRenderShape() == net.minecraft.world.level.block.RenderShape.MODEL
+                        ? HorizonExport.blockEntity(state.getBlock()) : null;
+                known = made != null && DATA.stream().anyMatch(name -> answers(made.getClass(), name, 0));
+            } catch (RuntimeException | LinkageError e) {
+                known = false; // one that cannot stand outside a world
+            }
+            BY_DATA.put(state.getBlock(), known);
+        }
+        return known;
+    }
+
+    /** Whether a mod's class has its own answer to the loader's question {@code name}. */
+    static boolean answers(Class<?> kind, String name, int parameters) {
+        for (var m : kind.getMethods()) {
+            if (m.getName().equals(name) && m.getParameterCount() == parameters && !m.getDeclaringClass().isInterface()
+                    && !m.getDeclaringClass().getName().matches("net\\.(minecraft|neoforged|fabricmc).*")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The block's model as it is told by its block entity. */
+    private static void model(BlockEntity entity, JsonArray ops) throws ReflectiveOperationException {
+        var level = entity.getLevel();
+        var pos = entity.getBlockPos();
+        var state = entity.getBlockState();
+        var seen = (net.minecraft.client.renderer.block.BlockAndTintGetter) Proxy.newProxyInstance(
+                BridgeBlockRenders.class.getClassLoader(),
+                new Class<?>[] {net.minecraft.client.renderer.block.BlockAndTintGetter.class}, (proxy, method, args) -> {
+                    boolean here = args != null && pos.equals(args[0]);
+                    return switch (method.getName()) {
+                        case "getBlockTint" -> -1;
+                        case "getModelData" -> (here ? entity : level).getClass().getMethod("getModelData", here ? new Class<?>[0]
+                                : method.getParameterTypes()).invoke(here ? entity : level, here ? new Object[0] : args);
+                        case "getBlockEntityRenderData" -> here ? entity.getClass().getMethod("getRenderData").invoke(entity) : null;
+                        default -> method.getDeclaringClass().isInstance(level) ? method.invoke(level, args)
+                                : method.isDefault() ? InvocationHandler.invokeDefault(proxy, method, args) : null;
+                    };
+                });
+        var tints = net.minecraft.client.Minecraft.getInstance().getBlockColors().getTintSources(state);
+        PoseStack pose = new PoseStack();
+        faces(ops, null, null, out -> {
+            try {
+                BridgeBakedModels.collect(BridgeModels.modelManager().getBlockStateModelSet().get(state), seen, pos, state, (quad, side) -> {
+                    if (side == null || net.minecraft.world.level.block.Block.shouldRenderFace(state, level.getBlockState(pos.relative(side)), side)) {
+                        int tint = quad.materialInfo().tintIndex();
+                        blockQuad(quad, pose, tint >= 0 && tint < tints.size() ? tints.get(tint).colorInWorld(state, seen, pos) | 0xFF000000 : -1, out);
+                    }
+                });
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
     /**
      * The draw ops of one block entity as its mod's renderer draws it now, in blocks from the
      * block's lower north-west corner; null when it has no renderer or the renderer failed.
@@ -107,11 +172,18 @@ final class BridgeBlockRenders {
             return null; // Horizon draws its own blocks; a mod's with a vanilla block entity (a head, a sign's text) it does not
         }
         BlockEntityRenderer renderer = renderer(entity.getType());
-        if (renderer == null) {
+        boolean byData = byData(entity.getBlockState());
+        if (renderer == null && !byData) {
             return null;
         }
         JsonArray ops = new JsonArray();
         try {
+            if (byData) {
+                model(entity, ops);
+            }
+            if (renderer == null) {
+                return ops;
+            }
             BlockEntityRenderState state = (BlockEntityRenderState) renderer.createRenderState();
             var pos = entity.getBlockPos();
             var camera = new net.minecraft.world.phys.Vec3(pos.getX() + 0.5, pos.getY() + 2.0, pos.getZ() + 0.5);
@@ -122,7 +194,11 @@ final class BridgeBlockRenders {
             seen.pos = camera;
             seen.blockPos = net.minecraft.core.BlockPos.containing(camera);
             recording(ops, () -> renderer.submit(state, pose, collector, seen));
-        } catch (RuntimeException | LinkageError e) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            Throwable e = failure;
+            while (e.getCause() != null) {
+                e = e.getCause();
+            }
             String key = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType()) + " " + e;
             if (FAILED.add(key)) {
                 System.err.println("Copperbrew: block entity " + key + " could not be drawn");
@@ -206,12 +282,16 @@ final class BridgeBlockRenders {
             for (var quad : part.getQuads(side == 6 ? null : net.minecraft.core.Direction.values()[side])) {
                 int tint = quad.materialInfo().tintIndex();
                 int color = tints != null && tint >= 0 && tint < tints.length ? tints[tint] | 0xFF000000 : -1;
-                for (int i = 0; i < 4; i++) {
-                    long uv = quad.packedUV(i);
-                    out.addVertex(pose.last(), quad.position(i)).setColor(color)
-                            .setUv(net.minecraft.client.model.geom.builders.UVPair.unpackU(uv), net.minecraft.client.model.geom.builders.UVPair.unpackV(uv));
-                }
+                blockQuad(quad, pose, color, out);
             }
+        }
+    }
+
+    private static void blockQuad(net.minecraft.client.resources.model.geometry.BakedQuad quad, PoseStack pose, int color, VertexConsumer out) {
+        for (int i = 0; i < 4; i++) {
+            long uv = quad.packedUV(i);
+            out.addVertex(pose.last(), quad.position(i)).setColor(color)
+                    .setUv(net.minecraft.client.model.geom.builders.UVPair.unpackU(uv), net.minecraft.client.model.geom.builders.UVPair.unpackV(uv));
         }
     }
 

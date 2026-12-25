@@ -41,7 +41,7 @@ final class Later {
         String newer = System.getProperty("copperbrew.later.java");
         try {
             if (newer != null) { // this game's own Java is too old for 26.3's classes: they run beside it
-                Process beside = new ProcessBuilder(newer, "-Xmx512m", "-XX:+UseSerialGC", "-Xms16m", "-XX:TieredStopAtLevel=1", "-cp", path, "dev.copperbrew.later.Fixes")
+                Process beside = new ProcessBuilder(newer, "-Xmx1g", "-XX:+UseCompactObjectHeaders", "-XX:+UseSerialGC", "-Xms16m", "-XX:TieredStopAtLevel=1", "-cp", path, "dev.copperbrew.later.Fixes")
                         .redirectError(ProcessBuilder.Redirect.INHERIT).start(); // ends when this game does, with its input
                 var in = new java.io.BufferedReader(new java.io.InputStreamReader(beside.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
                 var out = new java.io.OutputStreamWriter(beside.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8);
@@ -86,7 +86,27 @@ final class Later {
         return answer.toString();
     }
 
+    /** Its last answers: the same stacks and blocks are asked about again and again. */
+    private static final Map<String, String> ANSWERS = java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > 4096;
+        }
+    });
+
     private static String fix(Fix how, String type, String value) {
+        String asked = (how == SNBT ? "s" : "j") + type + value;
+        String known = ANSWERS.get(asked);
+        if (known == null) {
+            known = fixed(how, type, value);
+            if (asked.length() < 2000) {
+                ANSWERS.put(asked, known);
+            }
+        }
+        return known;
+    }
+
+    private static String fixed(Fix how, String type, String value) {
         // Minecraft's own conversion leaves the names of the components a stack is without.
         value = value.replace("!minecraft:fire_resistant", "!minecraft:damage_resistant").replaceAll("!minecraft:hide_(additional_)?tooltip", "!minecraft:tooltip_display");
         try {

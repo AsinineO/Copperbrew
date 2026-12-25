@@ -163,6 +163,7 @@ def main():
     ap.add_argument("--use", action="store_true", help="right-click each block with an empty hand")
     ap.add_argument("--faults", type=int, default=25, help="how many faults to print")
     ap.add_argument("--lines", type=int, default=7, help="lines of each fault")
+    ap.add_argument("--item", action="append", help="use only this item (may be given more than once)")
     ap.add_argument("--items", action="store_true", help="use each item that has code of its own: on a block, in the air, held, let go, on a pig")
     ap.add_argument("--features", type=int, default=0, metavar="N", help="place what the mods' code generates, in N chunks")
     ap.add_argument("--mods", type=Path, metavar="FOLDER", help="an old version's engine with the mods in FOLDER in place of the game's")
@@ -217,8 +218,8 @@ def main():
                 break
         e.tick(clock, gone=[body["uuid"]])
     acted, unplaced = {}, []
-    for name, told in e.export.get("item_actions", {}).items() if args.items else ():
-        if "debug" in name:  # developers' tools: IC2's closes the output the bridge answers on
+    for name, told in e.export.get("item_actions", {}).items() if args.items or args.item else ():
+        if args.item and name not in args.item or "debug" in name:  # developers' tools: IC2's closes the output the bridge answers on
             continue
         e.held, does = name, told["actions"]
         on = {"pos": [0, 63, 0], "hit": [0.5, 64.0, 0.5], "face": [0, 1, 0]}

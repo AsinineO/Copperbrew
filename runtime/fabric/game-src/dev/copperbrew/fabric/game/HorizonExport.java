@@ -845,11 +845,11 @@ public final class HorizonExport {
         } else {
             warnings.add("block " + id + ": its sounds match no vanilla block's; the template's are used");
         }
-        if (!def.canOcclude()) {
+        if (!def.canOcclude() || block.getStateDefinition().getPossibleStates().stream().allMatch(s -> s.getOcclusionShape().isEmpty())) {
             p.addProperty("occludes", false);
         }
-        if (def.getRenderShape() != RenderShape.MODEL && !fluidDrawn(def)) {
-            p.addProperty("render_shape", def.getRenderShape().name());
+        if (def.getRenderShape() != RenderShape.MODEL && !fluidDrawn(def) || BridgeBlockRenders.byData(def)) {
+            p.addProperty("render_shape", "INVISIBLE");
         }
         p.addProperty("push_reaction", def.getPistonPushReaction().name());
         p.addProperty("ignited_by_lava", def.ignitedByLava());
@@ -929,13 +929,18 @@ public final class HorizonExport {
      * classes below {@link Block} declare holds an equal value (a sapling's tree, a leaf block's
      * particles). Block properties (hardness, sounds...) are Horizon's declaration, not behaviour.
      */
+    /** A block entity of the block's, in no world; null if it has none. */
+    static net.minecraft.world.level.block.entity.BlockEntity blockEntity(Block block) {
+        if (!(block instanceof net.minecraft.world.level.block.EntityBlock entityBlock)) {
+            return null;
+        }
+        return entityBlock.newBlockEntity(net.minecraft.core.BlockPos.ZERO, block.defaultBlockState());
+    }
+
     /** Whether the block makes a block entity of a mod's own type (not vanilla's sign or head). */
     private static boolean modBlockEntity(Block block) {
-        if (!(block instanceof net.minecraft.world.level.block.EntityBlock entityBlock)) {
-            return false;
-        }
         try {
-            var made = entityBlock.newBlockEntity(net.minecraft.core.BlockPos.ZERO, block.defaultBlockState());
+            var made = blockEntity(block);
             if (made == null) {
                 return false;
             }

@@ -82,6 +82,15 @@ public final class Client {
         Sides.onClient(() -> {
             minecraft.session = new net.minecraft.util.Session(profile.getName(), profile.getId().toString().replace("-", ""), "", "legacy");
             cpw.mods.fml.client.FMLClientHandler.instance().connectToRealmsServer("", 0); // connects nowhere: only readies Forge for a login
+            // Forge gives this thread 5 seconds, but it waits while the server's lets the player in, which mods can make longer.
+            java.lang.reflect.Field handler = cpw.mods.fml.client.FMLClientHandler.class.getDeclaredField("playClientBlock");
+            handler.setAccessible(true);
+            handler.set(cpw.mods.fml.client.FMLClientHandler.instance(), new java.util.concurrent.CountDownLatch(1) {
+                @Override
+                public boolean await(long time, java.util.concurrent.TimeUnit unit) throws InterruptedException {
+                    return super.await(60, java.util.concurrent.TimeUnit.SECONDS);
+                }
+            });
             NetworkManager manager = NetworkManager.provideLocalClient(address);
             manager.setNetHandler(new NetHandlerLoginClient(manager, minecraft, null));
             manager.scheduleOutboundPacket(new C00Handshake(5, address.toString(), 0, EnumConnectionState.LOGIN));
@@ -89,7 +98,7 @@ public final class Client {
             minecraft.myNetworkManager = manager;
             return null;
         });
-        long until = System.nanoTime() + 30_000_000_000L;
+        long until = System.nanoTime() + 60_000_000_000L;
         while (true) {
             BridgeServer.settle();
             BridgePlayer there = BridgeServer.joined(profile.getId());
@@ -408,6 +417,18 @@ public final class Client {
             return null;
         });
         BridgeServer.settle();
+    }
+
+    /** What the player has in hand now is there for the client too, before a mod's screen asks for it. */
+    static void holds(BridgePlayer real) {
+        var mine = minecraft.thePlayer;
+        if (mine != null && mine.getUniqueID().equals(real.getUniqueID())) {
+            real.inventoryContainer.detectAndSendChanges();
+            Sides.onClient(() -> {
+                mirror(real);
+                return null;
+            });
+        }
     }
 
     /** The client's player is where the server's is: Horizon moves them. */
