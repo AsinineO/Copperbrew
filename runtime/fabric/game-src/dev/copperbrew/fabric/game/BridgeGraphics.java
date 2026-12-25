@@ -1,7 +1,5 @@
 package dev.copperbrew.fabric.game;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import java.lang.reflect.Field;
 import java.util.List;
@@ -27,21 +25,15 @@ import org.joml.Matrix3x2fStack;
  * state, and Horizon's Copperbrew mod replays them with its own GUI drawing, which follows
  * Minecraft's (nine-sliced sprites, the same font).
  *
- * <p>Ops: {@code fill [x0,y0,x1,y1] c}, {@code grad [x0,y0,x1,y1] top bottom}, {@code text
- * at [x,y] t (a text) c sh}, {@code sprite n r [x,y,w,h] c} (a whole GUI sprite, drawn as its
- * {@code gui.scaling} says), {@code region n r reg [sw,sh,u,v] c}, {@code blit tex r uv src tex_size
- * c}, {@code item id count at}, {@code clip r}, {@code unclip}, {@code tip lines at}. An op drawn
- * under a scaled pose carries {@code pose [sx,sy,tx,ty]}; under a translation only, its coordinates
- * are moved.
+ * <p>The ops are {@link GuiOps}'s.
  *
  * <p>Allocated without a constructor, like {@link BridgeLevel}.
  */
 public class BridgeGraphics extends GuiGraphicsExtractor {
     private BridgeClient client;
-    private JsonArray ops;
+    GuiOps draw;
     private int width;
     private int height;
-    private JsonObject tooltip;
 
     @SuppressWarnings("unused")
     private BridgeGraphics() {
@@ -53,8 +45,7 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
             throws ReflectiveOperationException {
         BridgeGraphics g = Allocate.instance(BridgeGraphics.class);
         g.client = client;
-        g.ops = new JsonArray();
-        g.clips = new java.util.ArrayDeque<>();
+        g.draw = new GuiOps(g::pose);
         g.width = width;
         g.height = height;
         set(g, "minecraft", client.minecraft);
@@ -68,119 +59,6 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
         Field f = GuiGraphicsExtractor.class.getDeclaredField(name);
         f.setAccessible(true);
         f.set(target, value);
-    }
-
-    /** The frame's ops, the tooltip last. */
-    /** After a screen failed partway through a frame: its open clips closed, as drawing stopped. */
-    void unwind() {
-        while (!clips.isEmpty()) {
-            disableScissor();
-        }
-    }
-
-    JsonArray ops() {
-        if (tooltip != null) {
-            ops.add(tooltip);
-            tooltip = null;
-        }
-        return ops;
-    }
-
-    // --- placement ---
-
-    private Matrix3x2f matrix() {
-        return pose();
-    }
-
-    private boolean scaled() {
-        Matrix3x2f m = matrix();
-        return m.m00 != 1 || m.m11 != 1 || m.m01 != 0 || m.m10 != 0;
-    }
-
-    /** An op at the current pose: translated coordinates, or a pose entry when scaled. */
-    private JsonObject op(String name) {
-        JsonObject o = new JsonObject();
-        o.addProperty("o", name);
-        if (scaled()) {
-            Matrix3x2f m = matrix();
-            JsonArray pose = new JsonArray();
-            pose.add(m.m00);
-            pose.add(m.m11);
-            pose.add(m.m20);
-            pose.add(m.m21);
-            o.add("pose", pose);
-        }
-        if (!modsOnly || drawnByMod()) {
-            ops.add(o);
-        }
-        return o;
-    }
-
-    /** The HUD: only what mods draw is kept, Horizon draws Minecraft's part itself. */
-    boolean modsOnly;
-
-    private static final String[] NOT_MODS = {"net.minecraft.", "com.mojang.", "java.", "jdk.", "net.fabricmc.",
-            "net.neoforged.", "dev.copperbrew.", "com.llamalad7.", "org.spongepowered."};
-
-    /** Whether the nearest caller that draws for itself is a mod's class, or a mod's hook merged into the HUD. */
-    private static boolean drawnByMod() {
-        return StackWalker.getInstance().walk(frames -> frames.map(f -> owner(f.getClassName(), f.getMethodName()))
-                .filter(java.util.Objects::nonNull).findFirst()).orElse(false);
-    }
-
-    /** Self-check of {@link #owner}: {@code java -ea -cp <this jar>;<Minecraft's classpath> ...BridgeGraphics}. */
-    public static void main(String[] args) {
-        String hud = "net.minecraft.client.gui.Hud";
-        assert !owner(hud, "extractFood") && owner(hud, "handler$zab000$appleskin$onFood");
-        assert owner(hud, "wrapOperation$abc000$fabric-rendering-v1$wrapChat") == null && owner(hud, "lambda$extractChat$0") == null;
-        assert owner("net.minecraft.client.gui.components.ChatComponent", "render") == null;
-        assert owner("snownee.jade.overlay.OverlayRenderer", "lambda$draw$0");
-        System.out.println("ok");
-    }
-
-    /** True for a mod's method, false for the HUD's own, null for helpers either may have called. */
-    static Boolean owner(String type, String method) {
-        // Mixin names a hook it merges "handler$xyz000$modid$name" ("wrapOperation$...", "redirect$...").
-        if (method.indexOf('$') > 0 && !method.startsWith("lambda$") && type.startsWith("net.minecraft.")) {
-            return method.contains("$fabric-") ? null : true;
-        }
-        for (String prefix : NOT_MODS) {
-            if (type.startsWith(prefix)) {
-                return type.equals("net.minecraft.client.gui.Hud") && !method.startsWith("lambda$") ? false : null;
-            }
-        }
-        return true;
-    }
-
-    private float[] at(float x, float y) {
-        if (scaled()) {
-            return new float[] {x, y};
-        }
-        Matrix3x2f m = matrix();
-        return new float[] {x + m.m20, y + m.m21};
-    }
-
-    private static JsonArray array(float... values) {
-        JsonArray a = new JsonArray();
-        for (float v : values) {
-            if (v == Math.rint(v)) {
-                a.add((int) v);
-            } else {
-                a.add(v);
-            }
-        }
-        return a;
-    }
-
-    private JsonArray corners(float x0, float y0, float x1, float y1) {
-        float[] a = at(Math.min(x0, x1), Math.min(y0, y1));
-        float[] b = at(Math.max(x0, x1), Math.max(y0, y1));
-        return array(a[0], a[1], b[0], b[1]);
-    }
-
-    private JsonArray rect(float x, float y, float w, float h) {
-        float[] a = at(x, y);
-        return array(a[0], a[1], w, h);
     }
 
     // --- size, strata, cursor ---
@@ -201,7 +79,7 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
 
     @Override
     public void blurBeforeThisStratum() {
-        op("blur");
+        draw.op("blur");
     }
 
     @Override
@@ -214,35 +92,26 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
 
     // --- clips ---
 
-    private java.util.ArrayDeque<int[]> clips;
-
     @Override
     public void enableScissor(int x0, int y0, int x1, int y1) {
-        float[] a = at(x0, y0);
-        float[] b = at(x1, y1);
-        clips.push(new int[] {(int) a[0], (int) a[1], (int) b[0], (int) b[1]});
-        op("clip").add("r", array(a[0], a[1], b[0], b[1]));
+        draw.clip(x0, y0, x1, y1);
     }
 
     @Override
     public void disableScissor() {
-        clips.poll();
-        op("unclip");
+        draw.unclip();
     }
 
     @Override
     public boolean containsPointInScissor(int x, int y) {
-        int[] c = clips.peek();
-        return c == null || (x >= c[0] && x < c[2] && y >= c[1] && y < c[3]);
+        return draw.unclipped(x, y);
     }
 
     // --- rectangles ---
 
     @Override
     public void fill(int x0, int y0, int x1, int y1, int color) {
-        JsonObject o = op("fill");
-        o.add("r", corners(x0, y0, x1, y1));
-        o.addProperty("c", color);
+        draw.fill(x0, y0, x1, y1, color);
     }
 
     @Override
@@ -257,10 +126,7 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
 
     @Override
     public void fillGradient(int x0, int y0, int x1, int y1, int top, int bottom) {
-        JsonObject o = op("grad");
-        o.add("r", corners(x0, y0, x1, y1));
-        o.addProperty("t", top);
-        o.addProperty("b", bottom);
+        draw.gradient(x0, y0, x1, y1, top, bottom);
     }
 
     @Override
@@ -270,28 +136,16 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
 
     // --- text ---
 
-    private void textOp(JsonObject text, float x, float y, int color, boolean shadow) {
-        if ((color >>> 24) == 0) {
-            return;
-        }
-        JsonObject o = op("text");
-        float[] a = at(x, y);
-        o.add("at", array(a[0], a[1]));
-        o.add("t", text);
-        o.addProperty("c", color);
-        o.addProperty("sh", shadow);
-    }
-
     @Override
     public void text(Font font, String text, int x, int y, int color, boolean shadow) {
         if (text != null) {
-            textOp(BridgeText.of(FormattedCharSequence.forward(text, net.minecraft.network.chat.Style.EMPTY)), x, y, color, shadow);
+            draw.text(BridgeText.of(FormattedCharSequence.forward(text, net.minecraft.network.chat.Style.EMPTY)), x, y, color, shadow);
         }
     }
 
     @Override
     public void text(Font font, FormattedCharSequence text, int x, int y, int color, boolean shadow) {
-        textOp(BridgeText.of(text), x, y, color, shadow);
+        draw.text(BridgeText.of(text), x, y, color, shadow);
     }
 
     @Override
@@ -405,24 +259,10 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
 
     // --- sprites and textures ---
 
-    private void spriteOp(Identifier sprite, int x, int y, int w, int h, int color) {
-        if (w <= 0 || h <= 0) {
-            return;
-        }
-        JsonObject o = op("sprite");
-        o.addProperty("n", sprite.toString());
-        o.add("r", rect(x, y, w, h));
-        o.addProperty("c", color);
-    }
-
-    /**
-     * A sprite of a texture atlas (a stand-in of {@link BridgeAtlas}): the GUI atlas's by its sprite
-     * name; any other's as a plain draw of its texture, first frame.
-     */
     private void atlasSprite(net.minecraft.client.renderer.texture.TextureAtlasSprite sprite, int x, int y, int w, int h, int color) {
         Identifier name = sprite.contents().name();
         if (sprite.atlasLocation().getPath().contains("atlas/gui")) {
-            spriteOp(name, x, y, w, h, color);
+            draw.sprite(name, x, y, w, h, color);
             return;
         }
         int[] size = BridgeAtlas.size(name);
@@ -443,17 +283,17 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
 
     @Override
     public void blitSprite(RenderPipeline pipeline, Identifier sprite, int x, int y, int w, int h) {
-        spriteOp(sprite, x, y, w, h, 0xFFFFFFFF);
+        draw.sprite(sprite, x, y, w, h, 0xFFFFFFFF);
     }
 
     @Override
     public void blitSprite(RenderPipeline pipeline, Identifier sprite, int x, int y, int w, int h, float alpha) {
-        spriteOp(sprite, x, y, w, h, (Math.round(Math.clamp(alpha, 0f, 1f) * 255) << 24) | 0xFFFFFF);
+        draw.sprite(sprite, x, y, w, h, (Math.round(Math.clamp(alpha, 0f, 1f) * 255) << 24) | 0xFFFFFF);
     }
 
     @Override
     public void blitSprite(RenderPipeline pipeline, Identifier sprite, int x, int y, int w, int h, int color) {
-        spriteOp(sprite, x, y, w, h, color);
+        draw.sprite(sprite, x, y, w, h, color);
     }
 
     @Override
@@ -465,14 +305,7 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
     @Override
     public void blitSprite(RenderPipeline pipeline, Identifier sprite, int spriteW, int spriteH, int u, int v, int x, int y,
             int w, int h, int color) {
-        if (w <= 0 || h <= 0) {
-            return;
-        }
-        JsonObject o = op("region");
-        o.addProperty("n", sprite.toString());
-        o.add("r", rect(x, y, w, h));
-        o.add("reg", array(spriteW, spriteH, u, v));
-        o.addProperty("c", color);
+        draw.region(sprite, spriteW, spriteH, u, v, x, y, w, h, color);
     }
 
     @Override
@@ -496,21 +329,7 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
     @Override
     public void blit(RenderPipeline pipeline, Identifier texture, int x, int y, float u, float v, int w, int h, int srcW,
             int srcH, int texW, int texH, int color) {
-        JsonObject o = op("blit");
-        String path = texture.getPath();
-        if (path.startsWith("textures/")) {
-            path = path.substring("textures/".length());
-        }
-        if (path.endsWith(".png")) {
-            path = path.substring(0, path.length() - 4);
-        }
-        // Horizon names Minecraft's own textures without their namespace (gui/container/...).
-        o.addProperty("tex", "minecraft".equals(texture.getNamespace()) ? path : texture.getNamespace() + ":" + path);
-        o.add("r", rect(x, y, w, h));
-        o.add("uv", array(u, v));
-        o.add("src", array(srcW, srcH));
-        o.add("size", array(texW, texH));
-        o.addProperty("c", color);
+        draw.blit(texture, x, y, u, v, w, h, srcW, srcH, texW, texH, color);
     }
 
     /**
@@ -537,18 +356,7 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
                     Math.round((u1 - u0) * texW), Math.round((v1 - v0) * texH), texW, texH, 0xFFFFFFFF);
             return;
         }
-        String path = texture.getPath();
-        if (path.startsWith("textures/")) {
-            path = path.substring("textures/".length());
-        }
-        if (path.endsWith(".png")) {
-            path = path.substring(0, path.length() - 4);
-        }
-        int[] size = BridgeAtlas.size(Identifier.fromNamespaceAndPath(texture.getNamespace(), path));
-        int texW = size[0];
-        int texH = size[2];
-        blit(null, texture, x0, y0, u0 * texW, v0 * texH, x1 - x0, y1 - y0,
-                Math.round((u1 - u0) * texW), Math.round((v1 - v0) * texH), texW, texH, 0xFFFFFFFF);
+        draw.part(texture, x0, y0, x1, y1, u0, u1, v0, v1);
     }
 
     /**
@@ -563,52 +371,29 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
 
     // --- items ---
 
-    private void itemOp(ItemStack stack, int x, int y) {
-        if (stack == null || stack.isEmpty()) {
-            return;
-        }
-        JsonObject o = op("item");
-        o.addProperty("id", BridgePlayer.shownId(stack));
-        o.addProperty("count", stack.getCount());
-        // A stack with data of its own (a tool's materials, a dye) is sent whole, so it draws
-        // as the stack does in Horizon's own slots: its model may depend on that data.
-        if (!stack.getComponentsPatch().isEmpty() && BridgePlayer.shownId(stack).equals(
-                net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString())) {
-            try {
-                net.minecraft.world.item.ItemStack.CODEC.encodeStart(
-                        HorizonExport.registries().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE), stack)
-                        .result().ifPresent(tag -> o.addProperty("stack", tag.toString()));
-            } catch (RuntimeException e) {
-                // Drawn by its id.
-            }
-        }
-        float[] a = at(x, y);
-        o.add("at", array(a[0], a[1]));
-    }
-
     @Override
     public void item(ItemStack stack, int x, int y) {
-        itemOp(stack, x, y);
+        draw.item(stack, x, y);
     }
 
     @Override
     public void item(ItemStack stack, int x, int y, int seed) {
-        itemOp(stack, x, y);
+        draw.item(stack, x, y);
     }
 
     @Override
     public void item(net.minecraft.world.entity.LivingEntity owner, ItemStack stack, int x, int y, int seed) {
-        itemOp(stack, x, y);
+        draw.item(stack, x, y);
     }
 
     @Override
     public void fakeItem(ItemStack stack, int x, int y) {
-        itemOp(stack, x, y);
+        draw.item(stack, x, y);
     }
 
     @Override
     public void fakeItem(ItemStack stack, int x, int y, int seed) {
-        itemOp(stack, x, y);
+        draw.item(stack, x, y);
     }
 
     @Override
@@ -629,22 +414,9 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
 
     // --- tooltips ---
 
-    private void tooltipOp(List<JsonObject> lines, int x, int y) {
-        if (lines.isEmpty()) {
-            return;
-        }
-        JsonObject o = new JsonObject();
-        o.addProperty("o", "tip");
-        JsonArray a = new JsonArray();
-        lines.forEach(a::add);
-        o.add("lines", a);
-        o.add("at", array(x, y));
-        tooltip = o;
-    }
-
     @Override
     public void setTooltipForNextFrame(Component text, int x, int y) {
-        tooltipOp(List.of(BridgeText.of(text.getVisualOrderText())), x, y);
+        draw.tip(List.of(BridgeText.of(text.getVisualOrderText())), x, y);
     }
 
     @Override
@@ -659,12 +431,12 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
 
     @Override
     public void setTooltipForNextFrame(List<FormattedCharSequence> lines, int x, int y) {
-        tooltipOp(lines.stream().map(BridgeText::of).toList(), x, y);
+        draw.tip(lines.stream().map(BridgeText::of).toList(), x, y);
     }
 
     @Override
     public void setTooltipForNextFrame(Font font, List<? extends FormattedCharSequence> lines, int x, int y) {
-        tooltipOp(lines.stream().map(l -> BridgeText.of((FormattedCharSequence) l)).toList(), x, y);
+        draw.tip(lines.stream().map(l -> BridgeText.of((FormattedCharSequence) l)).toList(), x, y);
     }
 
     @Override
@@ -675,7 +447,7 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
 
     @Override
     public void setTooltipForNextFrame(Font font, List<Component> lines, Optional<TooltipComponent> image, int x, int y) {
-        tooltipOp(lines.stream().map(l -> BridgeText.of(l.getVisualOrderText())).toList(), x, y);
+        draw.tip(lines.stream().map(l -> BridgeText.of(l.getVisualOrderText())).toList(), x, y);
     }
 
     // Container screens' item tooltips (AbstractContainerScreen.extractTooltip) come by these.
@@ -695,14 +467,14 @@ public class BridgeGraphics extends GuiGraphicsExtractor {
     public void setTooltipForNextFrame(Font font, List<FormattedCharSequence> lines, Optional<TooltipComponent> image,
             net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner positioner, int x, int y,
             boolean focused, Identifier background) {
-        tooltipOp(lines.stream().map(BridgeText::of).toList(), x, y);
+        draw.tip(lines.stream().map(BridgeText::of).toList(), x, y);
     }
 
     @Override
     public void setTooltipForNextFrame(Font font, List<FormattedCharSequence> lines,
             net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner positioner, int x, int y,
             boolean focused) {
-        tooltipOp(lines.stream().map(BridgeText::of).toList(), x, y);
+        draw.tip(lines.stream().map(BridgeText::of).toList(), x, y);
     }
 
     @Override

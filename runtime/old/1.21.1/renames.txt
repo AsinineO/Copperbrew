@@ -1,0 +1,362 @@
+# What 26.3 calls otherwise. "Then" (game-src) holds what takes more than a name.
+\bIdentifier\b => ResourceLocation
+\.identifier\(\) => .location()
+\bSavedDataStorage\b => DimensionDataStorage
+new DimensionDataStorage\(data, => new DimensionDataStorage(data.toFile(),
+\.scheduleSave\(\)\.join\(\) => .save()
+level\.gamerules\.GameRules => level.GameRules
+(\w+(?:\.copyTag\(\))?)\.getStringOr\( => Then.text(\1,
+(\w+|\w+\.parseCompoundFully\(\w+\))\.getIntOr\( => Then.number(\1,
+(\w+)\.getListOrEmpty\( => Then.list(\1,
+parseCompoundFully => parseTag
+ChunkPos\.pack\( => ChunkPos.asLong(
+getChunkPos\(\)\.pack\(\) => getChunkPos().toLong()
+getPos\(\)\.([xz])\(\) => getPos().\1
+\bgetMinY\(\) => getMinBuildHeight()
+\bgetMinSectionY\(\) => getMinSection()
+(BuiltInRegistries\.\w+|HorizonExport\.levelStems\(\))\s*\.getValue\( => \1.get(
+getGameProfile\(\)\.name\(\) => getGameProfile().getName()
+, EntitySpawnReason\.\w+\) => )
+import net.minecraft.world.entity.EntitySpawnReason; =>
+net\.minecraft\.world\.level\.LevelSettings\.DifficultySettings\.DEFAULT, true, => false, net.minecraft.world.Difficulty.NORMAL, true, new net.minecraft.world.level.GameRules(),
+^( +)\w+ (out) = net\.minecraft\.world\.level\.storage\.TagValueOutput\.createWithContext\([^;]*; => \1var out = new net.minecraft.nbt.CompoundTag();
+\bout\.buildResult\(\) => out
+\bload\(net\.minecraft\.world\.level\.storage\.TagValueInput\.create\(\s*net\.minecraft\.util\.ProblemReporter\.DISCARDING,\s*[\w.]+\(\), (\w+)\)\) => load(\1)
+new (net\.minecraft\.world\.level\.storage\.PrimaryLevelData\((?:[^;]*?|settings)),(\s*net\.minecraft\.world\.level\.storage\.PrimaryLevelData\.Special) => new \1, net.minecraft.world.level.levelgen.WorldOptions.defaultWithRandomSeed(),\2
+[BridgeServer.java]
+getStructureTemplateManager => getStructureManager
+^    @Override\n(    public DimensionDataStorage getDataStorage) => \1
+^    @Override\n(    public boolean forceGameMode) => \1
+^    @Override\n(    public net.minecraft.util.RandomSource getRandomSequence) => \1
+super\(null, null, null, null, null, null, null, null, null, null\); => super(null, null, null, null, null, null, null, null);
+drop debug
+drop debugSubscribers
+drop clocks
+drop clockManager
+drop clock
+drop weather
+drop getWeatherData
+^    void weather\(boolean raining, boolean thundering\) \{\n.*\n.*\n    \} =>
+drop getProfilePermissions
+drop spawn
+drop getRespawnData
+set\(server, "savedDataStorage", server\.storage\); =>
+set\(this, "savedDataStorage", storage\); =>
+net\.minecraft\.core\.registries\.BuiltInRegistries\.BLOCK\); => net.minecraft.core.registries.BuiltInRegistries.BLOCK.asLookup());
+new net\.minecraft\.world\.RandomSequences\(\) => new net.minecraft.world.RandomSequences(0L)
+sequences\.get\(id, 0L\) => sequences.get(id)
+^                // The recipe types the mods asked to send(?:.*\n)*?.*getRecipeManager\(\)\)\); =>
+[BridgeLevel.java]
+import net.minecraft.world.level.redstone.Orientation; =>
+super\(null, null, null, null, null, null, false, 0L, null, false\); => super(null, null, null, null, null, null, null, false, 0L, null, false, null);
+server\.weather\(isRaining\(\), isThundering\(\)\);(?:.*\n)*?        environmentAttributes\(\)\.invalidateTickCache\(\); => data.setRaining(isRaining());\n        data.setThundering(isThundering());\n        data.setDayTime(request.get("day_time").getAsLong());
+drop environmentAttributes
+drop ATTRIBUTES
+new (net.minecraft.world.level.GameRules)\(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS\) => new \1()
+entity\.preRemoveSideEffects\((\w+), entity\.getBlockState\(\)\) => Then.removed(this, \1, entity)
+loadWithComponents\(net.minecraft.world.level.storage.TagValueInput.create\(\s*net.minecraft.util.ProblemReporter.DISCARDING, registryAccess\(\), data\)\) => loadWithComponents(data, registryAccess())
+bridge\.server\(\)\.getDataStorage\(\) => super.getDataStorage()
+[BridgeChunk.java]
+\bpos\.([xz])\(\) => pos.\1
+BridgeClient\.set\(LevelChunk\.class, chunk, "unsavedListener".* =>
+[BridgeNeighbours.java]
+\b(now|c)\.keySet\(\) => \1.getAllKeys()
+\bs\.value\(\) => s.getAsString()
+\b(\w)\.(byte|short|int|long|float|double)Value\(\) => \1.getAs\2()
+[*]
+getAsbyte => getAsByte
+getAsshort => getAsShort
+getAsint => getAsInt
+getAslong => getAsLong
+getAsfloat => getAsFloat
+getAsdouble => getAsDouble
+[BridgeLevel.java]
+drop updateNeighborsAt
+, boolean alwaysShow =>
+overrideLimiter \|\| alwaysShow => overrideLimiter
+^    @Override\n    public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles\(T particle, boolean overrideLimiter,(?:.*\n)*?.*RandomizationType randomization\) \{ =>     @Override\n    public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(T particle, double x, double y, double z,\n            int count, double dx, double dy, double dz, double speed) {\n        boolean overrideLimiter = false;
+public void levelEvent\(net.minecraft.world.entity.Entity except => public void levelEvent(net.minecraft.world.entity.player.Player except
+public void playSound\(net.minecraft.world.entity.Entity except => public void playSound(net.minecraft.world.entity.player.Player except
+^    @Override\n(    public int getNextEntityId) => \1
+[BridgeChunk.java]
+setBlockState\(BlockPos pos, BlockState state, int flags\) => setBlockState(BlockPos pos, BlockState state, boolean moved)
+[Bridge.java]
+state\.updateShape\(level, level, pos, direction,\s*(pos\([^;]*?\)), (parse\([^;]*?\)), random\) => state.updateShape(direction, \2, level, pos,\n                            \1)
+handleNeighborChanged\(level, pos, changed, null, => handleNeighborChanged(level, pos, changed, pos,
+^                        var rule = BuiltInRegistries.GAME_RULE(?:.*\n){4} =>                         Then.rule(rules, e.getKey(), e.getValue().getAsString());\n
+drop setRule
+^        InteractionResult result = skipBlock \? InteractionResult.PASS\n\s*: state.useItemOn(.*)\);\n.*resultName\(result\)\); =>         var result = skipBlock ? net.minecraft.world.ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION\n                : state.useItemOn\1);\n        done.addProperty("result", Then.name(result));
+Direction\.getNearest\((.*), null\); => Direction.getNearest((float) \1);
+^        if \(result instanceof InteractionResult.Success success\) \{(?:.*\n)*?.*"try_empty_hand"; =>         return Then.name(result);
+, net\.minecraft\.world\.level\.block\.BonemealSource\.INTERACTION =>
+(HorizonExport\.registries\(\)\s*)\.lookupOrThrow\((net\.minecraft\.core\.registries\.Registries\.)FEATURE\)\.getValue\( => \1.registryOrThrow(\2CONFIGURED_FEATURE).get(
+\.lookupOrThrow\((net\.minecraft\.core\.registries\.Registries\.PLACED_FEATURE)\)\.getValue\( => .registryOrThrow(\1).get(
+new net\.minecraft\.world\.level\.levelgen\.placement\.FeaturePlacer\(region, generator\)\.placeWithBiomeCheck\(placed, featureRandom, at\) => placed.placeWithBiomeCheck(region, generator, featureRandom, at)
+^            BridgeServer.spawn = [^;]*; =>             level.setSpawn(pos(spawn.getAsJsonArray("pos")), spawn.get("yaw").getAsFloat());
+portal\.TeleportTransition => portal.DimensionTransition
+transition\.position\(\) => transition.pos()
+getInventory\(\)\.setSelectedSlot\(slot\) => getInventory().selected = slot
+sound\.location\(\) => sound.getLocation()
+drop sectionFactory
+^    private static synchronized net.minecraft.world.level.chunk.PalettedContainerFactory sectionFactory\(\) \{(?:.*\n)*?    \} =>
+\bsectionFactory\(\) => HorizonExport.registries().registryOrThrow(net.minecraft.core.registries.Registries.BIOME)
+parseForBlock\(BuiltInRegistries\.BLOCK, => parseForBlock(BuiltInRegistries.BLOCK.asLookup(),
+level\.setSpawn\( => Then.spawn(level,
+[*]
+getStructureTemplateManager => getStructureManager
+import net.minecraft.world.level.chunk.PalettedContainerFactory; =>
+\bPalettedContainerFactory (containers) => net.minecraft.core.Registry<Biome> \1
+PalettedContainerFactory\.create\(registries\) => registries.registryOrThrow(Registries.BIOME)
+net\.minecraft\.world\.entity\.Relative\b => net.minecraft.world.entity.RelativeMovement
+(?s)load\(net\.minecraft\.world\.level\.storage\.TagValueInput\.create\(net\.minecraft\.util\.ProblemReporter\.DISCARDING,\s*bridge\.server\(\)\.registryAccess\(\), tag\)\) => load(tag)
+net\.minecraft\.nbt\.Then\.number\(TagParser\. => Then.number(net.minecraft.nbt.TagParser.
+, fresh \? EntitySpawnReason\.NATURAL : EntitySpawnReason\.LOAD\) => )
+EntitySpawnReason\.NATURAL => net.minecraft.world.entity.MobSpawnType.NATURAL
+\.snapTo\( => .moveTo(
+twin\.hurtServer\(level, => twin.hurt(
+[BridgeDimensions.java]
+^        final BiomeResolver biomes; =>         final BiomeManager.NoiseBiomeSource biomes;
+stem\.generator\(\)\.getBiomeSource\(\)\.createCachingResolver\(random\) => (x, y, z) -> stem.generator().getBiomeSource().getNoiseBiome(x, y, z, random.sampler())
+getStructureManager\(\),\n.*ResourceLocation\.parse\(level\.id\)\)\); => getStructureManager());
+startsForStructure\(int x, int z, => startsForStructure(ChunkPos pos,
+reaching\(level, x, z\)\) \{\n(\s*if \(matching) => reaching(level, pos.x, pos.z)) {\n\1
+(lookupOrThrow)\(Registries\.STRUCTURE\); => registryOrThrow(Registries.STRUCTURE);
+lookupOrThrow\(Registries\.NOISE_SETTINGS\)\.getValue\( => registryOrThrow(Registries.NOISE_SETTINGS).get(
+RandomState\.create\(registries\.lookupOrThrow\(Registries\.NOISE\), seed, settings\) => RandomState.create(settings, registries.lookupOrThrow(Registries.NOISE), seed)
+generator\.buildTerrain\([^;]*; => Then.terrain(generator, chunk, level.random, level.manager, biomes, height);
+[BridgePlayer.java]
+foreign\.getString\("id"\)\.isPresent\(\) => foreign.contains("id")
+foreign\.getString\("id"\)\.get\(\) => foreign.getString("id")
+public ServerLevel level\(\) \{\n.*\n => public net.minecraft.world.level.Level level() {\n        return bridgeLevel != null ? bridgeLevel : super.level();\n    }\n\n    @Override\n    public ServerLevel serverLevel() {\n        return bridgeLevel != null ? bridgeLevel : super.serverLevel();\n
+^    @Override\n(    public void sendOverlayMessage) => \1
+MOB_EFFECT\.get\((net\.minecraft\.resources\.ResourceLocation\.parse\(.*\))\)$ => MOB_EFFECT.getHolder(\1)
+public boolean hurtServer\(ServerLevel level, => public boolean hurt(
+, float yaw, float pitch, boolean setCamera\) => , float yaw, float pitch)
+[BridgeCreatures.java]
+entity\.level\(\)\.getNextEntityId\(\) => ((BridgeLevel) entity.level()).getNextEntityId()
+[BridgeRegion.java]
+^    @Override\n(    public long getGameTime) => \1
+^    @Override\n    public net.minecraft.world.attribute.EnvironmentAttributeReader environmentAttributes\(\) \{\n.*\n    \} =>
+ChunkPos\.containing\(origin\) => new ChunkPos(origin)
+^.*"(?:centerChunk[XZ]|writeRadius)".* =>
+^    @Override\n(    public boolean isWithinWriteZone) => \1
+playSound\(Entity entity => playSound(net.minecraft.world.entity.player.Player entity
+levelEvent\(Entity entity => levelEvent(net.minecraft.world.entity.player.Player entity
+[BridgeRecipeData.java]
+Recipe\.DIRECT_CODEC => Recipe.CODEC
+holder\.id\(\)\.location\(\) => holder.id()
+recipe\.assemble\(input\) => recipe.assemble(input, server.registryAccess())
+map\.keySet\(\) => map.getAllKeys()
+CollectionTag list => CollectionTag<?> list
+number\.box\(\) => number.getAsNumber()
+tag\.asString\(\)\.orElse\(""\) => tag.getAsString()
+result\.get\(\)\.items\(\)\.forEach\(h -> h\.unwrapKey\(\)\.ifPresent\(k -> items\.add\(k\.location\(\)\.toString\(\)\)\)\) => java.util.Arrays.stream(result.get().getItems()).map(s -> net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(s.getItem()).toString()).distinct().forEach(items::add)
+[HorizonStructures.java]
+known\.get\(ResourceLocation\.parse\(id\)\)\.stream\(\) => known.get(net.minecraft.resources.ResourceKey.create(Registries.STRUCTURE, ResourceLocation.parse(id))).stream()
+^    @Override\n(    public StructureStart getStructureWithPieceAt\(int x) => \1
+^    @Override\n(    public StructureStart getStructureAt\(BlockPos pos, net) => \1
+getAllStructuresAt\(int x, int y, int z\) \{\n.* => getAllStructuresAt(BlockPos pos) {\n        int x = pos.getX(), z = pos.getZ();
+startsForStructure\(int x, int z, => startsForStructure(ChunkPos pos,
+[BridgeResources.java]
+ResourceManager\.Selector filter => java.util.function.Predicate<ResourceLocation> filter
+filter\.isIncluded\(id\) => filter.test(id)
+net\.minecraft\.server\.packs\.OverlayMetadataSection\.codecForPackType\(type\)\.parse\(com\.mojang\.serialization\.JsonOps\.INSTANCE, json\)\s*\.ifSuccess\(section -> section\.overlaysForVersion\([^;]*?\)\)\s*\.forEach\((.*)\)\); => net.minecraft.server.packs.OverlayMetadataSection.TYPE.fromJson(json.getAsJsonObject())\n                        .overlaysForVersion(net.minecraft.SharedConstants.getCurrentVersion().getPackVersion(type)).forEach(\1);
+[BridgePlayerList.java]
+^    @Override\n(    public Map<UUID, ServerPlayer> getPlayersByUUID) => \1
+ServerPlayer getPlayer\(String name\) => ServerPlayer getPlayerByName(String name)
+resolve\(u \+ "\.json"\)\) => resolve(u + ".json").toFile())
+[BridgePoi.java]
+PoiRecord add\(BlockPos pos, Holder<PoiType> type\) \{\n(.*)\n.* => void add(BlockPos pos, Holder<PoiType> type) {\n\1
+chunk\.([xz])\(\) => chunk.\1
+[BridgeClientReload.java]
+CompletableFuture<Void> reload\(SharedState state, Executor prepare, PreparationBarrier barrier, Executor apply\) => CompletableFuture<Void> reload(PreparationBarrier barrier, net.minecraft.server.packs.resources.ResourceManager resources,\n                net.minecraft.util.profiling.ProfilerFiller first, net.minecraft.util.profiling.ProfilerFiller second, Executor prepare, Executor apply)
+[BridgeConnection.java]
+io\.netty\.channel\.ChannelFutureListener listener => net.minecraft.network.PacketSendListener listener
+[BridgeKeys.java]
+^.*getCategory\(\)\.label\(\)(?:.*\n){2}.*\} =>                 o.addProperty("category", key.getCategory());
+[BridgeChunkMap.java]
+super\((?:null, )+0, false\) => super(null, null, null, null, null, null, null, null, null, null, null, 0, false)
+[BridgeChunks.java]
+super\((?:null, )+0, 0, false, null\) => super(null, null, null, null, null, null, 0, 0, false, null, null, null)
+^    @Override\n(    public boolean hasEntityWithId) => \1
+drop addTicketAndLoadWithRadius
+drop addTicketWithRadius
+drop removeTicketWithRadius
+drop addTicket
+sendToTrackingPlayers\( => broadcast(
+sendToTrackingPlayersAndSelf\( => broadcastAndSend(
+Packet<\? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet\) \{ => Packet<?> packet) {
+drop sendToTrackingPlayersFiltered
+[HorizonExport.java]
+^        RegistryAccess.Frozen builtIn = RegistryAccess(?:.*\n)*?        bound = lookup;\n        return lookup; =>         BridgeResources data = new BridgeResources("data");\n        worldRegistries = OldData.world(data);\n        registries = OldData.all(data, worldRegistries);\n        dataLookups = OldData.lookups(registries);\n        bound = registries;\n        return bound;
+drop load
+drop worldRegistryList
+^    private static RegistryAccess.Frozen dimensions; =>     private static net.minecraft.core.Registry<net.minecraft.world.level.dimension.LevelStem> dimensions;
+^            List<String> warnings = new ArrayList<>\(\);\n            bindComponents\(warnings\);\n            dimensions = (?:.*\n)*?        return dimensions.* =>             dimensions = OldData.dimensions(dataRegistries());\n        }\n        return dimensions;
+^            var layers = (?:.*\n)*?.*lookupWithUpdatedTags\(\)\); =>             bindComponents(new ArrayList<>());\n            loot = OldData.loot(worldRegistries);
+^                var layers = (?:.*\n)*?.*finalizeRecipeLoading.* =>                 BridgeResources data = new BridgeResources("data");\n                var managers = OldData.server(data, worldRegistries);
+^        kinds\.put\(.*BlockTintSources.*\n =>
+^(        Class<\?> \w+ = ).*BlockTintSources.* => \1null;
+colors\.getTintSources\(state\) => Tints.sources(colors, state)
+net\.minecraft\.client\.color\.block\.BlockTintSource\b => Tints.Source
+BiomeColors\.DRY_FOLIAGE_COLOR_RESOLVER => BiomeColors.FOLIAGE_COLOR_RESOLVER
+net\.minecraft\.client\.renderer\.block\.BlockAndTintGetter => net.minecraft.world.level.BlockAndTintGetter
+[GuiOps.java]
+client\.gui\.Hud => client.gui.Gui
+[BridgeAtlas.java]
+^import .*(?:SpriteContents|TextureAtlas|TextureAtlasSprite|AtlasManager|SpriteId|Field|ConcurrentHashMap|\.Map);\n =>
+drop ATLASES
+drop SPRITES
+drop manager
+drop manager
+drop atlas
+drop sprite
+drop BY_INDEX
+drop spriteAt
+drop imagesFailed
+drop image
+drop set
+drop StandInAtlasManager
+drop StandInAtlas
+[BridgeBlockRenders.java]
+^import (?!com\.google|com\.mojang\.blaze3d\.vertex\.PoseStack|net\.minecraft\.core|net\.minecraft\.world\.item|net\.minecraft\.world\.level\.block\.entity\.BlockEntity;|org\.joml).*\n =>
+drop RENDERERS
+drop FAILED
+drop context
+put hasRenderer => static boolean hasRenderer(BlockEntity entity) {\n        return net.minecraft.client.Minecraft.getInstance().getBlockEntityRenderDispatcher().getRenderer(entity) != null;\n    }
+drop renderer
+drop context
+put draw => static JsonArray draw(BlockEntity entity) {\n        return OldModels.draw(entity);\n    }
+drop DRAWN_ONCE
+drop TWO_SIDED
+drop CALLS
+drop collector
+drop vertices
+drop pending
+drop emit
+drop quadOp
+drop horizonSprite
+drop RECORDING
+drop RecordingItems
+drop ItemDraw
+drop recording
+[BridgeModels.java]
+^import .*(?:EntityRendererProvider|HashMap);\n =>
+drop renderers
+drop context
+drop registerRenderers
+drop addLayers
+drop context
+put registerOnce => static void registerOnce() {\n        // The client registered them as it started.\n    }
+put renderer => static LivingEntityRenderer<?, ?> renderer(EntityType<?> type) {\n        return OldModels.renderer(type);\n    }
+LivingEntityRenderer<\?, \?, \?> => LivingEntityRenderer<?, ?>
+part\(renderer\.getModel\(\)\.root\(\)\) => part(OldModels.root(renderer.getModel()))
+^            for \(ModelPart\.Polygon polygon(?:.*\n)*?                polygons\.add\(p\);\n            \} =>             OldModels.polygons(cube, polygons);
+initial\.([xyz])\(\) => initial.\1
+initial\.([xyz]Rot)\(\) => initial.\1
+initial\.[xyz]Scale\(\) => 1f
+^    private static String texture\(LivingEntityRenderer renderer, net\.minecraft\.client\.renderer\.entity\.state\.LivingEntityRenderState state\) \{\n        if (?:.*\n)*?        \}\n =>     private static String texture(LivingEntityRenderer renderer, LivingEntity state) {\n
+^            var state = \(net(?:.*\n)*?            walk\(model\.root\(\), numbers\); =>             OldModels.pose(renderer, twin);\n            List<Float> numbers = new ArrayList<>();\n            walk(OldModels.root(renderer.getModel()), numbers);
+texture\(renderer, state\)\) => texture(renderer, twin))
+state\.bodyRot => twin.yBodyRot
+^            JsonArray layers = layers\((?:.*\n)*?.*out\.add\("layers", layers\);\n            \}\n =>
+drop dispatcher
+drop dispatcher
+drop models
+drop modelManager
+drop StandInModels
+drop StandInBaker
+drop Dispatcher
+drop Preview
+drop NoHeldItems
+drop SHAPES_SENT
+drop LAYERS_FAILED
+drop LAYERS_SEEN
+drop LAYER_CALLS
+drop layers
+drop multipart
+drop noMultipart
+drop PARTS_FAILED
+drop isMultipart
+drop SeeAll
+drop parts
+drop LayerModel
+drop layerCollector
+drop textureOf
+[BridgeBakedModels.java]
+^import .*(?:Field|Method|BlockAndTintGetter|BlockStateModel|BlockStateModelPart|ItemStackRenderState|BakedQuad|BlockPos|RandomSource|ItemDisplayContext);\n =>
+^        var states = BridgeItemModels\.load\((?:.*\n)*?.*\)\);\n =>
+self\.own\(id\.withPath\("blockstates/" \+ id\.getPath\(\) \+ "\.json"\)\)\) => (OldModels.own(block.defaultBlockState()) || self.own(id.withPath("blockstates/" + id.getPath() + ".json"))))
+self\.block\(block, states\.models\(\)\) => self.block(block)
+self\.own\(id\.withPath\("items/" \+ id\.getPath\(\) \+ "\.json"\)\)\) => self.ownItem(id, item))
+put block => private JsonObject block(Block block) {\n        JsonObject out = new JsonObject();\n        for (BlockState state : block.getStateDefinition().getPossibleStates()) {\n            var model = net.minecraft.client.Minecraft.getInstance().getBlockRenderer().getBlockModel(state);\n            Faces faces = new Faces();\n            OldModels.faces(state, faces);\n            out.addProperty(name(state), model(faces, model.getParticleIcon().contents().name(), model.useAmbientOcclusion(), null));\n        }\n        return out;\n    }\n\n    private boolean ownItem(ResourceLocation id, net.minecraft.world.item.Item item) {\n        var model = net.minecraft.client.Minecraft.getInstance().getItemRenderer().getModel(item.getDefaultInstance(), null, null, 0);\n        return model.isCustomRenderer() || !model.getClass().getName().startsWith("net.minecraft.")\n                || own(id.withPath("models/item/" + id.getPath() + ".json"));\n    }
+drop collect
+drop method
+drop Drawn
+drop drawn
+put item => private JsonObject item(ItemStack stack) {\n        var made = net.minecraft.client.Minecraft.getInstance().getItemRenderer().getModel(stack, null, null, 0);\n        Faces faces = new Faces();\n        JsonArray tints = new JsonArray();\n        for (OldDraw.Quad quad : BridgeItemModels.drawn(stack).quads()) {\n            var tint = new com.google.gson.JsonPrimitive(quad.color());\n            if (quad.color() != -1 && !tints.contains(tint)) {\n                tints.add(tint);\n            }\n            faces.add(quad, null, quad.color() == -1 ? -1 : tints.asList().indexOf(tint), true);\n        }\n        if (faces.quads.isEmpty()) {\n            return null;\n        }\n        JsonObject extra = new JsonObject();\n        extra.add("display", OldModels.display(made));\n        extra.addProperty("gui_light", made.usesBlockLight() ? "side" : "front");\n        JsonObject out = new JsonObject();\n        out.addProperty("model", model(faces, made.getParticleIcon().contents().name(), true, extra));\n        out.add("tints", tints);\n        return out;\n    }
+drop layerField
+drop vector
+private static final class Faces \{ => private static final class Faces implements OldModels.Faces {
+^        void add\(BakedQuad quad(?:.*\n)*?        \}\n =>         @Override\n        public void add(OldDraw.Quad quad, Direction side, int tint, boolean shaded) {\n            JsonArray face = new JsonArray();\n            face.add(keys.computeIfAbsent(ResourceLocation.parse(quad.sprite()), name -> {\n                String k = "t" + keys.size();\n                textures.addProperty(k, name.toString());\n                return k;\n            }));\n            face.add(side == null ? null : side.getSerializedName());\n            face.add(tint);\n            face.add(shaded);\n            for (float f : quad.at()) {\n                face.add(round(f));\n            }\n            for (float f : quad.uv()) {\n                face.add(round(f));\n            }\n            quads.add(face);\n        }\n
+^        private float (?:near|far) = .*\n =>
+^\s*/\*\* No thicker(?:.*\n)*?        \}\n =>
+[BridgeClient.java]
+^import net\.minecraft\.client\.input\..*\n =>
+^import net\.minecraft\.client\.gui\.Gui;\n =>
+drop gui
+drop narrator
+put screenChanged => private Screen shown;
+final StandInMinecraft minecraft; => final Minecraft minecraft;
+put BridgeClient => private BridgeClient(Bridge bridge) throws ReflectiveOperationException {\n        this.bridge = bridge;\n        this.minecraft = Minecraft.getInstance(); // the real one, running unseen\n        this.font = minecraft.font;\n        this.listener = Allocate.instance(StandInListener.class);\n        this.clientLevel = Allocate.instance(StandInLevel.class);\n        listener.client = this;\n        var levelData = new ClientLevel.ClientLevelData(net.minecraft.world.Difficulty.NORMAL, false, false);\n        set(Level.class, clientLevel, "levelData", levelData);\n        set(Level.class, clientLevel, "isClientSide", true);\n        set(Level.class, clientLevel, "dimension", Level.OVERWORLD);\n        set(ClientLevel.class, clientLevel, "minecraft", minecraft);\n        set(ClientLevel.class, clientLevel, "clientLevelData", levelData);\n        set(ClientLevel.class, clientLevel, "connection", listener);\n        set(ClientLevel.class, clientLevel, "levelRenderer", Allocate.instance(StandInExtractor.class));\n        StandInChunks chunks = Allocate.instance(StandInChunks.class);\n        chunks.of = clientLevel;\n        set(ClientLevel.class, clientLevel, "chunkSource", chunks);\n        StandInSounds sounds = Allocate.instance(StandInSounds.class);\n        sounds.client = this;\n        set(Minecraft.class, minecraft, "soundManager", sounds);\n        StandInGameMode gameMode = Allocate.instance(StandInGameMode.class);\n        gameMode.client = this;\n        set(net.minecraft.client.multiplayer.MultiPlayerGameMode.class, gameMode, "minecraft", minecraft);\n        minecraft.gameMode = gameMode;\n        minecraft.level = clientLevel;\n        minecraft.screen = null;\n        setFabricAddon(listener);\n        Allocate.fill(clientLevel);\n        Allocate.fill(listener);\n        resize(width, height);\n        fireClientStarted();\n    }
+drop finish
+drop models
+put create => static BridgeClient create(Bridge bridge) throws ReflectiveOperationException, IOException {\n        return early = new BridgeClient(bridge);\n    }
+drop installEarly
+drop injectLanguage
+^            var result = state\.useItemOn(.*)\n(?:.*\n)*?.*\? "fail" : "pass"\); =>             var item = state.useItemOn\1\n            String result = Then.name(item);\n            if (result.equals("try_empty_hand")) {\n                result = hand == net.minecraft.world.InteractionHand.MAIN_HAND ? Then.name(state.useWithoutItem(clientLevel, player, hit)) : "pass";\n            }\n            done.addProperty("result", result);
+"", java\.util\.Optional\.empty\(\), java\.util\.Optional\.empty\(\)\)\) => "", java.util.Optional.empty(), java.util.Optional.empty(), net.minecraft.client.User.Type.LEGACY))
+^        if \(camera == null\) \{\n(?:.*\n)*?        \}\n =>         camera = minecraft.gameRenderer.getMainCamera();\n        minecraft.getEntityRenderDispatcher().prepare(clientLevel, camera, null);\n        minecraft.getBlockEntityRenderDispatcher().prepare(clientLevel, camera, null);\n
+serverPlayer\.gameMode\(\) => serverPlayer.gameMode.getGameModeForPlayer()
+to\.setSelectedSlot\(from\.getSelectedSlot\(\)\) => to.selected = from.selected
+^            BridgeModels\.registerOnce\(\);\n =>
+content\.containerId\(\) => content.getContainerId()
+content\.stateId\(\), content\.items\(\), content\.carriedItem\(\) => content.getStateId(), content.getItems(), content.getCarriedItem()
+^(            )(var menu = openMenu\(slot\.getContainerId\(\)\);) => \1if (slot.getContainerId() == -1 && player != null && player.containerMenu != null) {\n                player.containerMenu.setCarried(slot.getItem());\n            }\n            \2
+^        \} else if \(packet instanceof net\.minecraft\.network\.protocol\.game\.ClientboundSetCursorItemPacket cursor\) \{\n(?:.*\n)*?            \}\n =>
+gui\.setScreen\( => minecraft.setScreen(
+return gui\.current; => return minecraft.screen;
+^        boolean changed = screenChanged;\n        screenChanged = false; =>         boolean changed = minecraft.screen != shown;\n        shown = minecraft.screen;
+screen\.resize\(width, height\) => screen.resize(minecraft, width, height)
+gui\.hud\.tick\(false\) => minecraft.gui.tick(false)
+gui\.hud\.extractRenderState\(graphics, minecraft\.getDeltaTracker\(\)\) => minecraft.gui.render(graphics, minecraft.getTimer())
+extractRenderStateWithTooltipAndSubtitles => renderWithTooltip
+screen\.mouseClicked\(new MouseButtonEvent\(x, y, new MouseButtonInfo\(button, mods\)\), twice\) => screen.mouseClicked(x, y, button)
+^                (?:long now|boolean twice|lastPressButton|lastPressTime) .*\n =>
+drop lastPressButton
+drop lastPressTime
+new MouseButtonEvent\(x, y, new MouseButtonInfo\(button, mods\)\) => x, y, button
+new KeyEvent\(key\(request\), 0, mods\) => key(request), 0, mods
+screen\.charTyped\(new CharacterEvent\(\(int\) number\(request, "codepoint"\)\)\) => screen.charTyped((char) number(request, "codepoint"), mods)
+put StandInMinecraft => private record StandInMinecraft(BridgeClient client, ClientLevel level) {\n        /** What the stand-ins reach the bridge through; null before there is one. */\n        static StandInMinecraft now() {\n            return early == null ? null : new StandInMinecraft(early, early.minecraft.level);\n        }\n    }
+net\.minecraft\.client\.Minecraft\.getInstance\(\) instanceof StandInMinecraft => StandInMinecraft.now() instanceof StandInMinecraft
+drop StandInGui
+drop StandInTextInput
+drop StandInNarrator
+drop StandInHud
+public net\.minecraft\.client\.sounds\.SoundEngine\.PlayResult play\( => public void play(
+sound\.getIdentifier\(\) => sound.getLocation()
+^            return net\.minecraft\.client\.sounds\.SoundEngine\.PlayResult\.NOT_STARTED;\n =>
+^(            return client\.bridge\.server\(\)\.registryAccess\(\);\n        \})\n => \1\n\n        @Override\n        public net.minecraft.world.item.crafting.RecipeManager getRecipeManager() {\n            return client.bridge.server().getRecipeManager();\n        }\n
+put StandInExtractor => static class StandInExtractor extends net.minecraft.client.renderer.LevelRenderer {\n        @SuppressWarnings("unused")\n        private StandInExtractor() {\n            super(null, null, null, null);\n            throw new AssertionError("allocated, never constructed");\n        }\n\n        @Override\n        public void allChanged() {\n        }\n\n        @Override\n        public void blockChanged(net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState from,\n                net.minecraft.world.level.block.state.BlockState to, int flags) {\n        }\n\n        @Override\n        public void setBlockDirty(net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState from, net.minecraft.world.level.block.state.BlockState to) {\n        }\n\n        @Override\n        public void setBlocksDirty(int x0, int y0, int z0, int x1, int y1, int z1) {\n        }\n\n        @Override\n        public void setSectionDirtyWithNeighbors(int x, int y, int z) {\n        }\n\n        @Override\n        public void setSectionDirty(int x, int y, int z) {\n        }\n    }
+super\(null, null, null, null, 0, 0, null, false, 0, 0\) => super(null, null, null, null, 0, 0, null, null, false, 0)
+^        @Override\n        public net\.minecraft\.world\.attribute\.EnvironmentAttributeSystem(?:.*\n)*?        \}\n =>
+^        private net\.minecraft\.client\.ClientClockManager clocks;\n        private long clocksAt;\n =>
+^        @Override\n        public net\.minecraft\.client\.ClientClockManager(?:.*\n)*?        \}\n =>
+^            try \(var reporter (?:.*\n)*?            \} =>             copy.loadWithComponents(tag, registryAccess());
+^        @Override\n        public net\.minecraft\.world\.item\.crafting\.RecipeAccess(?:.*\n)*?        \}\n =>
+^        private net\.minecraft\.client\.multiplayer\.ClientRecipeContainer recipes;\n =>
+handleContainerInput\( => handleInventoryMouseClick(
+net\.minecraft\.world\.inventory\.ContainerInput => net.minecraft.world.inventory.ClickType
+new net\.minecraft\.client\.ClientRecipeBook\(\), net(?:.*\n).*ItemActivation\(\)\); => new net.minecraft.client.ClientRecipeBook(), false, false);
+^        @Override\n        public net\.minecraft\.server\.permissions\.PermissionSet(?:.*\n)*?        \}\n =>

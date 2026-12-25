@@ -1,0 +1,194 @@
+package dev.copperbrew.fabric.game;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.AgeableListModel;
+import net.minecraft.client.model.EntityModel;
+import net.minecraft.client.model.HierarchicalModel;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.level.block.state.BlockState;
+
+/** Creatures and blocks as Minecraft 1.21.1's client, running unseen, made and draws them. */
+final class OldModels {
+    private OldModels() {
+    }
+
+    /** The renderer the client made for a creature type, if it draws one model. */
+    static LivingEntityRenderer<?, ?> renderer(EntityType<?> type) {
+        try {
+            var all = (Map<?, ?>) OldDraw.find(Minecraft.getInstance().getEntityRenderDispatcher().getClass(),
+                    Minecraft.getInstance().getEntityRenderDispatcher(), "renderers");
+            return all.get(type) instanceof LivingEntityRenderer<?, ?> living && root(living.getModel()) != null ? living : null;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The part all others hang from; a model that keeps them in lists gets one made. Null for a model not made of parts. */
+    static ModelPart root(EntityModel<?> model) {
+        if (model instanceof HierarchicalModel<?> whole) {
+            return whole.root();
+        }
+        if (!(model instanceof AgeableListModel<?>)) {
+            return null;
+        }
+        Map<String, ModelPart> parts = new TreeMap<>();
+        for (String list : new String[] {"headParts", "bodyParts"}) {
+            try {
+                var read = AgeableListModel.class.getDeclaredMethod(list);
+                read.setAccessible(true);
+                int n = 0;
+                for (Object part : (Iterable<?>) read.invoke(model)) {
+                    parts.put(String.format("%s%03d", list, n++), (ModelPart) part);
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+        return new ModelPart(List.of(), parts);
+    }
+
+    /** Draws the creature with its own renderer, into nothing: that leaves its model posed for this tick. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static void pose(LivingEntityRenderer renderer, LivingEntity twin) {
+        renderer.render(twin, twin.getYRot(), 1f, new PoseStack(), new OldDraw(), 0xF000F0);
+    }
+
+    /** Every face of a block's model with nothing around it, the side it is hidden from and its tint. */
+    static void faces(BlockState state, Faces out) {
+        var model = Minecraft.getInstance().getBlockRenderer().getBlockModel(state);
+        List<Direction> sides = new ArrayList<>(List.of(Direction.values()));
+        sides.add(null);
+        for (Direction side : sides) {
+            for (var quad : model.getQuads(state, side, RandomSource.create(42))) {
+                out.add(OldDraw.of(quad), side, quad.getTintIndex(), quad.isShade());
+            }
+        }
+    }
+
+    interface Faces {
+        void add(OldDraw.Quad quad, Direction side, int tint, boolean shaded);
+    }
+
+    /** Whether a mod's own class answers for the block's model, whatever its files say. */
+    static boolean own(BlockState state) {
+        return !Minecraft.getInstance().getBlockRenderer().getBlockModel(state).getClass().getName().startsWith("net.minecraft.");
+    }
+
+    static JsonArray vector(org.joml.Vector3f v, float by) {
+        JsonArray out = new JsonArray();
+        out.add(v.x * by);
+        out.add(v.y * by);
+        out.add(v.z * by);
+        return out;
+    }
+
+    /** How the item's model is held, shown and dropped, as a model file writes it. */
+    static JsonObject display(net.minecraft.client.resources.model.BakedModel model) {
+        JsonObject out = new JsonObject();
+        for (var context : net.minecraft.world.item.ItemDisplayContext.values()) {
+            var t = model.getTransforms().getTransform(context);
+            // A display a mod added is one Horizon does not know.
+            if (!context.getSerializedName().contains(":") && t != net.minecraft.client.renderer.block.model.ItemTransform.NO_TRANSFORM) {
+                JsonObject one = new JsonObject();
+                one.add("rotation", vector(t.rotation, 1));
+                one.add("translation", vector(t.translation, 16)); // in pixels in the file
+                one.add("scale", vector(t.scale, 1));
+                out.add(context.getSerializedName(), one);
+            }
+        }
+        return out;
+    }
+
+    /** A cube's faces as Horizon's {@code ModelPart} reads them: written the way the cube is drawn. */
+    static void polygons(ModelPart.Cube cube, JsonArray polygons) {
+        cube.compile(new PoseStack().last(), new com.mojang.blaze3d.vertex.VertexConsumer() {
+            private JsonArray vertices = new JsonArray();
+            private JsonObject vertex;
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer addVertex(float x, float y, float z) {
+                vertex = new JsonObject();
+                vertex.add("pos", vector(new org.joml.Vector3f(x, y, z), 16)); // drawn in blocks, kept in pixels
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setColor(int red, int green, int blue, int alpha) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setUv(float u, float v) {
+                vertex.addProperty("u", u);
+                vertex.addProperty("v", v);
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setUv1(int u, int v) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setUv2(int u, int v) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setNormal(float x, float y, float z) {
+                vertices.add(vertex);
+                if (vertices.size() == 4) {
+                    JsonObject polygon = new JsonObject();
+                    polygon.add("vertices", vertices);
+                    polygon.add("normal", vector(new org.joml.Vector3f(x, y, z), 1));
+                    polygons.add(polygon);
+                    vertices = new JsonArray();
+                }
+                return this;
+            }
+        }, 0, 0, -1);
+    }
+
+    private static final java.util.Set<Object> FAILED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Says once for each thing drawn why its own code failed, down to Copperbrew's. */
+    static void failed(Object what, Throwable e) {
+        if (FAILED.add(what + " " + e)) {
+            System.err.println("Copperbrew: " + what + " could not be drawn: " + e);
+            for (var line : e.getStackTrace()) {
+                System.err.println("    at " + line);
+                if (line.getClassName().startsWith("dev.copperbrew")) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /** What a block entity's renderer draws now, as ops; null if it has none or it failed. */
+    static synchronized JsonArray draw(net.minecraft.world.level.block.entity.BlockEntity entity) {
+        var renderer = Minecraft.getInstance().getBlockEntityRenderDispatcher().getRenderer(entity);
+        if (renderer == null) {
+            return null;
+        }
+        OldDraw out = new OldDraw();
+        try {
+            renderer.render(entity, 0f, new PoseStack(), out, 0xF000F0, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY);
+        } catch (RuntimeException | LinkageError e) {
+            failed("block entity " + net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType()), e);
+            return null;
+        }
+        return out.ops();
+    }
+}

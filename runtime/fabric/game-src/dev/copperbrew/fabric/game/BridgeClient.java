@@ -545,7 +545,7 @@ public final class BridgeClient {
 
     /**
      * What the mods draw over the game: Minecraft's own HUD runs, with every mod's hooks and layers
-     * in it, and {@link BridgeGraphics#modsOnly} keeps the mods' part.
+     * in it, and {@link GuiOps#modsOnly} keeps the mods' part.
      * shortcut: a mod that hides part of Minecraft's HUD does not hide Horizon's, until gui_layer_pre asks it.
      */
     JsonArray hud(JsonArray size) throws ReflectiveOperationException {
@@ -555,12 +555,12 @@ public final class BridgeClient {
             resize(w, h);
         }
         BridgeGraphics graphics = BridgeGraphics.create(this, w, h, -1, -1);
-        graphics.modsOnly = true;
+        graphics.draw.modsOnly = true;
         try {
             gui.hud.tick(false);
             gui.hud.extractRenderState(graphics, minecraft.getDeltaTracker());
         } catch (RuntimeException | LinkageError e) {
-            graphics.unwind();
+            graphics.draw.unwind();
             if (FAILED_FRAMES.add("hud: " + e)) {
                 System.err.println("Copperbrew: the HUD failed partway through drawing: " + e);
                 StackTraceElement[] trace = e.getStackTrace();
@@ -569,7 +569,7 @@ public final class BridgeClient {
                 }
             }
         }
-        return graphics.ops();
+        return graphics.draw.ops();
     }
 
     /** One frame of the open screen: its draw ops. */
@@ -588,7 +588,7 @@ public final class BridgeClient {
         } catch (RuntimeException | LinkageError e) {
             // Something of the client the bridge stands in for is missing: what the screen drew
             // before it is shown rather than nothing, and the failure told once per screen.
-            graphics.unwind();
+            graphics.draw.unwind();
             String key = screen.getClass().getName() + ": " + e;
             if (FAILED_FRAMES.add(key)) {
                 System.err.println("Copperbrew: " + screen.getClass().getName() + " failed partway through drawing: " + e);
@@ -598,7 +598,7 @@ public final class BridgeClient {
                 }
             }
         }
-        return graphics.ops();
+        return graphics.draw.ops();
     }
 
     private static final Set<String> FAILED_FRAMES = java.util.concurrent.ConcurrentHashMap.newKeySet();
