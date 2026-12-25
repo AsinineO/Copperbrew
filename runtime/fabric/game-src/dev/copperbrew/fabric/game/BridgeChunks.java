@@ -33,6 +33,11 @@ public class BridgeChunks extends ServerChunkCache {
     }
 
     @Override
+    public net.minecraft.world.level.storage.SavedDataStorage getDataStorage() {
+        return level.getDataStorage();
+    }
+
+    @Override
     public boolean hasEntityWithId(int id) {
         return false;
     }

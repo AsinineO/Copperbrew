@@ -51,7 +51,7 @@ public final class Main {
         if (file.getFileSystem() == java.nio.file.FileSystems.getDefault()) {
             return file;
         }
-        Path copy = java.nio.file.Files.createDirectories(Path.of("nested")).resolve(file.getFileName().toString()).toAbsolutePath();
+        Path copy = java.nio.file.Files.createDirectories(Path.of(System.getProperty("copperbrew.gameDir", "."), "nested")).resolve(file.getFileName().toString()).toAbsolutePath();
         java.nio.file.Files.write(copy, java.nio.file.Files.readAllBytes(file));
         return copy;
     }

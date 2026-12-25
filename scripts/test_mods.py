@@ -35,6 +35,7 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+import older_data
 import translate
 
 REPO = Path(__file__).resolve().parent.parent
@@ -48,6 +49,7 @@ APPDATA = Path(os.environ.get("APPDATA", ""))
 INSTANCE = APPDATA / "horizon" / "instances" / "copperbrew-test"
 LAUNCHER = Path(r"F:\horizon\Horizon Launcher\horizon-launcher.exe")
 NEO_GAME = CACHE / "neoforge" / "game"
+OLD_ENGINES = CACHE / "old"
 NEO_FRONTEND = CACHE / "neoforge-frontend"
 FABRIC_LOADER = CACHE / "fabric-frontend" / "copperbrew-fabric.jar"
 FABRIC_TEMPLATE = CACHE / "bridge-command5.json"
@@ -107,6 +109,8 @@ def loader_of(jar):
         return "fabric"
     if "META-INF/neoforge.mods.toml" in names or "META-INF/jarjar/metadata.json" in names:
         return "neoforge"  # or a jar that only holds others
+    if "META-INF/mods.toml" in names or "mcmod.info" in names:
+        return "forge"
     return None
 
 
@@ -123,21 +127,47 @@ def mod_ids(jar):
     with zipfile.ZipFile(jar) as z:
         if "fabric.mod.json" in z.namelist():
             return {json.loads(z.read("fabric.mod.json"), strict=False)["id"]}
-        if "META-INF/neoforge.mods.toml" not in z.namelist():
-            return set()
-        return {m["modId"] for m in tomllib.loads(z.read("META-INF/neoforge.mods.toml").decode("utf-8"))["mods"]}
+        for toml in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
+            if toml in z.namelist():
+                return {m["modId"] for m in tomllib.loads(z.read(toml).decode("utf-8"))["mods"]}
+        return set()
 
 
-def usable(jars, notes):
+def by_engine(jars, notes):
+    """Of `jars`, those made for a Minecraft that has an engine of its own (runtime/old), by its version."""
+    versions = {p.parent.name for p in OLD_ENGINES.glob("*/command.json")}
+    found = {}
+    for check in scan(jars)["checks"] if jars and versions and SCAN.exists() else []:
+        if check["era"]["kind"] == "older" and check["era"]["version"] in versions:
+            found.setdefault(check["era"]["version"], []).append(next(j for j in jars if j.name == check["file"]))
+    return {version: usable(sorted(those), notes, version) for version, those in found.items()}
+
+
+def place(jars, mods_dir):
+    """Makes a loader's mods folder hold copies of exactly these jars (and the front end's own); the others are moved out."""
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    wanted = {j.name for j in jars}
+    for old in mods_dir.glob("*.jar"):
+        if old.name not in wanted and not old.name.startswith("copperbrew-"):
+            OLD.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old), str(OLD / old.name))
+            say(f"  moved {old.name} out of {mods_dir} (to {OLD})")
+    for jar in jars:
+        dest = mods_dir / jar.name
+        if not (dest.exists() and filecmp.cmp(jar, dest, shallow=False)):
+            shutil.copy2(jar, dest)
+
+
+def usable(jars, notes, minecraft="26.3"):
     """The jars of one loader that can run here, as the analyser (`copperbrew scan`) reads them; why the
     others cannot goes in `notes`. Leaving a library out leaves out what needs it, so it asks again."""
     jars = list(jars)
     while jars and SCAN.exists():
-        found = scan(jars)
+        found = scan(jars, minecraft)
         out = {}
         for check in found["checks"]:
             if check["era"]["kind"] in ("older", "newer"):
-                out[check["file"]] = f"made for Minecraft {check['era']['version']}, not 26.3"
+                out[check["file"]] = f"made for Minecraft {check['era']['version']}, not {minecraft}"
                 continue
             needs = [d for d in check["deps"] if d["required"] and d["status"]["kind"] in ("missing", "wrong-version")]
             if needs:
@@ -425,7 +455,7 @@ def prepare_jars(args, notes):
     bundled = WORK / "bundled"
     bundled.mkdir(exist_ok=True)
 
-    fabric, neoforge = [], []
+    fabric, neoforge, forge = [], [], []
     for jar in sorted(DROP.glob("*.jar"), key=lambda p: p.name.lower()):
         if jar.name in notes:
             continue
@@ -434,14 +464,21 @@ def prepare_jars(args, notes):
             fabric.append(jar)
         elif kind == "neoforge":
             neoforge.append(jar)
+        elif kind == "forge":
+            forge.append(jar)
         else:
-            notes[jar.name] = "not a Fabric or NeoForge mod for this Minecraft"
+            notes[jar.name] = "not a Fabric, NeoForge or Forge mod"
+    engines = by_engine([*neoforge, *forge], notes)
+    for jar in forge:
+        if not any(jar in those for those in engines.values()):
+            notes.setdefault(jar.name, "Forge mods of its Minecraft version do not run here yet")
+    neoforge = [j for j in neoforge if not any(j in those for those in engines.values()) and j.name not in notes]
     java = json.loads(FABRIC_TEMPLATE.read_text(encoding="utf-8"))[0]
     fabric, fabric_old = update_older(fabric, "fabric", java, notes)
     neoforge, neoforge_old = update_older(neoforge, "neoforge", java, notes)
     fabric, neoforge = usable(fabric, notes), usable(neoforge, notes)
-    say(f"{len(fabric)} Fabric and {len(neoforge)} NeoForge mods")
-    if not fabric and not neoforge:
+    say(f"{len(fabric)} Fabric and {len(neoforge)} NeoForge mods" + "".join(f", {len(those)} for {v}" for v, those in engines.items()))
+    if not fabric and not neoforge and not any(engines.values()):
         sys.exit(1)
 
     loaders, bridges, exports, starts = [], [], [], []
@@ -471,34 +508,43 @@ def prepare_jars(args, notes):
     # NeoForge: the game's mods folder holds exactly the dropped jars (and the front end's own).
     if neoforge:
         mods_dir = NEO_GAME / "mods"
-        mods_dir.mkdir(parents=True, exist_ok=True)
-        neoforge_jars = [*neoforge, *filter(None, [neoforge_old])]
-        wanted = {j.name for j in neoforge_jars}
-        for old in mods_dir.glob("*.jar"):
-            if old.name != FRONT_END_GAME_JAR and old.name not in wanted:
-                OLD.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(old), str(OLD / old.name))
-                say(f"  moved {old.name} out of the NeoForge game (to {OLD})")
-        for jar in neoforge_jars:
-            dest = mods_dir / jar.name
-            if not (dest.exists() and filecmp.cmp(jar, dest, shallow=False)):
-                shutil.copy2(jar, dest)
+        place([*neoforge, *filter(None, [neoforge_old])], mods_dir)
         shutil.copy2(NEO_FRONTEND / "mods" / FRONT_END_GAME_JAR, mods_dir / FRONT_END_GAME_JAR)
         command = json.loads(NEO_COMMAND.read_text(encoding="utf-8"))
         export = WORK / "export-neoforge.json"
         starts.append((command, NEO_GAME, export, "NeoForge"))
         loaders.append("neoforge"); bridges.append(json.dumps(command)); exports.append(export)
 
+    # Mods for a Minecraft of long ago run in that Minecraft, unseen beside the others.
+    assets = [*fabric, *neoforge]
+    for version, those in engines.items():
+        if not those:
+            continue
+        engine = OLD_ENGINES / version
+        place(those, engine / "game" / "mods")
+        shutil.copy2(engine / "game.jar", engine / "game" / "mods" / "copperbrew-game.jar")
+        command = [a.replace("{game}", str(engine / "game")) for a in json.loads((engine / "command.json").read_text(encoding="utf-8"))]
+        command[1:1] = ["-Dcopperbrew.bridge=true", "-Dcopperbrew.bridge.data=.", f"-Dcopperbrew.gameDir={engine / 'game'}"]
+        export = WORK / f"export-{version}.json"
+        starts.append((command, engine / "game", export, version))
+        loaders.append(version); bridges.append(json.dumps(command)); exports.append(export)
+        assets += translate.layers(those, engine / "client" / "versions" / version / f"{version}.jar",
+                                   MC_CLASSPATH.read_text(encoding="utf-8").split(os.pathsep)[0], WORK / "layers" / version)
+
     with concurrent.futures.ThreadPoolExecutor() as both:
         for run in [both.submit(run_export, *start) for start in starts]:
             run.result()
+    for version in engines:
+        export = WORK / f"export-{version}.json"
+        if export in exports:
+            export.write_text(json.dumps(older_data.exported(json.loads(export.read_text(encoding="utf-8")))), encoding="utf-8")
 
     # One Horizon content mod with both, in the test instance.
     say("- packing the mods' blocks, items and assets into the copperbrew-test instance")
     pack = [*map(str, exports)]
     for loader, bridge in zip(loaders, bridges):
         pack += ["--loader", loader, "--bridge", bridge]
-    for jar in fabric + neoforge:
+    for jar in assets:
         pack += ["--jar", str(jar)]
     pack += ["--id", "copperbrew_mixed", "--disable", "copperbrew_fabric", "--disable", "copperbrew_neoforge",
              "--instance", str(INSTANCE)]
@@ -523,7 +569,7 @@ def prepare_jars(args, notes):
                                stdout=f, stderr=subprocess.STDOUT)
         if r.returncode:
             say(f"  the bridge build failed; see {log}"); sys.exit(1)
-    return [j.name for j in fabric + neoforge]
+    return [j.name for j in [*fabric, *neoforge, *(j for those in engines.values() for j in those)]]
 
 
 if __name__ == "__main__":

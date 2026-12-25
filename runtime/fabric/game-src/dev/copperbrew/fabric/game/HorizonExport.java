@@ -603,6 +603,8 @@ public final class HorizonExport {
 
     /** Writes the export to {@code path}; returns a one-line summary for the start report. */
     public static String write(String path) throws IOException {
+        // Mods fill their creative tabs by their world settings, which a world would have loaded.
+        BridgeServer.loadServerConfigs(java.nio.file.Files.createTempDirectory("copperbrew"));
         HorizonExport export = new HorizonExport();
         JsonObject root = export.build();
         Files.writeString(Path.of(path), GSON.toJson(root), StandardCharsets.UTF_8);
@@ -953,12 +955,38 @@ public final class HorizonExport {
         return sb.toString();
     }
 
+    /** A shape in no more boxes than Horizon takes: the two that fill the least more together become one, until it fits. */
+    private static List<AABB> atMost(int most, List<AABB> shape) {
+        List<AABB> boxes = new ArrayList<>(shape);
+        while (boxes.size() > most) {
+            int first = 0;
+            int second = 1;
+            double least = Double.MAX_VALUE;
+            for (int i = 0; i < boxes.size(); i++) {
+                for (int j = i + 1; j < boxes.size(); j++) {
+                    double more = volume(boxes.get(i).minmax(boxes.get(j))) - volume(boxes.get(i)) - volume(boxes.get(j));
+                    if (more < least) {
+                        least = more;
+                        first = i;
+                        second = j;
+                    }
+                }
+            }
+            boxes.set(first, boxes.get(first).minmax(boxes.remove(second)));
+        }
+        return boxes;
+    }
+
+    private static double volume(AABB box) {
+        return box.getXsize() * box.getYsize() * box.getZsize();
+    }
+
     private static JsonArray boxes(VoxelShape shape) {
         JsonArray list = new JsonArray();
         if (shape.isEmpty()) {
             return list;
         }
-        for (AABB b : shape.toAabbs()) {
+        for (AABB b : atMost(16, shape.toAabbs())) {
             JsonArray box = new JsonArray();
             box.add(round(b.minX));
             box.add(round(b.minY));

@@ -17,6 +17,7 @@ import zipfile
 from pathlib import Path
 
 import old_data
+import older_data
 
 ROOT = Path(__file__).resolve().parents[2]
 TRANSLATE = ROOT / "cache/translate"
@@ -94,25 +95,68 @@ def overlays(jar, version):
     return files
 
 
-def data(jar, version):
-    """The bytes of a jar, with its data files and those of the jars in it in 26.3's formats."""
+def data(jar, version, far=False):
+    """The bytes of a jar, with its data files and those of the jars in it in 26.3's formats. `far`: from
+    before 26.1, and without the jars in it (`layers` lists those beside it)."""
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(jar)) as a, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as b:
         instead = overlays(a, version)
         for name in dict.fromkeys([*a.namelist(), *instead]):
             content = instead[name] if name in instead else a.read(name)
+            if far:
+                if name.endswith((".jar", ".class")):
+                    continue
+                if not name.endswith(".json"):
+                    name = older_data.moved(name)
             if name.endswith(".jar"):
                 content = data(content, version)
             elif name.endswith(".mcfunction"):
                 content = old_data.commands(content.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
             elif name.endswith(".json") and "data/" in name:
                 try:
-                    name, value = old_data.convert(name, json.loads(content.decode("utf-8-sig")))
+                    value = json.loads(content.decode("utf-8-sig"))
+                    if far:
+                        name, value = older_data.older(name, value)
+                    name, value = old_data.convert(name, value)
                     content = json.dumps(value, ensure_ascii=False).encode()
                 except (ValueError, KeyError, TypeError, AttributeError) as e:  # the game says what is wrong with it
                     print(f"  {name} stays as it is: {e!r}")
             b.writestr(name, content)
+        for name, value in older_data.item_definitions(set(a.namelist())) if far else ():
+            b.writestr(name, json.dumps(value))
     return out.getvalue()
+
+
+def layers(jars, old_client, new_client, out):
+    """The files of mods for a far older Minecraft (`old_client`, its jar) as Horizon reads them: a copy in `out`,
+    without code, of each jar and each jar in it that has any. Done again when a jar or the rules changed."""
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = json.dumps([[str(p), p.stat().st_size, p.stat().st_mtime]
+                        for p in [Path(__file__), Path(old_data.__file__), Path(older_data.__file__), *jars]])
+    record = out / "made.json"
+    if record.exists():
+        made = json.loads(record.read_text(encoding="utf-8"))
+        if made["of"] == stamp:
+            return [out / name for name in made["files"]]
+    with zipfile.ZipFile(old_client) as old, zipfile.ZipFile(new_client) as new:
+        old_data.learn(old, new)
+        pack = json.loads(old.read("version.json"))["pack_version"]
+    version = {"data": (pack["data"], 0), "assets": (pack["resource"], 0)}
+    files = {}
+
+    def add(name, content):
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            for inner in z.namelist():
+                if inner.endswith(".jar") and inner.startswith(("META-INF/jarjar/", "META-INF/jars/")):
+                    add(inner.rpartition("/")[2], z.read(inner))
+            if name not in files and any(n.startswith(("data/", "assets/")) and not n.endswith("/") for n in z.namelist()):
+                files[name] = data(content, version, far=True)
+    for jar in jars:
+        add(jar.name, jar.read_bytes())
+    for name, content in files.items():
+        (out / name).write_bytes(content)
+    record.write_text(json.dumps({"of": stamp, "files": list(files)}), encoding="utf-8")
+    return [out / name for name in files]
 
 
 def translate(java, old, new, shims, gone, jars):

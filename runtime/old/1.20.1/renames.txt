@@ -1,0 +1,165 @@
+[*]
+net\.neoforged\.fml\. => net.minecraftforge.fml.
+net\.neoforged\.neoforge\. => net.minecraftforge.
+((?:net\.minecraft\.resources\.)?)ResourceLocation\.(?:fromNamespaceAndPath|parse)\( => new \1ResourceLocation(
+"1\.21\.1" => "1.20.1"
+NeoForge 1\.21\.1 => Forge 1.20.1
+net\.minecraftforge\.common\.NeoForge\b => net.minecraftforge.common.MinecraftForge
+net\.neoforged\.bus\.api\. => net.minecraftforge.eventbus.api.
+net\.minecraftforge\.(event\.EventHooks|client\.ClientHooks) => net.minecraftforge.event.ForgeEventFactory
+net\.minecraftforge\.common\.CommonHooks => net.minecraftforge.common.ForgeHooks
+fire(Client|Server|Level|Player)Tick(Pre|Post)" => on\2\1Tick"
+# Members asked for by name: mods and game know them by numbers.
+([\w.]+)\.class\.getDeclared(Field|Method)\( => dev.copperbrew.fabric.game.Names.declared\2(\1.class, 
+\bowner\.getDeclaredField\(name\) => Names.declaredField(owner, name)
+\.chunk\.status\.ChunkStatus => .chunk.ChunkStatus
+([\w.]+(?:\(\w*\))?(?:\.\w+\(\))*)\s*\.createSerializationContext\((\S+?INSTANCE)\) => net.minecraft.resources.RegistryOps.create(\2, \1)
+# Block entities and saved files, before the registries came along.
+\.(saveWithoutMetadata|saveWithFullMetadata|getUpdateTag)\([\w.]*registryAccess\(\)\) => .\1()
+\.loadWithComponents\((\w+), registryAccess\(\)\) => .load(\1)
+(BlockEntity\.loadStatic\(\w+, \w+, \w+), registryAccess\(\)\) => \1)
+NbtIo\.readCompressed\((\w+), net\.minecraft\.nbt\.NbtAccounter\.unlimitedHeap\(\)\) => NbtIo.readCompressed(\1.toFile())
+NbtIo\.writeCompressed\((\w+), (\w+)\) => NbtIo.writeCompressed(\1, \2.toFile())
+(new DimensionDataStorage\([^,]+, [^,]+), \w+\) => \1)
+net\.minecraft\.core\.Holder<net\.minecraft\.world\.level\.gameevent\.GameEvent> => net.minecraft.world.level.gameevent.GameEvent
+# Packets have no type of their own, and a mod's is a channel's name and bytes (Payload).
+(import )?net\.minecraft\.network\.protocol\.common\.custom\.CustomPacketPayload;? =>
+\bCustomPacketPayload\b => Payload
+net\.minecraft\.network\.protocol\.common\. => net.minecraft.network.protocol.game.
+\bpacket\.type\(\) => packet.getClass().getSimpleName()
+[BridgeClient.java]
+^        this\.listener = .*; => \g<0>\n        set(ClientPacketListener.class, listener, "connection", new Payload.Wire(net.minecraft.network.protocol.PacketFlow.CLIENTBOUND, listener));
+custom\.payload\(\) => Payload.of(custom)
+new ServerboundCustomPayloadPacket\(payload\) => payload.toServer()
+new ClientboundCustomPayloadPacket\(payload\) => payload.toClient()
+^        private static final net\.minecraft\.world\.TickRateManager NORMAL_TICKS.*\n =>
+^        /\*\* The server world.s tick rate[\s\S]*?^        \}\n =>
+# One use of a block: with whatever the hand holds.
+var item = state\.useItemOn\(stack, => var item = state.use(
+state\.useWithoutItem\(clientLevel, player, hit\) => state.use(clientLevel, player, hand, hit)
+player\.getUUID\(\), "", => player.getUUID().toString(), "",
+serverPlayer\.blockInteractionRange\(\) => 5
+minecraft\.getTimer\(\) => minecraft.getFrameTime()
+number\(request, "dx"\), number\(request, "dy"\)\);\n(\s+case "move") => number(request, "dy"));\n\1
+super\(null, null, null\); => super(null, null, null, null, null, null);
+[BridgeConnection.java]
+super\(null, null, null, null\); => super(null, null, null);
+new net\.minecraft\.network\.Connection\(net\.minecraft\.network\.protocol\.PacketFlow\.SERVERBOUND\) => new Payload.Wire(net.minecraft.network.protocol.PacketFlow.SERVERBOUND, listener)
+ServerCommonPacketListenerImpl => ServerGamePacketListenerImpl
+[BridgePlayer.java]
+, net\.minecraft\.server\.level\.ClientInformation\.createDefault\(\) =>
+stack\.get\(net\.minecraft\.core\.component\.DataComponents\.CUSTOM_DATA\) => stack.getTag()
+data\.copyTag\(\) => data
+placeholder\.set\(net\.minecraft\.core\.component\.DataComponents\.CUSTOM_DATA, .*\); => placeholder.setTag(tag);
+placeholder\.set\(net\.minecraft\.core\.component\.DataComponents\.ITEM_NAME, (.*)\); => placeholder.setHoverName(\1);
+net\.minecraft\.core\.registries\.BuiltInRegistries\.MOB_EFFECT\.getHolder\((.*)\)$ => java.util.Optional.ofNullable(net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT.get(\1))
+net\.minecraft\.core\.Holder<net\.minecraft\.world\.effect\.MobEffect> => net.minecraft.world.effect.MobEffect
+effect\.getEffect\(\)\.unwrapKey\(\)\.orElseThrow\(\)\.location\(\) => net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT.getKey(effect.getEffect())
+effect\.unwrapKey\(\)\.orElseThrow\(\)\.location\(\) => net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT.getKey(effect)
+[Bridge.java]
+state\.handleNeighborChanged\( => state.neighborChanged(
+state\.useWithoutItem\(level, player\(request\), hit\) => state.use(level, player(request), net.minecraft.world.InteractionHand.MAIN_HAND, hit)
+var result = skipBlock \? net\.minecraft\.world\.ItemInteractionResult\.PASS_TO_DEFAULT_BLOCK_INTERACTION => var result = skipBlock ? InteractionResult.PASS
+state\.useItemOn\(stack, => state.use(
+b\.isValidBonemealTarget\(level, pos, state\) => b.isValidBonemealTarget(level, pos, state, false)
+# Portals send who stands in them away themselves here (changeDimension).
+put portal => private void portal(JsonObject request, JsonObject done) {\n    }
+!inventories\.isEmpty\(\) => inventories.size() > 0
+encoded\.isError\(\) => encoded.error().isPresent()
+[BridgeLevel.java]
+^    @Override\n(    public void playSound\([^)]*Holder) => \1
+[BridgeTicks.java]
+onP(re|ost)PlayerTick" => onPlayerP\1Tick"
+[BridgeClicks.java]
+neo\("onInteractEntity", player, entity, hand, entity\.position\(\)\) => neo("onInteractEntityAt", player, entity, entity.position(), hand)
+canceled\(neo\("fireBlockBreak", (.*), player, pos, state\)\) => Integer.valueOf(-1).equals(neo("onBlockBreakEvent", \1, player, pos))
+[BridgeServer.java]
+resources\.getClass\(\)\.getMethod\("managers"\) => Names.declaredMethod(resources.getClass(), "managers")
+TagsUpdatedEvent\$ServerDataLoad"\) => TagsUpdatedEvent")
+getConstructor\(net\.minecraft\.server\.ReloadableServerResources\.class, net\.minecraft\.core\.RegistryAccess\.class\) => getConstructor(net.minecraft.core.RegistryAccess.class, boolean.class, boolean.class)
+newInstance\(managers, registryAccess\(\)\) => newInstance(registryAccess(), false, false)
+"unloadConfigs", type\)\.invoke\(instance, server\) => "unloadConfigs", type, Path.class).invoke(instance, server, folder.resolve("serverconfig"))
+drop reloadableRegistries
+[BridgeRegion.java]
+super\(null, null, null, null\); => super(null, null, null, 0);
+var step = [\s\S]*?ChunkStatus\.FEATURES\); => var step = net.minecraft.world.level.chunk.ChunkStatus.FEATURES;
+"generatingStep" => "generatingStatus"
+[BridgeClicks.java]
+r\.value\(\) instanceof => r instanceof
+state\.useWithoutItem\(level, player, hit\) => state.use(level, player, hand, hit)
+[BridgeCreatures.java]
+(MobSpawnType\.NATURAL, null)\) => \1, null)
+attribute\.unwrapKey\(\)\.orElseThrow\(\)\.location\(\)\.toString\(\) => OldItems.attribute(attribute)
+[BridgeDimensions.java]
+(createNormalWorldDimensions\(.*\)\.dimensions\(\)); => \1.entrySet().stream().collect(java.util.stream.Collectors.toMap(e -> e.getKey(), e -> e.getValue()));
+createBiomes\( => createBiomes(Runnable::run, 
+[BridgePoi.java]
+super\(null, null, null, false, null, null, null\); => super(null, null, false, null, null);
+[HorizonStructures.java]
+^    @Override\n(    public StructureStart getStructureWithPieceAt\(BlockPos pos, Predicate) => \1
+^(    public StructureStart getStructureWithPieceAt\(int x) =>     @Override\n    public StructureStart getStructureWithPieceAt(BlockPos pos, net.minecraft.tags.TagKey<Structure> tag) {\n        return getStructureWithPieceAt(pos, (Holder<Structure> s) -> s.is(tag));\n    }\n\n    @Override\n    public StructureStart getStructureWithPieceAt(BlockPos pos, net.minecraft.resources.ResourceKey<Structure> key) {\n        return getStructureWithPieceAt(pos, (Holder<Structure> s) -> s.is(key));\n    }\n\n    @Override\n    public StructureStart getStructureWithPieceAt(BlockPos pos, Structure structure) {\n        return getStructureWithPieceAt(pos, (Holder<Structure> s) -> s.value() == structure);\n    }\n\n\1
+[BridgeResources.java]
+switch \(method\.getName\(\)\) => switch (Names.of(method))
+# Packs have no parts for other versions yet.
+put prefixes => private List<String> prefixes(java.io.InputStream meta) throws IOException {\n        return List.of(root + "/");\n    }
+[HorizonExport.java]
+method\.getName\(\) => Names.of(method)
+import net\.minecraft\.core\.component\.\w+; =>
+drop loot
+drop lootRegistries
+drop componentDiff
+net\.minecraft\.core\.registries\.Registries\.elementsDirPath\(.*createRegistryKey\(new ResourceLocation\(registry\)\)\) => OldItems.folder(new ResourceLocation(registry))
+MultiNoiseBiomeSource\.CODEC\.codec\(\) => MultiNoiseBiomeSource.CODEC
+createFromList\(layout\)\)\.getOrThrow\(\) => createFromList(layout)).result().orElseThrow()
+decl\.addProperty\("java_portal", block instanceof net\.minecraft\.world\.level\.block\.Portal\); =>
+Later\.components\(item, componentDiff\(id, item\.components\(\), template\.asItem\(\)\.components\(\)\)\) => OldItems.components(item, template.asItem())
+Later\.components\(item, componentDiff\(id, item\.components\(\), template\.components\(\)\)\) => OldItems.components(item, template)
+[Later.java]
+"count", 1\) => "Count", 1)
+stack\.remove\("count"\) => stack.remove("Count")
+stack\.putInt\("Count", 1\) => stack.putByte("Count", (byte) 1)
+key\.remove\("count"\) => key.remove("Count")
+stack\.contains\("components"\) => stack.contains("tag")
+return TagParser\.parseTag\(fix\(SNBT, "ITEM_STACK", stack\.toString\(\)\)\); => return OldStacks.made(t, TagParser.parseTag(fix(SNBT, "ITEM_STACK", stack.toString())));
+^    /\*\* A stack as Horizon wrote it, as this game reads it\. \*/\n[\s\S]*?(?=^    /\*\* Keeps how) =>     /** A stack as Horizon wrote it, as this game reads it. */\n    static CompoundTag earlier(CompoundTag stack) {\n        return OldStacks.earlier(stack, OLD_ITEMS);\n    }\n\n
+drop components
+[OldData.java]
+import net\.minecraft\.server\.ReloadableServerRegistries; =>
+drop loot
+layers\(world\), => layers(world).compositeAccess(),
+updateRegistryTags\(\) => updateRegistryTags(all(data, world))
+[Then.java]
+import net\.minecraft\.world\.ItemInteractionResult; =>
+SUCCESS, SUCCESS_NO_ITEM_USED => SUCCESS
+^    static String name\(ItemInteractionResult[\s\S]*?^    \}\n =>
+fillFromNoise\(empty, random, structures, chunk\) => fillFromNoise(Runnable::run, empty, random, structures, chunk)
+[OldModels.java]
+new com\.mojang\.blaze3d\.vertex\.VertexConsumer\(\) \{ => new OldVertex() {
+^(            \}\n        \}), 0, 0, -1\) => \1, 0, 0, 1, 1, 1, 1)
+[OldDraw.java]
+f\.getName\(\)\.equals\(name\) => Names.of(f).equals(name)
+class Vertices implements VertexConsumer => class Vertices extends OldVertex
+Class\.forName\("net\.minecraft\.client\.renderer\.RenderStateShard\$EmptyTextureStateShard"\)\n\s+\.getDeclaredMethod\( => Names.declaredMethod(Class.forName("net.minecraft.client.renderer.RenderStateShard$EmptyTextureStateShard"), 
+[BridgeGraphics.java]
+^    @Override\n(    public boolean containsPointInScissor) => \1
+^    @Override\n(    public void fillRenderType) => \1
+^    @Override\n(    public void blitSprite) => \1
+^    @Override\n(    public void renderFakeItem\(ItemStack stack, int x, int y, int seed) => \1
+[GuiOps.java]
+!stack\.getComponentsPatch\(\)\.isEmpty\(\) => stack.hasTag()
+[BridgeRecipeData.java]
+# The tags mods share, called c: since.
+!"c"\.equals\(id\.getNamespace\(\)\) => !"forge".equals(id.getNamespace())
+listResources\("recipe" => listResources("recipes"
+FileToIdConverter\.json\("recipe"\) => FileToIdConverter.json("recipes")
+net\.minecraft\.world\.item\.crafting\.Recipe\.CODEC\.parse\(ops, json\)\.result\(\)\.orElse\(null\) => net.minecraft.world.item.crafting.RecipeManager.fromJson(files.fileToId(entry.getKey()), json)
+Ingredient\.CODEC\.parse\(ops, object\)\.result\(\) => OldItems.ingredient(object)
+put craft => static void craft(BridgeServer server, net.minecraft.world.level.Level level, JsonObject request, JsonObject done) {\n        OldItems.craft(server, level, request, done);\n    }
+private static JsonElement stack\( => static JsonElement stack(
+[BridgeModels.java]
+[Hidden.java]
+createOfflinePlayerUUID\("Player"\) => createOfflinePlayerUUID("Player").toString()
+[Main.java]
+\bModLoader\.hasErrors\(\) => !ModLoader.isLoadingStateValid()
+\bModLoader\.getLoadingIssues\(\) => ModLoader.get().getWarnings()
+"neoforge-2" => "forge-1"

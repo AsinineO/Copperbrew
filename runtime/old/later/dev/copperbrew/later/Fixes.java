@@ -1,0 +1,57 @@
+package dev.copperbrew.later;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
+import com.mojang.datafixers.DSL;
+import com.mojang.serialization.Dynamic;
+import com.mojang.serialization.JsonOps;
+import net.minecraft.SharedConstants;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.TagParser;
+import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.util.datafix.fixes.References;
+
+/**
+ * Items, block states and names of an older Minecraft as 26.3 writes them, by 26.3's own code for
+ * opening old worlds. Runs in a class loader of its own beside the older game, which talks to it in
+ * text only ({@code dev.copperbrew.fabric.game.Later}).
+ */
+public final class Fixes {
+    private static final int NOW;
+
+    static {
+        SharedConstants.tryDetectVersion();
+        NOW = SharedConstants.getCurrentVersion().dataVersion().version();
+    }
+
+    private Fixes() {
+    }
+
+    private static <T> T fixed(DSL.TypeReference type, Dynamic<T> value, int from) {
+        return DataFixers.getDataFixer().update(type, value, from, NOW).getValue();
+    }
+
+    /** A stack, block state or block entity ("ITEM_STACK", "BLOCK_STATE", "BLOCK_ENTITY"), as SNBT both ways. */
+    public static String snbt(String type, String snbt, int from) throws Exception {
+        CompoundTag tag = TagParser.parseCompoundFully(snbt);
+        return fixed(type(type), new Dynamic<>(NbtOps.INSTANCE, (net.minecraft.nbt.Tag) tag), from).toString();
+    }
+
+    /** The same for JSON. */
+    public static String json(String type, String json, int from) {
+        JsonElement value = JsonParser.parseString(json);
+        return fixed(type(type), new Dynamic<>(JsonOps.INSTANCE, value), from).toString();
+    }
+
+    private static DSL.TypeReference type(String name) {
+        return switch (name) {
+            case "ITEM_STACK" -> References.ITEM_STACK;
+            case "BLOCK_STATE" -> References.BLOCK_STATE;
+            case "BLOCK_ENTITY" -> References.BLOCK_ENTITY;
+            case "ITEM_NAME" -> References.ITEM_NAME;
+            case "BLOCK_NAME" -> References.BLOCK_NAME;
+            default -> throw new IllegalArgumentException(name);
+        };
+    }
+}

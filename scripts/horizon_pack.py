@@ -863,7 +863,7 @@ def merge_exports(exports):
                     merged[key] += value
             elif isinstance(value, dict) and isinstance(merged[key], dict):
                 for k, v in value.items():
-                    if isinstance(v, list) and isinstance(merged[key].get(k), list):
+                    if key != "block_properties" and isinstance(v, list) and isinstance(merged[key].get(k), list):
                         merged[key][k] += [x for x in v if x not in merged[key][k]]
                     else:
                         merged[key].setdefault(k, v)

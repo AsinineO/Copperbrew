@@ -388,7 +388,7 @@ public class BridgeServer extends DedicatedServer {
      * mod's), which a server loads as a world opens; the mods' code reads them (a mob's climbing
      * reads NeoForge's). Values not in the files are their defaults.
      */
-    private static void loadServerConfigs(Path folder) {
+    static void loadServerConfigs(Path folder) {
         try {
             Class<?> tracker = Class.forName("net.neoforged.fml.config.ConfigTracker");
             Class<?> type = Class.forName("net.neoforged.fml.config.ModConfig$Type");

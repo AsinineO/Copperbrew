@@ -23,6 +23,8 @@ net\.minecraft\.world\.level\.LevelSettings\.DifficultySettings\.DEFAULT, true, 
 \bout\.buildResult\(\) => out
 \bload\(net\.minecraft\.world\.level\.storage\.TagValueInput\.create\(\s*net\.minecraft\.util\.ProblemReporter\.DISCARDING,\s*[\w.]+\(\), (\w+)\)\) => load(\1)
 new (net\.minecraft\.world\.level\.storage\.PrimaryLevelData\((?:[^;]*?|settings)),(\s*net\.minecraft\.world\.level\.storage\.PrimaryLevelData\.Special) => new \1, net.minecraft.world.level.levelgen.WorldOptions.defaultWithRandomSeed(),\2
+[BridgeChunk.java]
+"structureReferences" => "structuresRefences"
 [BridgeServer.java]
 getStructureTemplateManager => getStructureManager
 ^    @Override\n(    public DimensionDataStorage getDataStorage) => \1
@@ -81,6 +83,7 @@ public void playSound\(net.minecraft.world.entity.Entity except => public void p
 [BridgeChunk.java]
 setBlockState\(BlockPos pos, BlockState state, int flags\) => setBlockState(BlockPos pos, BlockState state, boolean moved)
 [Bridge.java]
+encoded\.getOrThrow\(\) \+ ",PickupDelay => Later.stack(encoded.result().get()) + ",PickupDelay
 state\.updateShape\(level, level, pos, direction,\s*(pos\([^;]*?\)), (parse\([^;]*?\)), random\) => state.updateShape(direction, \2, level, pos,\n                            \1)
 handleNeighborChanged\(level, pos, changed, null, => handleNeighborChanged(level, pos, changed, pos,
 ^                        var rule = BuiltInRegistries.GAME_RULE(?:.*\n){4} =>                         Then.rule(rules, e.getKey(), e.getValue().getAsString());\n
@@ -143,6 +146,7 @@ ChunkPos\.containing\(origin\) => new ChunkPos(origin)
 playSound\(Entity entity => playSound(net.minecraft.world.entity.player.Player entity
 levelEvent\(Entity entity => levelEvent(net.minecraft.world.entity.player.Player entity
 [BridgeRecipeData.java]
+values\.add\(key\.location\(\)\.toString\(\)\) => values.add(Later.name(registry.getPath().toUpperCase(java.util.Locale.ROOT), key.location().toString()))
 Recipe\.DIRECT_CODEC => Recipe.CODEC
 holder\.id\(\)\.location\(\) => holder.id()
 recipe\.assemble\(input\) => recipe.assemble(input, server.registryAccess())
@@ -360,3 +364,25 @@ handleContainerInput\( => handleInventoryMouseClick(
 net\.minecraft\.world\.inventory\.ContainerInput => net.minecraft.world.inventory.ClickType
 new net\.minecraft\.client\.ClientRecipeBook\(\), net(?:.*\n).*ItemActivation\(\)\); => new net.minecraft.client.ClientRecipeBook(), false, false);
 ^        @Override\n        public net\.minecraft\.server\.permissions\.PermissionSet(?:.*\n)*?        \}\n =>
+# What goes to Horizon and comes from it is written as 26.3 does (Later).
+[Bridge.java]
+BlockStateParser\.serialize\( => Later.serialize(
+parseForBlock\(BuiltInRegistries\.BLOCK\.asLookup\(\), state, => parseForBlock(BuiltInRegistries.BLOCK.asLookup(), Later.earlier(state),
+[BridgeDimensions.java]
+BlockStateParser\.serialize\( => Later.serialize(
+[BridgePlayer.java]
+encodeStart\(ops\(\), stack\)\.result\(\)\.map\(Object::toString\) => encodeStart(ops(), stack).result().map(Later::stack)
+^            var stack = net\.minecraft\.world\.item\.ItemStack\.CODEC\.parse\(ops\(\), (.*)\)\.result\(\);\n            if \(stack\.isPresent\(\)\) \{ =>             var written = \1;\n            var stack = net.minecraft.world.item.ItemStack.CODEC.parse(ops(), Later.earlier(written)).result();\n            if (stack.isPresent()) {\n                net.minecraft.world.item.ItemStack.CODEC.encodeStart(ops(), stack.get()).result().ifPresent(here -> Later.came(written, here));
+return (net\.minecraft\.core\.registries\.BuiltInRegistries\.ITEM\.getKey\(stack\.getItem\(\)\)\.toString\(\)); => return Later.item(\1);
+[GuiOps.java]
+tag\.toString\(\) => Later.stack(tag)
+[BridgeBlockRenders.java]
+tag\.toString\(\) => Later.stack(tag)
+"item", (BuiltInRegistries\.ITEM\.getKey\(stack\.getItem\(\)\)\.toString\(\)) => "item", Later.item(\1)
+[HorizonExport.java]
+properties\.add\(BuiltInRegistries\.BLOCK\.getKey\(block\)\.toString\(\), names\) => properties.add(Later.block(BuiltInRegistries.BLOCK.getKey(block).toString()), names)
+itemIds\.add\(id\.toString\(\)\) => itemIds.add(Later.item(id.toString()))
+componentDiff\(id, item\.components\(\), (.*)\); => Later.components(item, componentDiff(id, item.components(), \1));
+"template", (BuiltInRegistries\.(BLOCK|ITEM)\.getKey\(template\)\.toString\(\)) => "template", Later.name("\2", \1)
+"push_reaction", def\.getPistonPushReaction\(\)\.name\(\) => "push_reaction", switch (def.getPistonPushReaction()) { case NORMAL -> "PUSH_PULL"; case PUSH_ONLY -> "PUSH"; case DESTROY -> "POPPED"; case BLOCK -> "IMMOVEABLE"; case IGNORE -> "IGNORE_ENTITY"; }
+"render_shape", def\.getRenderShape\(\)\.name\(\) => "render_shape", "INVISIBLE"
