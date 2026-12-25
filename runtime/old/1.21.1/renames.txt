@@ -373,7 +373,7 @@ parseForBlock\(BuiltInRegistries\.BLOCK\.asLookup\(\), state, => parseForBlock(B
 BlockStateParser\.serialize\( => Later.serialize(
 [BridgePlayer.java]
 encodeStart\(ops\(\), stack\)\.result\(\)\.map\(Object::toString\) => encodeStart(ops(), stack).result().map(Later::stack)
-^            var stack = net\.minecraft\.world\.item\.ItemStack\.CODEC\.parse\(ops\(\), (.*)\)\.result\(\);\n            if \(stack\.isPresent\(\)\) \{ =>             var written = \1;\n            var stack = net.minecraft.world.item.ItemStack.CODEC.parse(ops(), Later.earlier(written)).result();\n            if (stack.isPresent()) {\n                net.minecraft.world.item.ItemStack.CODEC.encodeStart(ops(), stack.get()).result().ifPresent(here -> Later.came(written, here));
+^            var stack = net\.minecraft\.world\.item\.ItemStack\.CODEC\.parse\(ops\(\), (.*)\)\.result\(\);\n            if \(stack\.isPresent\(\)(.*) =>             var written = \1;\n            var stack = net.minecraft.world.item.ItemStack.CODEC.parse(ops(), Later.earlier(written)).result();\n            if (stack.isPresent()\2\n                net.minecraft.world.item.ItemStack.CODEC.encodeStart(ops(), stack.get()).result().ifPresent(here -> Later.came(written, here));
 return (net\.minecraft\.core\.registries\.BuiltInRegistries\.ITEM\.getKey\(stack\.getItem\(\)\)\.toString\(\)); => return Later.item(\1);
 [GuiOps.java]
 tag\.toString\(\) => Later.stack(tag)

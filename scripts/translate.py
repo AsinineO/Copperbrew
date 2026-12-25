@@ -126,11 +126,6 @@ def data(jar, version, far=False):
             b.writestr(name, content)
         for name, value in older_data.item_definitions(set(a.namelist())) if far else ():
             b.writestr(name, json.dumps(value))
-        atlas = "assets/minecraft/atlases/blocks.json"
-        if far and atlas not in a.namelist():
-            sprites = older_data.model_textures(a.read(n) for n in a.namelist() if "/models/" in n and n.endswith(".json"))
-            if sprites:
-                b.writestr(atlas, json.dumps({"sources": [{"type": "minecraft:single", "resource": t} for t in sprites]}))
     return out.getvalue()
 
 

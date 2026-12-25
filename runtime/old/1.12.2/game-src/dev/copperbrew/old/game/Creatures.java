@@ -157,7 +157,7 @@ final class Creatures {
         }
         twin.setUniqueId(uuid);
         twin.setEntityId(c.get("id").getAsInt());
-        var at = Bridge.vector(c.getAsJsonArray("pos"));
+        var at = Ops.vector(c.getAsJsonArray("pos"));
         JsonArray look = c.getAsJsonArray("rot");
         twin.setLocationAndAngles(at.x, at.y, at.z, look.get(0).getAsFloat(), look.get(1).getAsFloat());
         if (fresh && twin instanceof EntityLiving) {

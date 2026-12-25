@@ -1,0 +1,176 @@
+package dev.copperbrew.old.game;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityList;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.item.EntityItem;
+import net.minecraft.nbt.NBTTagCompound;
+
+/** Horizon's own entities near the players as the mods see them, and what the mods do to them ({@code BridgeNeighbours} of the newer games). */
+final class Neighbours {
+    private Neighbours() {
+    }
+
+    private static final Map<Integer, Entity> HERE = new LinkedHashMap<>();
+    private static final Map<Integer, NBTTagCompound> LOADED = new LinkedHashMap<>();
+    /** This game's kinds of vanilla entity, by 26.3's names. */
+    private static final Map<String, String> KINDS = new LinkedHashMap<>();
+
+    static {
+        for (Object one : EntityList.stringToClassMapping.keySet()) {
+            if (vanilla((String) one)) {
+                NBTTagCompound old = new NBTTagCompound();
+                old.setString("id", (String) one);
+                KINDS.putIfAbsent(Names.later("ENTITY", old).getString("id"), (String) one);
+            }
+        }
+    }
+
+    /** Whether this game's own class is behind the name, and it is more than a base for others. */
+    static boolean vanilla(String kind) {
+        Class<?> type = (Class<?>) EntityList.stringToClassMapping.get(kind);
+        return type.getName().startsWith("net.minecraft.") && !java.lang.reflect.Modifier.isAbstract(type.getModifiers());
+    }
+
+    static List<Entity> all() {
+        return new ArrayList<>(HERE.values());
+    }
+
+    static Entity first() {
+        return HERE.isEmpty() ? null : HERE.values().iterator().next();
+    }
+
+    static void clear() {
+        HERE.clear();
+        LOADED.clear();
+    }
+
+    static void load(BridgeWorld world, JsonArray entities) {
+        clear();
+        for (JsonElement e : entities == null ? new JsonArray() : entities) {
+            JsonObject o = e.getAsJsonObject();
+            String kind = KINDS.get(o.get("type").getAsString());
+            if (kind == null || !(o.get("nbt") instanceof JsonObject)) {
+                continue; // of a newer game, or another's mods
+            }
+            try {
+                Entity entity = EntityList.createEntityByName(kind, world);
+                NBTTagCompound told = (NBTTagCompound) Snbt.tag(o.get("nbt"));
+                NBTTagCompound now = new NBTTagCompound();
+                entity.writeToNBT(now);
+                for (String same : new String[] {"Pos", "Motion", "Rotation", "OnGround", "Health", "Fire", "Age", "Sheared", "Color", "Size", "Variant", "PickupDelay"}) {
+                    if (told.hasKey(same) && (!now.hasKey(same) || told.getTag(same).getId() == now.getTag(same).getId())) {
+                        now.setTag(same, told.getTag(same));
+                    }
+                }
+                now.setBoolean("PersistenceRequired", true);
+                if (told.getIntArray("UUID").length == 4) {
+                    int[] id = told.getIntArray("UUID");
+                    now.setLong("UUIDMost", (long) id[0] << 32 | id[1] & 0xFFFFFFFFL);
+                    now.setLong("UUIDLeast", (long) id[2] << 32 | id[3] & 0xFFFFFFFFL);
+                }
+                entity.readFromNBT(now);
+                if (entity instanceof EntityItem item) {
+                    item.setEntityItemStack(Names.read(told.getCompoundTag("Item")));
+                    if (Names.empty(item.getEntityItem())) {
+                        continue;
+                    }
+                }
+                int id = o.get("id").getAsInt();
+                entity.setEntityId(id);
+                HERE.put(id, entity);
+                LOADED.put(id, saved(entity));
+            } catch (RuntimeException | LinkageError failed) {
+                Bridge.once("Horizon's " + kind, failed);
+            }
+        }
+    }
+
+    /** What both games keep alike of an entity, and the mods may change. */
+    private static NBTTagCompound saved(Entity entity) {
+        NBTTagCompound out = new NBTTagCompound();
+        out.setTag("Pos", Snbt.list(entity.posX, entity.posY, entity.posZ));
+        out.setTag("Motion", Snbt.list(entity.motionX, entity.motionY, entity.motionZ));
+        out.setShort("Fire", (short) entity.fire);
+        if (entity instanceof EntityLivingBase living) {
+            out.setFloat("Health", living.getHealth());
+        }
+        if (entity instanceof EntityItem item) {
+            out.setTag("Item", Names.empty(item.getEntityItem()) ? new NBTTagCompound() : Names.write(item.getEntityItem()));
+            out.setShort("PickupDelay", (short) item.delayBeforeCanPickup);
+        }
+        return out;
+    }
+
+    static JsonArray changes() {
+        JsonArray out = new JsonArray();
+        HERE.forEach((id, entity) -> {
+            JsonObject change = new JsonObject();
+            change.addProperty("id", id);
+            if (entity.isDead || entity instanceof EntityItem item && Names.empty(item.getEntityItem())) {
+                change.addProperty("gone", true);
+                out.add(change);
+                return;
+            }
+            NBTTagCompound before = LOADED.get(id);
+            NBTTagCompound now = saved(entity);
+            for (Object one : before.getKeySet()) {
+                String key = (String) one;
+                if (before.getTag(key).equals(now.getTag(key))) {
+                    now.removeTag(key);
+                }
+            }
+            if (!now.hasNoTags()) {
+                change.add("nbt", Snbt.json(now));
+                out.add(change);
+            }
+        });
+        return out;
+    }
+
+    /** An entity the mods' code adds to the world: Horizon makes it. */
+    static void summon(BridgeWorld world, Entity entity) {
+        JsonObject m = new JsonObject();
+        if (entity instanceof EntityItem item) {
+            if (Names.empty(item.getEntityItem())) {
+                return;
+            }
+            m = Bridge.tell(world, "item");
+            NBTTagCompound nbt = new NBTTagCompound();
+            nbt.setTag("Item", Names.write(item.getEntityItem()));
+            nbt.setShort("PickupDelay", (short) item.delayBeforeCanPickup);
+            nbt.setTag("Motion", Snbt.list(item.motionX, item.motionY, item.motionZ));
+            m.addProperty("nbt", Snbt.write(nbt));
+        } else {
+            String kind = EntityList.getEntityString(entity);
+            if (kind == null) {
+                return; // drawn only, or kept by the mod itself
+            }
+            NBTTagCompound nbt = new NBTTagCompound();
+            if (vanilla(kind)) {
+                entity.writeToNBT(nbt);
+                nbt.setString("id", kind);
+                nbt = Names.later("ENTITY", nbt);
+            } else {
+                int[] id = {(int) (entity.getUniqueID().getMostSignificantBits() >> 32), (int) entity.getUniqueID().getMostSignificantBits(),
+                    (int) (entity.getUniqueID().getLeastSignificantBits() >> 32), (int) entity.getUniqueID().getLeastSignificantBits()};
+                nbt.setString("id", Creatures.id(kind));
+                nbt.setIntArray("UUID", id);
+                Creatures.adopt(entity);
+            }
+            m = Bridge.tell(world, "entity");
+            m.addProperty("type", nbt.getString("id"));
+            nbt.removeTag("id");
+            nbt.removeTag("Pos");
+            m.addProperty("nbt", Snbt.write(nbt));
+        }
+        m.add("at", Bridge.array(entity.posX, entity.posY, entity.posZ));
+    }
+}

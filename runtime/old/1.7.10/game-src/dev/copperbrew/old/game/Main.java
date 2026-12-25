@@ -1,0 +1,76 @@
+package dev.copperbrew.old.game;
+
+import java.io.File;
+import java.net.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import net.minecraft.client.Minecraft;
+import net.minecraft.util.Session;
+import cpw.mods.fml.common.FMLCommonHandler;
+import cpw.mods.fml.common.Loader;
+
+/** Copperbrew's game side in Minecraft 1.7.10 with Forge: the game itself in a window nobody sees, then what Horizon needs to know of its mods. */
+public final class Main {
+    private Main() {
+    }
+
+    public static void main(String[] args) {
+        try {
+            start();
+        } catch (Throwable e) {
+            System.err.println("FAILED  Copperbrew's game side");
+            e.printStackTrace();
+            FMLCommonHandler.instance().exitJava(1, true);
+        }
+        FMLCommonHandler.instance().exitJava(0, true); // the unseen window is not taken down piece by piece
+    }
+
+    private static void start() throws Exception {
+        long started = System.nanoTime();
+        File folder = new File(System.getProperty("copperbrew.gameDir", ".")).getAbsoluteFile();
+        // Forge's loading picture would be a window of its own.
+        Path splash = folder.toPath().resolve("config/splash.properties");
+        Files.createDirectories(splash.getParent());
+        Files.write(splash, "enabled=false\n".getBytes(StandardCharsets.ISO_8859_1));
+        Path options = folder.toPath().resolve("options.txt");
+        if (!Files.exists(options)) {
+            Files.write(options, "realmsNotifications:false\n".getBytes(StandardCharsets.UTF_8));
+        }
+        org.lwjgl.opengl.Display.setLocation(-32000, -32000);
+        Minecraft minecraft = new Minecraft(new Session("Player", "00000000000000000000000000000000", "", "legacy"), 854, 480, false, false, folder,
+                new File(folder, "assets"), new File(folder, "resourcepacks"), Proxy.NO_PROXY, "1.7.10", com.google.common.collect.HashMultimap.create(), "1.7.10");
+        minecraft.running = true;
+        minecraft.startGame();
+        Hidden.window();
+        System.out.println("Forge 1.7.10 loaded " + Loader.instance().getActiveModList().size() + " mods in " + (System.nanoTime() - started) / 1_000_000 + " ms");
+        // The server side has a thread of its own, by which the mods tell the sides apart; this one is the client's.
+        Throwable[] failed = {null};
+        Thread server = new Thread(() -> {
+            try {
+                BridgeServer.open(new File(System.getProperty("copperbrew.bridge.data", folder + "/bridge")));
+                String export = System.getProperty("copperbrew.horizon.export");
+                if (export != null) {
+                    long from = System.nanoTime();
+                    String made = Export.write(new File(export));
+                    System.out.println("Horizon export: " + made + ", written to " + export + " (" + (System.nanoTime() - from) / 1_000_000 + " ms)");
+                }
+                if (Boolean.getBoolean("copperbrew.bridge")) {
+                    Bridge.serve();
+                }
+            } catch (Throwable e) {
+                failed[0] = e;
+            } finally {
+                Sides.end();
+            }
+        }, "Server thread");
+        Sides.client = Thread.currentThread();
+        Sides.server = server;
+        Client.install(minecraft);
+        server.start();
+        Sides.serveClient();
+        if (failed[0] != null) {
+            throw new IllegalStateException("the server side", failed[0]);
+        }
+    }
+}

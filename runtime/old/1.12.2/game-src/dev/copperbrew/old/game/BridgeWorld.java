@@ -136,9 +136,9 @@ final class BridgeWorld extends WorldServer {
         }
         IBlockState actual = actual(pos, state);
         String now = Names.of(actual);
-        String then = Bridge.get(this, pos);
+        String then = Ops.get(this, pos);
         if (then != null && !then.equals(now) && Names.stored(Names.state(then)) == state) {
-            Bridge.set(this, pos, actual, 2 | 16);
+            Ops.set(this, pos, actual, 2 | 16);
         }
     }
 
@@ -204,7 +204,7 @@ final class BridgeWorld extends WorldServer {
             lights.clear();
             lit = epoch;
         }
-        return lights.computeIfAbsent(pos.toImmutable(), p -> Bridge.light(this, p));
+        return lights.computeIfAbsent(pos.toImmutable(), p -> Ops.light(this, p));
     }
 
     @Override
@@ -219,7 +219,7 @@ final class BridgeWorld extends WorldServer {
 
     @Override
     public void updateBlockTick(BlockPos pos, Block block, int delay, int priority) {
-        Bridge.schedule(this, pos, block, Math.max(1, delay));
+        Ops.schedule(this, pos, block, Math.max(1, delay));
     }
 
     @Override
@@ -262,6 +262,9 @@ final class BridgeWorld extends WorldServer {
     /** The block entities of chunks not in use, by chunk. */
     private final Map<Long, NBTTagList> stored = new LinkedHashMap<>();
 
+    /** Those whose block is being broken: its code still asks for them. */
+    private final java.util.Set<TileEntity> breaking = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+
     /** Whether the block entity's block is still there; if not it goes, with what its block does when broken. */
     boolean check(TileEntity entity, IBlockState now) {
         IBlockState then = owners.get(entity);
@@ -272,6 +275,9 @@ final class BridgeWorld extends WorldServer {
             }
             then = now;
         }
+        if (!breaking.add(entity)) {
+            return true;
+        }
         owners.remove(entity);
         try {
             BridgeChunk chunk = chunk(entity.getPos().getX() >> 4, entity.getPos().getZ() >> 4);
@@ -279,6 +285,8 @@ final class BridgeWorld extends WorldServer {
             then.getBlock().breakBlock(this, entity.getPos(), then);
         } catch (RuntimeException | LinkageError e) {
             Bridge.once("breaking " + then, e);
+        } finally {
+            breaking.remove(entity);
         }
         if (!entity.isInvalid()) {
             entity.invalidate();
@@ -478,7 +486,7 @@ final class BridgeWorld extends WorldServer {
             entity.setWorld(this);
             entity.setPos(pos.toImmutable());
             if (entity instanceof IInventory inventory) {
-                NBTTagCompound told = Bridge.blockEntity(this, pos);
+                NBTTagCompound told = Ops.blockEntity(this, pos);
                 NBTTagList items = told == null ? new NBTTagList() : told.getTagList("Items", 10);
                 for (int i = 0; i < items.tagCount(); i++) {
                     NBTTagCompound item = items.getCompoundTagAt(i);
@@ -518,7 +526,7 @@ final class BridgeWorld extends WorldServer {
                 JsonObject m = Bridge.tell(this, "block_data");
                 String block = Names.of(was.state);
                 m.addProperty("block", block.indexOf('[') < 0 ? block : block.substring(0, block.indexOf('[')));
-                m.add("at", Bridge.array(e.getKey()));
+                m.add("at", Ops.array(e.getKey()));
                 m.addProperty("nbt", "{Items:" + now + "}");
                 e.setValue(new Vanilla(was.entity, was.state, now));
             }
@@ -643,7 +651,7 @@ final class BridgeWorld extends WorldServer {
 
         @Override
         public void playSoundToAllNearExcept(EntityPlayer but, SoundEvent sound, SoundCategory category, double x, double y, double z, float volume, float pitch) {
-            Bridge.sound(name, sound, category, x, y, z, volume, pitch);
+            Ops.sound(name, sound, category, x, y, z, volume, pitch);
         }
 
         @Override
@@ -678,13 +686,13 @@ final class BridgeWorld extends WorldServer {
             if (id == 2001) { // a block broken: its number then and now differ, so its own sound
                 IBlockState state = Block.getStateById(data);
                 var sound = state.getBlock().getSoundType(state, BridgeWorld.this, pos, null);
-                Bridge.sound(name, sound.getBreakSound(), SoundCategory.BLOCKS, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
+                Ops.sound(name, sound.getBreakSound(), SoundCategory.BLOCKS, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
                         (sound.getVolume() + 1) / 2, sound.getPitch() * 0.8f);
                 return;
             }
             JsonObject m = Bridge.tell(BridgeWorld.this, "level_event");
             m.addProperty("id", id);
-            m.add("at", Bridge.array(pos));
+            m.add("at", Ops.array(pos));
             m.addProperty("data", data);
         }
 
@@ -797,6 +805,7 @@ final class BridgeWorld extends WorldServer {
                 if (saved != null) {
                     world.load(chunk, saved);
                 }
+                MinecraftForge.EVENT_BUS.post(new net.minecraftforge.event.world.ChunkEvent.Load(chunk));
             }
             return chunk;
         }

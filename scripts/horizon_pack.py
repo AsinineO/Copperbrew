@@ -637,6 +637,31 @@ def common_tags(export, mod):
     return count
 
 
+# The folders Horizon puts in its atlas of itself; `trims` are mixed from palettes there.
+OWN_FOLDERS = {"gui", "item", "block", "font", "environment", "misc", "painting", "entity", "particle", "mob_effect", "map", "trims"}
+
+
+def pictures(jars, out):
+    """A jar that has Horizon take the mods' pictures in any other folder too: their creatures and screens
+    draw with them wherever they lie."""
+    folders, alone = set(), set()
+    for jar in jars:
+        with zipfile.ZipFile(jar) as z:
+            for name in z.namelist():
+                found = re.fullmatch(r"assets/([a-z0-9_.-]+)/textures/(?:([a-z0-9_.-]+)/[a-z0-9_./-]+|([a-z0-9_.-]+))\.png", name)
+                if found and found[2]:
+                    folders.add(found[2])
+                elif found:
+                    alone.add(f"{found[1]}:{found[3]}")
+    sources = [{"type": "minecraft:directory", "source": f, "prefix": f + "/"} for f in sorted(folders - OWN_FOLDERS)]
+    sources += [{"type": "minecraft:single", "resource": one} for one in sorted(alone)]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr(zipfile.ZipInfo("META-INF/neoforge.mods.toml"), '[[mods]]\nmodId = "copperbrew_pictures"\nversion = "1"\n')
+        z.writestr(zipfile.ZipInfo("assets/minecraft/atlases/blocks.json"), json.dumps({"sources": sources}))
+    return out
+
+
 def forgiving_tags(jars, mod):
     """The mods' tag files with every entry that is not Minecraft's made optional. Horizon drops a whole
     tag for one entry it does not know (a mod's entity in minecraft:arrows), and with it every tag
@@ -967,7 +992,7 @@ def main():
     # ids its mods replaced (filled as the jars are read).
     groups = [{"name": (args.loader[i] if i < len(args.loader) else "java"),
                "command": json.loads(args.bridge[i]) if i < len(args.bridge) else [],
-               "namespaces": [ns for ns in e.get("namespaces", []) if ns not in ("minecraft", "c")],
+               "namespaces": sorted((set(e.get("namespaces", [])) | {f["id"].split(":")[0] for f in e.get("code_features", [])}) - {"minecraft", "c"}),
                "ids": []} for i, e in enumerate(exports)]
 
     def group_of(jar):
@@ -1042,7 +1067,7 @@ def main():
     store = home / "jars"
     packed = mod / "data" / "copperbrew_bridge" / "datapacks" / "vanilla_changes"
     store.mkdir(parents=True, exist_ok=True)
-    for jar in args.jar:
+    for jar in [*args.jar, pictures(args.jar, home / "copperbrew" / "pictures.jar")]:
         jar_id, version, has_layers = mod_identity(jar)
         if not has_layers:
             continue

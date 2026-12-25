@@ -34,20 +34,6 @@ import net.minecraftforge.fml.common.registry.GameRegistry;
  * <p>shortcut: the mods' own biomes and dimensions are left out, until an old game's terrain is asked for too.
  */
 final class Generation {
-    /** What each biome of 26.3 was here. */
-    private static final String[][] WAS = {
-        {"plains", "plains", "meadow"}, {"desert", "desert"}, {"extreme_hills", "windswept_hills", "windswept_gravelly_hills", "stony_peaks"},
-        {"extreme_hills_with_trees", "windswept_forest"}, {"forest", "forest", "dappled_forest"}, {"mutated_forest", "flower_forest", "cherry_grove"},
-        {"taiga", "taiga"}, {"swampland", "swamp", "mangrove_swamp"}, {"river", "river"}, {"hell", "nether_wastes", "crimson_forest", "warped_forest", "soul_sand_valley", "basalt_deltas"},
-        {"sky", "the_end", "end_highlands", "end_midlands", "end_barrens", "small_end_islands"}, {"frozen_ocean", "frozen_ocean", "deep_frozen_ocean"},
-        {"frozen_river", "frozen_river"}, {"ice_flats", "snowy_plains", "snowy_slopes"}, {"ice_mountains", "frozen_peaks", "jagged_peaks"},
-        {"mutated_ice_flats", "ice_spikes"}, {"mushroom_island", "mushroom_fields"}, {"beaches", "beach"}, {"jungle", "jungle", "bamboo_jungle"},
-        {"jungle_edge", "sparse_jungle"}, {"ocean", "ocean", "cold_ocean", "lukewarm_ocean", "warm_ocean"}, {"deep_ocean", "deep_ocean", "deep_cold_ocean", "deep_lukewarm_ocean"},
-        {"stone_beach", "stony_shore"}, {"cold_beach", "snowy_beach"}, {"birch_forest", "birch_forest"}, {"mutated_birch_forest", "old_growth_birch_forest"},
-        {"roofed_forest", "dark_forest", "pale_garden"}, {"taiga_cold", "snowy_taiga", "grove"}, {"redwood_taiga", "old_growth_pine_taiga"},
-        {"mutated_redwood_taiga", "old_growth_spruce_taiga"}, {"savanna", "savanna"}, {"savanna_rock", "savanna_plateau"}, {"mutated_savanna", "windswept_savanna"},
-        {"mutated_plains", "sunflower_plains"}, {"mesa", "badlands"}, {"mutated_mesa", "eroded_badlands"}, {"mesa_rock", "wooded_badlands"}};
-
     /** The biome of the chunk being made, null at other times. */
     static Biome biome;
     /** What has been put in it, for the answer: Horizon writes it all at once. */
@@ -73,7 +59,7 @@ final class Generation {
         JsonArray features = new JsonArray();
         JsonArray spawns = new JsonArray();
         Map<Biome, Map<Biome.SpawnListEntry, Boolean>> own = new IdentityHashMap<>();
-        for (String[] one : WAS) {
+        for (String[] one : Biomes.WAS) {
             Biome biome = Biome.REGISTRY.getObject(new ResourceLocation(one[0]));
             JsonArray biomes = new JsonArray();
             for (int i = 1; i < one.length; i++) {
@@ -108,7 +94,7 @@ final class Generation {
         String was = request.get("feature").getAsString();
         was = was.substring(was.indexOf('/') + 1);
         BridgeWorld world = BridgeServer.world(was.equals("hell") ? -1 : was.equals("sky") ? 1 : 0);
-        BlockPos at = Bridge.pos(request.getAsJsonArray("at"));
+        BlockPos at = Ops.pos(request.getAsJsonArray("at"));
         int x = at.getX() >> 4;
         int z = at.getZ() >> 4;
         if (DONE.put(world.name + " " + x + " " + z, true) != null) {
@@ -167,7 +153,7 @@ final class Generation {
     }
 
     static void write(BlockPos pos, IBlockState state) {
-        JsonArray one = Bridge.array(pos);
+        JsonArray one = Ops.array(pos);
         one.add(new JsonPrimitive(Names.of(state)));
         writes.add(one);
     }

@@ -41,7 +41,7 @@ final class BridgeChunk extends Chunk {
 
     private ExtendedBlockStorage section(int index) {
         if (old(index)) {
-            ExtendedBlockStorage now = missing == BridgeWorld.epoch ? null : Bridge.section((BridgeWorld) world, x, index, z);
+            ExtendedBlockStorage now = missing == BridgeWorld.epoch ? null : Ops.section((BridgeWorld) world, x, index, z);
             if (now == null) {
                 missing = BridgeWorld.epoch;
                 return new ExtendedBlockStorage(index << 4, true); // not loaded there: empty for now
@@ -116,7 +116,7 @@ final class BridgeChunk extends Chunk {
         if (entity != null && entity.shouldRefresh(world, pos, old, state)) {
             world.removeTileEntity(pos);
         }
-        if (!Bridge.set(world, pos, world.actual(pos, state), world.flags)) {
+        if (!Ops.set(world, pos, world.actual(pos, state), world.flags)) {
             read[pos.getY() >> 4] = NEVER;
             return null;
         }
@@ -173,7 +173,7 @@ final class BridgeChunk extends Chunk {
     @Override
     public int getHeightValue(int x, int z) {
         if (heights == null || old(HEIGHTS)) {
-            int[] now = Bridge.heights((BridgeWorld) world, this.x, this.z);
+            int[] now = Ops.heights((BridgeWorld) world, this.x, this.z);
             if (now == null) {
                 return 0;
             }

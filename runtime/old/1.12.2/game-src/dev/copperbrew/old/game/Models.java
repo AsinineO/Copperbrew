@@ -5,8 +5,6 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -21,7 +19,6 @@ import net.minecraft.client.renderer.block.model.IBakedModel;
 import net.minecraft.client.renderer.block.model.ItemCameraTransforms.TransformType;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.vertex.VertexFormat;
-import net.minecraft.client.resources.data.AnimationMetadataSection;
 import net.minecraft.init.Blocks;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -41,13 +38,14 @@ final class Models {
     private final Export export;
     private final JsonArray models = new JsonArray();
     private final Map<JsonObject, Integer> known = new HashMap<>();
-    private final Map<String, String> pictures = new HashMap<>();
+    private final Sprites sprites;
     private final Minecraft minecraft = Minecraft.getMinecraft();
     private final IBakedModel missing = minecraft.getRenderItem().getItemModelMesher().getModelManager().getMissingModel();
     final JsonObject tints = new JsonObject();
 
     Models(Export export) {
         this.export = export;
+        sprites = new Sprites(export);
     }
 
     JsonObject describe() {
@@ -77,12 +75,12 @@ final class Models {
             }
         }
         // What the mods' renderers draw with is known only when they do: every picture is there for them.
-        minecraft.getTextureMapBlocks().mapUploadedSprites.values().forEach(sprite -> picture(sprite, "block"));
+        minecraft.getTextureMapBlocks().mapUploadedSprites.values().forEach(sprite -> sprites.picture(sprite, "block"));
         BufferedImage white = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
         for (int i = 0; i < 256; i++) {
             white.setRGB(i & 15, i >> 4, -1);
         }
-        export.file("assets/" + Export.namespace() + "/textures/" + Drawing.WHITE + ".png", png(white));
+        export.file("assets/" + Export.namespace() + "/textures/" + Sprites.WHITE + ".png", Sprites.png(white));
         JsonObject out = new JsonObject();
         out.add("models", models);
         out.add("blocks", blocks);
@@ -187,7 +185,7 @@ final class Models {
     private boolean flat(String id, ItemStack stack, List<BakedQuad> quads, JsonObject display) {
         Map<TextureAtlasSprite, Integer> layers = new LinkedHashMap<>();
         for (BakedQuad quad : quads) {
-            layers.putIfAbsent(Drawing.sprite(quad), quad.getTintIndex());
+            layers.putIfAbsent(Pictures.sprite(quad), quad.getTintIndex());
         }
         if (layers.size() > 5) {
             return false;
@@ -197,7 +195,7 @@ final class Models {
         JsonObject textures = new JsonObject();
         JsonArray tints = new JsonArray();
         for (Map.Entry<TextureAtlasSprite, Integer> layer : layers.entrySet()) {
-            textures.addProperty("layer" + tints.size(), picture(layer.getKey(), "item"));
+            textures.addProperty("layer" + tints.size(), sprites.picture(layer.getKey(), "item"));
             JsonObject tint = new JsonObject();
             tint.addProperty("type", "minecraft:constant");
             tint.addProperty("value", layer.getValue() < 0 ? -1 : minecraft.getItemColors().colorMultiplier(stack, layer.getValue()) | 0xFF000000);
@@ -265,8 +263,8 @@ final class Models {
         }
 
         void add(BakedQuad quad, EnumFacing side, int tint) {
-            TextureAtlasSprite sprite = Drawing.sprite(quad);
-            String name = picture(sprite, atlas);
+            TextureAtlasSprite sprite = Pictures.sprite(quad);
+            String name = sprites.picture(sprite, atlas);
             String key = keys.computeIfAbsent(name, n -> "t" + keys.size());
             textures.addProperty(key, name);
             this.tint = Math.max(this.tint, tint);
@@ -294,7 +292,7 @@ final class Models {
 
     /** The model's number in {@code models}; the same faces are kept once. */
     private int model(Faces faces, TextureAtlasSprite particle, boolean ambientOcclusion, JsonObject model) {
-        faces.textures.addProperty("particle", picture(particle == null ? minecraft.getTextureMapBlocks().getMissingSprite() : particle, "block"));
+        faces.textures.addProperty("particle", sprites.picture(particle == null ? minecraft.getTextureMapBlocks().getMissingSprite() : particle, "block"));
         model.add("textures", faces.textures);
         model.addProperty("ambientocclusion", ambientOcclusion);
         model.add("quads", faces.quads);
@@ -304,66 +302,7 @@ final class Models {
         });
     }
 
-    // --- pictures ---
-
-    private static byte[] png(BufferedImage image) {
-        ByteArrayOutputStream png = new ByteArrayOutputStream();
-        try {
-            javax.imageio.ImageIO.write(image, "png", png);
-        } catch (IOException e) {
-            throw new java.io.UncheckedIOException(e);
-        }
-        return png.toByteArray();
-    }
-
-    /** The picture's name in Horizon: one of a block's or an item's. */
-    static String name(TextureAtlasSprite sprite, String atlas) {
-        ResourceLocation id = new ResourceLocation(sprite.getIconName());
-        return Export.namespace() + ":" + atlas + "/copperbrew/1.12.2/" + Export.SAFE.apply(id.getNamespace() + "/" + id.getPath());
-    }
-
     static String place(TransformType type) {
         return PLACES.getOrDefault(type, "fixed");
-    }
-
-    /** The picture's name in Horizon, where it is written as a file with every frame it has. */
-    String picture(TextureAtlasSprite sprite, String atlas) {
-        return pictures.computeIfAbsent(atlas + " " + sprite.getIconName(), k -> {
-            String named = name(sprite, atlas);
-            String ns = Export.namespace();
-            String path = named.substring(ns.length() + 1);
-            int width = sprite.getIconWidth();
-            int height = sprite.getIconHeight();
-            int frames = Math.max(1, sprite.getFrameCount());
-            BufferedImage image = new BufferedImage(width, height * frames, BufferedImage.TYPE_INT_ARGB);
-            for (int i = 0; i < frames && sprite.getFrameCount() > 0; i++) {
-                image.setRGB(0, i * height, width, height, sprite.getFrameTextureData(i)[0], 0, width);
-            }
-            export.file("assets/" + ns + "/textures/" + path + ".png", png(image));
-            if (frames > 1) {
-                JsonObject animation = new JsonObject();
-                animation.addProperty("width", width);
-                animation.addProperty("height", height);
-                AnimationMetadataSection told = sprite.animationMetadata;
-                if (told != null) {
-                    animation.addProperty("frametime", Math.max(1, told.getFrameTime()));
-                    animation.addProperty("interpolate", told.isInterpolate());
-                    if (told.getFrameCount() > 0) {
-                        JsonArray order = new JsonArray();
-                        for (int i = 0; i < told.getFrameCount(); i++) {
-                            JsonObject frame = new JsonObject();
-                            frame.addProperty("index", told.getFrameIndex(i));
-                            frame.addProperty("time", Math.max(1, told.getFrameTimeSingle(i)));
-                            order.add(frame);
-                        }
-                        animation.add("frames", order);
-                    }
-                }
-                JsonObject meta = new JsonObject();
-                meta.add("animation", animation);
-                export.file("assets/" + ns + "/textures/" + path + ".png.mcmeta", meta);
-            }
-            return ns + ":" + path;
-        });
     }
 }

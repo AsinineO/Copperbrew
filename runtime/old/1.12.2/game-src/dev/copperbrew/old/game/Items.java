@@ -34,7 +34,7 @@ final class Items {
     /** One action of the item in the player's hand, as {@code PlayerInteractionManager} and {@code EntityLivingBase} run it. */
     static void act(JsonObject request, JsonObject done, BridgePlayer player, BridgeWorld world, EnumHand hand, BlockPos pos, EnumFacing face, Vec3d hit) {
         int left = request.has("left") ? request.get("left").getAsInt() : 0;
-        Vec3d before = request.get("motion") instanceof JsonArray m ? Bridge.vector(m) : Vec3d.ZERO;
+        Vec3d before = request.get("motion") instanceof JsonArray m ? Ops.vector(m) : Vec3d.ZERO;
         player.motionX = before.x;
         player.motionY = before.y;
         player.motionZ = before.z;
@@ -86,7 +86,7 @@ final class Items {
             case "mine" -> stack.onBlockDestroyed(world, world.getBlockState(pos), pos, player);
             default -> throw new IllegalArgumentException("unknown item action " + request.get("action"));
         }
-        done.addProperty("result", Bridge.name(result));
+        done.addProperty("result", Ops.name(result));
         player.reportMotion(before.x, before.y, before.z);
     }
 

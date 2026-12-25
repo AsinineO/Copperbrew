@@ -19,7 +19,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.function.Function;
 import net.minecraft.block.Block;
 import net.minecraft.block.SoundType;
 import net.minecraft.block.properties.IProperty;
@@ -419,31 +418,10 @@ final class Export {
                 JsonElement before = byValue.putIfAbsent(key(s, one, false), value);
                 return before == null || before.equals(value);
             })) {
-                return table(one, byValue);
+                return Tables.table(List.of(Names.name(p)), byValue);
             }
         }
-        return table(properties, byState);
-    }
-
-    private static JsonObject table(List<IProperty<?>> properties, Map<String, JsonElement> values) {
-        Map<JsonElement, Integer> counts = new LinkedHashMap<>();
-        values.values().forEach(v -> counts.merge(v, 1, Integer::sum));
-        JsonElement common = java.util.Collections.max(counts.entrySet(), Map.Entry.comparingByValue()).getKey();
-        JsonObject out = new JsonObject();
-        if (counts.size() > 1) {
-            JsonArray named = new JsonArray();
-            properties.forEach(p -> named.add(Names.name(p)));
-            out.add("properties", named);
-            JsonObject others = new JsonObject();
-            values.forEach((key, value) -> {
-                if (!value.equals(common)) {
-                    others.add(key, value);
-                }
-            });
-            out.add("values", others);
-        }
-        out.add("default", common);
-        return out;
+        return Tables.table(properties.stream().map(Names::name).collect(java.util.stream.Collectors.toList()), byState);
     }
 
     private void tag(String path, String id) {
@@ -781,8 +759,6 @@ final class Export {
         }
         return out;
     }
-
-    static final Function<String, String> SAFE = text -> text.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_./-]", "_");
 
     /** Whether {@code of} has its own version of this method of {@code Item}'s, by the name it runs by. */
     static boolean overrides(Object of, Class<?> base, String name) {

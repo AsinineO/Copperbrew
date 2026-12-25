@@ -57,7 +57,7 @@ final class BridgePlayer extends EntityPlayerMP {
     void told(JsonObject o) {
         told = true;
         if (o.get("pos") instanceof JsonArray) {
-            var at = Bridge.vector(o.getAsJsonArray("pos"));
+            var at = Ops.vector(o.getAsJsonArray("pos"));
             JsonArray look = o.get("look") instanceof JsonArray l ? l : null;
             setPositionAndRotation(at.x, at.y, at.z, look == null ? rotationYaw : look.get(0).getAsFloat(), look == null ? rotationPitch : look.get(1).getAsFloat());
             rotationYawHead = rotationYaw;

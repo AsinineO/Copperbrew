@@ -3,27 +3,13 @@ package dev.copperbrew.old.game;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
 import java.nio.FloatBuffer;
-import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.FontRenderer;
-import net.minecraft.client.renderer.RenderItem;
-import net.minecraft.client.renderer.block.model.IBakedModel;
-import net.minecraft.client.renderer.block.model.ItemCameraTransforms.TransformType;
-import net.minecraft.client.renderer.texture.TextureAtlasSprite;
-import net.minecraft.client.renderer.texture.TextureMap;
-import net.minecraft.entity.EntityLivingBase;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.ResourceLocation;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 
-/** What the mods' screens and renderers draw, as the ops Horizon replays: {@link Gl} says what was drawn, this names its pictures. */
+/** What the mods' screens and renderers draw, as the ops Horizon replays: {@link Gl} says what was drawn, {@code Pictures} names its pictures. */
 final class Drawing {
     private Drawing() {
     }
@@ -33,7 +19,23 @@ final class Drawing {
     private record Text(String text, float x, float y, int colour, boolean shadow, float[] pose) {
     }
 
-    private record Item(ItemStack stack, TransformType display, float[] pose) {
+    /** A stack drawn: by its id, count and data there; {@code display} null on a screen. */
+    private record Item(String id, int count, String nbt, String display, float[] pose) {
+    }
+
+    static void item(String id, int count, String nbt, String display, float[] pose) {
+        Gl.mark(new Item(id, count, nbt, display, pose));
+    }
+
+    /** A line of text; whether it was taken: all is while recording. */
+    static boolean write(String text, float x, float y, int colour, boolean shadow) {
+        if (!Gl.recording()) {
+            return false;
+        }
+        if (flat && !text.isEmpty()) { // shortcut: text on signs and the like in the world is left out, until Horizon's world drawing takes text
+            Gl.mark(new Text(text, x, y, (colour & 0xFC000000) == 0 ? colour | 0xFF000000 : colour, shadow, pose()));
+        }
+        return true;
     }
 
     record Tip(List<String> lines, int x, int y) {
@@ -42,7 +44,7 @@ final class Drawing {
     private static final FloatBuffer MATRIX = BufferUtils.createFloatBuffer(16);
 
     /** The current place and size: by columns, as OpenGL keeps it. */
-    private static float[] pose() {
+    static float[] pose() {
         MATRIX.clear();
         GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, MATRIX);
         float[] out = new float[16];
@@ -51,161 +53,7 @@ final class Drawing {
     }
 
     /** Whether a screen or the overlay is being recorded, not something in the world. */
-    private static boolean flat;
-
-    private static final class Font extends FontRenderer {
-        Font(Minecraft minecraft, ResourceLocation letters) {
-            super(minecraft.gameSettings, letters, minecraft.renderEngine, false);
-        }
-
-        @Override
-        public int drawString(String text, float x, float y, int colour, boolean shadow) {
-            if (!Gl.recording() || text == null) {
-                return super.drawString(text, x, y, colour, shadow);
-            }
-            if (flat && !text.isEmpty()) { // shortcut: text on signs and the like in the world is left out, until Horizon's world drawing takes text
-                Gl.mark(new Text(text, x, y, (colour & 0xFC000000) == 0 ? colour | 0xFF000000 : colour, shadow, pose()));
-            }
-            return (int) x + getStringWidth(text) + (shadow ? 1 : 0);
-        }
-    }
-
-    /** Made without its constructor, which would set up every item's model again. */
-    private static class Items extends RenderItem {
-        Items() {
-            super(null, null, null);
-        }
-
-        @Override
-        public void renderItemAndEffectIntoGUI(EntityLivingBase holder, ItemStack stack, int x, int y) {
-            put(stack, x, y);
-        }
-
-        @Override
-        public void renderItemIntoGUI(ItemStack stack, int x, int y) {
-            put(stack, x, y);
-        }
-
-        private static void put(ItemStack stack, int x, int y) {
-            if (!stack.isEmpty() && Gl.recording()) {
-                float[] at = pose();
-                for (int i = 0; i < 3; i++) {
-                    at[12 + i] += at[i] * x + at[4 + i] * y;
-                }
-                Gl.mark(new Item(stack.copy(), null, at));
-            }
-        }
-
-        @Override
-        public void renderItem(ItemStack stack, TransformType display) {
-            if (!Gl.recording()) {
-                super.renderItem(stack, display);
-            } else if (!stack.isEmpty() && !flat) {
-                Gl.mark(new Item(stack.copy(), display, pose()));
-            }
-        }
-    }
-
-    static void install(Minecraft minecraft) throws ReflectiveOperationException {
-        for (String field : new String[] {"fontRenderer", "standardGalacticFontRenderer"}) {
-            boolean usual = field.equals("fontRenderer");
-            Font font = new Font(minecraft, new ResourceLocation(usual ? "textures/font/ascii.png" : "textures/font/ascii_sga.png"));
-            font.onResourceManagerReload(minecraft.getResourceManager());
-            if (usual) {
-                minecraft.fontRenderer = font;
-                minecraft.renderManager.textRenderer = font;
-            }
-        }
-        Field unsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-        unsafe.setAccessible(true);
-        Items items = (Items) ((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(Items.class);
-        for (Field f : RenderItem.class.getDeclaredFields()) {
-            if (!Modifier.isStatic(f.getModifiers())) {
-                f.setAccessible(true);
-                f.set(items, f.get(minecraft.renderItem));
-            }
-        }
-        minecraft.renderItem = items;
-    }
-
-    // --- pictures ---
-
-    private static final Map<Integer, ResourceLocation> TEXTURES = new HashMap<>();
-    private static final Map<Integer, int[]> SIZES = new HashMap<>();
-    private static TextureAtlasSprite[] cells;
-    private static int across;
-    private static int down;
-    private static final int CELL = 8;
-
-    /** Which picture has this number for OpenGL; null for one made by code. */
-    private static ResourceLocation texture(int id) {
-        ResourceLocation known = TEXTURES.get(id);
-        if (known == null && !TEXTURES.containsKey(id)) {
-            Minecraft.getMinecraft().renderEngine.mapTextureObjects.forEach((name, texture) -> TEXTURES.put(texture.getGlTextureId(), name));
-            known = TEXTURES.get(id);
-            if (known == null && id != 0) {
-                TEXTURES.put(id, null); // shortcut: a picture made by code (a map, a skin) is not shown, until it is sent along
-            }
-        }
-        return known;
-    }
-
-    private static int[] size(int id) {
-        return SIZES.computeIfAbsent(id, k -> {
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, id);
-            return new int[] {Math.max(1, GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH)),
-                Math.max(1, GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT))};
-        });
-    }
-
-    /** A face's sprite; one whose maker left it out is found by where the face's corners are in the atlas. */
-    static TextureAtlasSprite sprite(net.minecraft.client.renderer.block.model.BakedQuad quad) {
-        if (quad.getSprite() != null) {
-            return quad.getSprite();
-        }
-        int size = quad.getFormat().getIntegerSize();
-        int at = quad.getFormat().getUvOffsetById(0) / 4;
-        float u = 0;
-        float v = 0;
-        for (int i = 0; i < 4; i++) {
-            u += Float.intBitsToFloat(quad.getVertexData()[i * size + at]) / 4;
-            v += Float.intBitsToFloat(quad.getVertexData()[i * size + at + 1]) / 4;
-        }
-        var all = Minecraft.getMinecraft().getTextureMapBlocks();
-        TextureAtlasSprite found = sprite(u, v);
-        return found == null ? all.getMissingSprite() : found;
-    }
-
-    /** The sprite of the blocks' atlas at a point of it. */
-    private static TextureAtlasSprite sprite(float u, float v) {
-        TextureAtlasSprite any = Minecraft.getMinecraft().getTextureMapBlocks().getMissingSprite();
-        int[] size = {Math.round(any.getIconWidth() / (any.getMaxU() - any.getMinU())), Math.round(any.getIconHeight() / (any.getMaxV() - any.getMinV()))};
-        if (cells == null) {
-            across = size[0] / CELL + 1;
-            down = size[1] / CELL + 1;
-            cells = new TextureAtlasSprite[across * down];
-            for (TextureAtlasSprite sprite : Minecraft.getMinecraft().getTextureMapBlocks().mapUploadedSprites.values()) {
-                for (int y = sprite.getOriginY() / CELL; y * CELL < sprite.getOriginY() + sprite.getIconHeight() && y < down; y++) {
-                    for (int x = sprite.getOriginX() / CELL; x * CELL < sprite.getOriginX() + sprite.getIconWidth() && x < across; x++) {
-                        cells[y * across + x] = sprite;
-                    }
-                }
-            }
-        }
-        int x = (int) (u * size[0]) / CELL;
-        int y = (int) (v * size[1]) / CELL;
-        return x < 0 || y < 0 || x >= across || y >= down ? null : cells[y * across + x];
-    }
-
-    /** A texture's name as Horizon has it: this game's own Minecraft pictures are kept apart from 26.3's. */
-    private static String named(ResourceLocation texture) {
-        String path = texture.getPath();
-        path = path.startsWith("textures/") ? path.substring("textures/".length()) : path;
-        path = path.endsWith(".png") ? path.substring(0, path.length() - 4) : path;
-        return Names.vanilla(texture) ? Export.namespace() + ":copperbrew/1.12.2/minecraft/" + path : texture.getNamespace() + ":" + path;
-    }
-
-    static final String WHITE = "block/copperbrew/1.12.2/white";
+    static boolean flat;
 
     private static int argb(float[] v, int corner) {
         int out = 0;
@@ -213,47 +61,6 @@ final class Drawing {
             out = out << 8 | Math.max(0, Math.min(255, Math.round(v[corner * Gl.SIZE + i] * 255)));
         }
         return out;
-    }
-
-    /** The faces' picture and its corners' places in it, 0 to 1; what is not a picture of its own is white. */
-    private static final class Picture {
-        String name;
-        TextureAtlasSprite sprite;
-        final float[] uv = new float[32];
-
-        boolean read(int count, float[] v, int texture) {
-            ResourceLocation from = texture == 0 ? null : texture(texture);
-            sprite = null;
-            if (texture == 0) {
-                name = Export.namespace() + ":" + WHITE;
-                Arrays.fill(uv, 0.5f);
-                return true;
-            }
-            if (from == null) {
-                return false;
-            }
-            float u = 0;
-            float w = 0;
-            for (int i = 0; i < count; i++) {
-                float q = v[i * Gl.SIZE + 10] == 0 ? 1 : v[i * Gl.SIZE + 10];
-                u += uv[i * 2] = v[i * Gl.SIZE + 7] / q;
-                w += uv[i * 2 + 1] = v[i * Gl.SIZE + 8] / q;
-            }
-            if (!from.equals(TextureMap.LOCATION_BLOCKS_TEXTURE)) {
-                name = named(from);
-                return true;
-            }
-            sprite = sprite(u / count, w / count);
-            if (sprite == null) {
-                return false;
-            }
-            name = Models.name(sprite, "block");
-            for (int i = 0; i < count; i++) {
-                uv[i * 2] = (uv[i * 2] - sprite.getMinU()) / (sprite.getMaxU() - sprite.getMinU());
-                uv[i * 2 + 1] = (uv[i * 2 + 1] - sprite.getMinV()) / (sprite.getMaxV() - sprite.getMinV());
-            }
-            return true;
-        }
     }
 
     // --- in the world ---
@@ -270,7 +77,7 @@ final class Drawing {
         try {
             flat = false;
             Gl.record(draw, new Gl.Sink() {
-                private final Picture picture = new Picture();
+                private final Pictures.Picture picture = new Pictures.Picture();
 
                 @Override
                 public void mark(Object mark) {
@@ -306,10 +113,10 @@ final class Drawing {
     private static JsonObject item(Item item) {
         JsonObject op = new JsonObject();
         op.addProperty("t", "item");
-        op.addProperty("item", Names.shown(item.stack));
-        op.addProperty("count", item.stack.getCount());
-        op.addProperty("nbt", Names.write(item.stack).toString());
-        op.addProperty("display", item.display == null ? "fixed" : Models.place(item.display));
+        op.addProperty("item", item.id);
+        op.addProperty("count", item.count);
+        op.addProperty("nbt", item.nbt);
+        op.addProperty("display", item.display == null ? "fixed" : item.display);
         float[] m = item.pose;
         float[] scale = new float[3];
         for (int i = 0; i < 3; i++) {
@@ -358,7 +165,7 @@ final class Drawing {
         try {
             flat = true;
             Gl.record(draw, new Gl.Sink() {
-                private final Picture picture = new Picture();
+                private final Pictures.Picture picture = new Pictures.Picture();
                 private float[] triangle;
                 private int of;
                 private boolean clipped;
@@ -371,10 +178,10 @@ final class Drawing {
                     } else if (mark instanceof Item item) {
                         JsonObject op = new JsonObject();
                         op.addProperty("o", "item");
-                        op.addProperty("id", Names.shown(item.stack));
-                        op.addProperty("count", item.stack.getCount());
-                        if (item.stack.hasTagCompound() || item.stack.isItemDamaged()) {
-                            op.addProperty("stack", Names.write(item.stack).toString());
+                        op.addProperty("id", item.id);
+                        op.addProperty("count", item.count);
+                        if (item.nbt != null) {
+                            op.addProperty("stack", item.nbt);
                         }
                         placed(op, item.pose, 0, 0, "at");
                         ops.add(op);
@@ -476,7 +283,7 @@ final class Drawing {
                     if (top >>> 24 == 0 || !picture.read(4, v, texture)) {
                         return;
                     }
-                    int[] size = picture.sprite == null ? size(texture) : new int[] {picture.sprite.getIconWidth(), picture.sprite.getIconHeight()};
+                    int[] size = picture.sprite == null ? Pictures.size(texture) : new int[] {picture.sprite.getIconWidth(), picture.sprite.getIconHeight()};
                     float u0 = picture.uv[first * 2] * size[0];
                     float v0 = picture.uv[first * 2 + 1] * size[1];
                     JsonObject op = op(ops, "blit");
@@ -594,8 +401,7 @@ final class Drawing {
         GL11.glMatrixMode(GL11.GL_MODELVIEW);
         GL11.glPopMatrix();
         GL11.glPopAttrib();
-        net.minecraft.client.renderer.GlStateManager.bindTexture(0);
-        net.minecraft.client.renderer.GlStateManager.color(1, 1, 1, 1);
+        Pictures.reset();
     }
 
     /** Checks what needs no window: the turn out of a matrix and the text's marks. */

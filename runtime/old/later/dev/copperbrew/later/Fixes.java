@@ -42,6 +42,11 @@ public final class Fixes {
     /** The same for JSON. */
     public static String json(String type, String json, int from) {
         JsonElement value = JsonParser.parseString(json);
+        if (type.equals("BLOCK_NUMBER")) { // a block's number times 16 and its metadata, before 1.8 named them
+            value = BlockStateData.getTag(value.getAsInt()).convert(JsonOps.INSTANCE).getValue();
+            type = "BLOCK_STATE";
+            from = 1451;
+        }
         if (type.equals("BLOCK_STATE") && from < 1451) { // the upgrader does this one for whole chunks only
             @SuppressWarnings("unchecked")
             var now = (Dynamic<JsonElement>) BlockStateData.upgradeBlockStateTag(new Dynamic<>(JsonOps.INSTANCE, value));

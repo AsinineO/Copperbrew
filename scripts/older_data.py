@@ -71,18 +71,6 @@ def item_definitions(names):
             yield f"assets/{found[1]}/items/{found[2]}.json", {"model": {"type": "minecraft:model", "model": f"{found[1]}:item/{found[2]}"}}
 
 
-def model_textures(models):
-    """The textures models name outside the folders every model's texture is in now; before 1.19.3 any would do."""
-    found = set()
-    for model in models:
-        try:
-            textures = json.loads(model.decode("utf-8-sig")).get("textures", {})
-            found |= {t for t in textures.values() if isinstance(t, str) and not t.startswith("#")}
-        except (ValueError, AttributeError):
-            continue  # broken in the jar
-    return sorted(t for t in found if not plain(t).startswith(("block/", "item/")))
-
-
 def names(value):
     """Blocks, items, attributes and common tags under the names they have now."""
     if isinstance(value, dict):
@@ -247,6 +235,11 @@ def music(m):
 
 def biome(o):
     o = dict(o)
+    if "precipitation" in o:  # until 1.19.4
+        o["has_precipitation"] = o.pop("precipitation") != "none"
+    if "surface_builder" in o:  # until 1.18: its features are named and placed by rules of their own
+        o = {k: v for k, v in o.items() if k not in ("scale", "depth", "surface_builder", "starts", "player_spawn_friendly", "category")}
+        o["features"] = []  # shortcut: such a biome has none, until a mod's terrain of 1.16 or 1.17 is made in one
     if isinstance(o.get("carvers"), dict):
         found = [o["carvers"][k] for k in ("air", "liquid") if o["carvers"].get(k)]
         o["carvers"] = found[0] if len(found) == 1 else [c for f in found for c in ([f] if isinstance(f, str) else f)]
@@ -361,5 +354,6 @@ if __name__ == "__main__":
                 {"enchantments": "minecraft:silk_touch", "levels": {"min": 1}}]}}}]}]})
     assert numbers({"a": {"type": "minecraft:uniform", "value": {"min_inclusive": 1}}}) == {"a": {"type": "minecraft:uniform", "min_inclusive": 1}}
     assert dict(item_definitions(["assets/a/models/item/b.json"])) == {"assets/a/items/b.json": {"model": {"type": "minecraft:model", "model": "a:item/b"}}}
-    assert model_textures([b'{"textures": {"a": "m:blocks/x", "b": "m:block/y", "c": "#a"}}', b"{"]) == ["m:blocks/x"]
+    assert biome({"precipitation": "none", "surface_builder": "a:b", "depth": 0.1, "features": [["a:c"]], "carvers": {}}) == \
+        {"has_precipitation": False, "features": [], "carvers": [], "effects": {}}
     print("ok")

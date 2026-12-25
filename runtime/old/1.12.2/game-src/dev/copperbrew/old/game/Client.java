@@ -66,7 +66,7 @@ public final class Client {
     static void install(Minecraft minecraft) throws ReflectiveOperationException {
         Client.minecraft = minecraft;
         Drawing.check();
-        Drawing.install(minecraft);
+        Pictures.install(minecraft);
         minecraft.gameSettings.guiScale = 1;
         minecraft.gameSettings.renderDistanceChunks = 2;
         minecraft.gameSettings.pauseOnLostFocus = false;
@@ -206,7 +206,7 @@ public final class Client {
     // --- the world as the client sees it ---
 
     private static final class Chunks extends ChunkProviderClient {
-        private final Map<Long, Seen> chunks = new HashMap<>();
+        private final Map<Long, Chunk> chunks = new HashMap<>();
         private final World world;
 
         Chunks(World world) {
@@ -221,7 +221,14 @@ public final class Client {
 
         @Override
         public Chunk provideChunk(int x, int z) {
-            return chunks.computeIfAbsent(net.minecraft.util.math.ChunkPos.asLong(x, z) * 0x9E3779B97F4A7C15L, k -> new Seen(world, x, z));
+            long key = net.minecraft.util.math.ChunkPos.asLong(x, z) * 0x9E3779B97F4A7C15L;
+            Chunk chunk = chunks.get(key);
+            if (chunk == null) {
+                chunk = new Seen(world, x, z);
+                chunks.put(key, chunk);
+                MinecraftForge.EVENT_BUS.post(new net.minecraftforge.event.world.ChunkEvent.Load(chunk));
+            }
+            return chunk;
         }
 
         @Override
@@ -425,7 +432,7 @@ public final class Client {
 
     private static JsonObject drawn(BlockPos pos, JsonElement ops) {
         JsonObject one = new JsonObject();
-        one.add("pos", Bridge.array(pos));
+        one.add("pos", Ops.array(pos));
         one.add("ops", ops);
         return one;
     }
@@ -471,7 +478,7 @@ public final class Client {
     }
 
     private static void quad(Faces faces, BakedQuad quad, IBlockState state, BlockPos pos) {
-        TextureAtlasSprite sprite = Drawing.sprite(quad);
+        TextureAtlasSprite sprite = Pictures.sprite(quad);
         int[] data = quad.getVertexData();
         int size = quad.getFormat().getIntegerSize();
         int uv = quad.getFormat().getUvOffsetById(0) / 4;
@@ -484,7 +491,7 @@ public final class Client {
             corners[i * 5 + 4] = (Float.intBitsToFloat(data[i * size + uv + 1]) - sprite.getMinV()) / (sprite.getMaxV() - sprite.getMinV());
         }
         int tint = quad.hasTintIndex() ? minecraft.getBlockColors().colorMultiplier(state, minecraft.world, pos, quad.getTintIndex()) : -1;
-        faces.add(Models.name(sprite, "block"), 4, corners, tint | 0xFF000000, false);
+        faces.add(Sprites.name(sprite, "block"), 4, corners, tint | 0xFF000000, false);
     }
 
     /** What a mod's creature looks like now, around its feet; null when its renderer draws nothing. The calling thread is the server's. */
@@ -594,7 +601,7 @@ public final class Client {
             try {
                 sound.createAccessor(minecraft.getSoundHandler());
                 boolean near = sound.getAttenuationType() == net.minecraft.client.audio.ISound.AttenuationType.NONE;
-                Bridge.sound(server().name, sound.getSoundLocation().toString(), sound.getCategory(), near ? minecraft.player.posX : sound.getXPosF(),
+                Bridge.sound(server().name, sound.getSoundLocation().toString(), sound.getCategory().getName(), near ? minecraft.player.posX : sound.getXPosF(),
                         near ? minecraft.player.posY : sound.getYPosF(), near ? minecraft.player.posZ : sound.getZPosF(), sound.getVolume(), sound.getPitch());
             } catch (RuntimeException e) {
                 Bridge.once("the sound " + sound.getSoundLocation(), e);
@@ -616,7 +623,7 @@ public final class Client {
             }
             JsonObject o = new JsonObject();
             o.addProperty("name", key.getKeyDescription());
-            o.addProperty("key", name(key.getKeyCodeDefault()));
+            o.addProperty("key", Input.name(key.getKeyCodeDefault()));
             o.addProperty("modifiers", switch (key.getKeyModifierDefault().name()) {
                 case "SHIFT" -> 1;
                 case "CONTROL" -> 2;
@@ -627,18 +634,6 @@ public final class Client {
             out.add(o);
         }
         return out;
-    }
-
-    private static String name(int code) {
-        if (code < 0) {
-            return "key.mouse." + new String[] {"left", "right", "middle"}[Math.min(2, code + 100)];
-        }
-        for (var known : KEYS.entrySet()) {
-            if (known.getValue() == code) {
-                return "key.keyboard." + known.getKey();
-            }
-        }
-        return code == 0 ? "key.keyboard.unknown" : "key.keyboard." + Keyboard.getKeyName(code).toLowerCase(java.util.Locale.ROOT);
     }
 
     /** What Horizon says of the keys: {@code {"down": [names], "clicks": {name: times}}}. */
@@ -664,139 +659,11 @@ public final class Client {
                 return false;
             }
             try {
-                input(screen, request);
+                Input.put(minecraft, screen, request);
             } catch (RuntimeException | LinkageError | java.io.IOException e) {
                 Bridge.problem(e);
             }
             return true;
         });
-    }
-
-    private static double number(JsonObject o, String key) {
-        return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsDouble() : 0;
-    }
-
-    /** The key pressed whose letter is still to come: this game hears both at once. */
-    private static int letter;
-
-    private static void input(GuiScreen screen, JsonObject request) throws ReflectiveOperationException, java.io.IOException {
-        String kind = request.get("input").getAsString();
-        int mods = (int) number(request, "mods");
-        ByteBuffer down = (ByteBuffer) field(Keyboard.class, "keyDownBuffer").get(null);
-        down.put(Keyboard.KEY_LSHIFT, (byte) ((mods & 3) != 0 ? 1 : 0));
-        down.put(Keyboard.KEY_LCONTROL, (byte) ((mods & 192) != 0 ? 1 : 0));
-        down.put(Keyboard.KEY_LMENU, (byte) ((mods & 768) != 0 ? 1 : 0));
-        int button = (int) number(request, "button");
-        switch (kind) {
-            case "press":
-                mouse(screen, request, button, true, 0);
-                break;
-            case "release":
-                mouse(screen, request, button, false, 0);
-                break;
-            case "drag":
-            case "move":
-                mouse(screen, request, -1, false, 0);
-                break;
-            case "scroll":
-                mouse(screen, request, -1, false, (int) Math.round(number(request, "dy") * 120));
-                break;
-            case "key": {
-                int key = key(request.get("name").getAsString());
-                String name = Keyboard.getKeyName(key);
-                boolean writes = (mods & (192 | 768)) == 0 && request.get("name").getAsString().matches("key\\.keyboard\\.(.|space|comma|period|slash|semicolon|apostrophe|minus|equal|backslash|grave\\.accent|left\\.bracket|right\\.bracket|keypad\\.(\\d|decimal|add|subtract|multiply|divide))");
-                down.put(key, (byte) 1);
-                letter = key;
-                if (!writes) {
-                    char typed = key == Keyboard.KEY_ESCAPE ? 27 : key == Keyboard.KEY_BACK ? 8 : key == Keyboard.KEY_RETURN || key == Keyboard.KEY_NUMPADENTER ? 13
-                            : key == Keyboard.KEY_TAB ? 9 : (mods & 192) != 0 && name != null && name.length() == 1 ? (char) (name.charAt(0) & 31) : 0;
-                    keyboard(screen, key, typed, true);
-                }
-                break;
-            }
-            case "char":
-                keyboard(screen, letter, (char) number(request, "codepoint"), true);
-                letter = 0;
-                break;
-            case "key_release": {
-                int key = key(request.get("name").getAsString());
-                down.put(key, (byte) 0);
-                keyboard(screen, key, (char) 0, false);
-                break;
-            }
-            case "close":
-                minecraft.player.closeScreen();
-                break;
-            default:
-        }
-    }
-
-    private static Field field(Class<?> of, String name) throws ReflectiveOperationException {
-        Field f = of.getDeclaredField(name);
-        f.setAccessible(true);
-        return f;
-    }
-
-    private static void mouse(GuiScreen screen, JsonObject request, int button, boolean pressed, int wheel) throws ReflectiveOperationException, java.io.IOException {
-        int x = (int) number(request, "x");
-        int y = minecraft.displayHeight - 1 - (int) number(request, "y");
-        for (String at : new String[] {"x", "event_x"}) {
-            field(Mouse.class, at).setInt(null, x);
-        }
-        for (String at : new String[] {"y", "event_y"}) {
-            field(Mouse.class, at).setInt(null, y);
-        }
-        field(Mouse.class, "eventButton").setInt(null, button);
-        field(Mouse.class, "eventState").setBoolean(null, pressed);
-        field(Mouse.class, "event_dwheel").setInt(null, wheel);
-        field(Mouse.class, "event_nanos").setLong(null, System.nanoTime());
-        ByteBuffer buttons = (ByteBuffer) field(Mouse.class, "buttons").get(null);
-        if (button >= 0 && button < buttons.capacity()) {
-            buttons.put(button, (byte) (pressed ? 1 : 0));
-        }
-        if (!MinecraftForge.EVENT_BUS.post(new net.minecraftforge.client.event.GuiScreenEvent.MouseInputEvent.Pre(screen))) {
-            screen.handleMouseInput();
-            if (screen == minecraft.currentScreen) {
-                MinecraftForge.EVENT_BUS.post(new net.minecraftforge.client.event.GuiScreenEvent.MouseInputEvent.Post(screen));
-            }
-        }
-    }
-
-    private static void keyboard(GuiScreen screen, int key, char typed, boolean pressed) throws ReflectiveOperationException, java.io.IOException {
-        Object event = field(Keyboard.class, "current_event").get(null);
-        field(event.getClass(), "key").setInt(event, key);
-        field(event.getClass(), "character").setInt(event, typed);
-        field(event.getClass(), "state").setBoolean(event, pressed);
-        field(event.getClass(), "repeat").setBoolean(event, false);
-        if (!MinecraftForge.EVENT_BUS.post(new net.minecraftforge.client.event.GuiScreenEvent.KeyboardInputEvent.Pre(screen))) {
-            screen.handleKeyboardInput();
-            if (screen == minecraft.currentScreen) {
-                MinecraftForge.EVENT_BUS.post(new net.minecraftforge.client.event.GuiScreenEvent.KeyboardInputEvent.Post(screen));
-            }
-        }
-    }
-
-    private static final Map<String, Integer> KEYS = new HashMap<>();
-
-    static {
-        Object[][] named = {{"escape", Keyboard.KEY_ESCAPE}, {"enter", Keyboard.KEY_RETURN}, {"backspace", Keyboard.KEY_BACK}, {"left.shift", Keyboard.KEY_LSHIFT},
-            {"right.shift", Keyboard.KEY_RSHIFT}, {"left.control", Keyboard.KEY_LCONTROL}, {"right.control", Keyboard.KEY_RCONTROL}, {"left.alt", Keyboard.KEY_LMENU},
-            {"right.alt", Keyboard.KEY_RMENU}, {"page.up", Keyboard.KEY_PRIOR}, {"page.down", Keyboard.KEY_NEXT}, {"equal", Keyboard.KEY_EQUALS},
-            {"left.bracket", Keyboard.KEY_LBRACKET}, {"right.bracket", Keyboard.KEY_RBRACKET}, {"grave.accent", Keyboard.KEY_GRAVE}, {"caps.lock", Keyboard.KEY_CAPITAL},
-            {"keypad.enter", Keyboard.KEY_NUMPADENTER}, {"keypad.add", Keyboard.KEY_ADD}, {"keypad.subtract", Keyboard.KEY_SUBTRACT},
-            {"keypad.multiply", Keyboard.KEY_MULTIPLY}, {"keypad.divide", Keyboard.KEY_DIVIDE}, {"keypad.decimal", Keyboard.KEY_DECIMAL}};
-        for (Object[] one : named) {
-            KEYS.put((String) one[0], (Integer) one[1]);
-        }
-        for (int i = 0; i < 10; i++) {
-            KEYS.put("keypad." + i, Keyboard.getKeyIndex("NUMPAD" + i));
-        }
-    }
-
-    /** A key as Horizon names it, by this game's number. */
-    static int key(String name) {
-        String plain = name.startsWith("key.keyboard.") ? name.substring("key.keyboard.".length()) : name;
-        Integer known = KEYS.get(plain);
-        return known != null ? known : Keyboard.getKeyIndex(plain.toUpperCase(java.util.Locale.ROOT));
     }
 }

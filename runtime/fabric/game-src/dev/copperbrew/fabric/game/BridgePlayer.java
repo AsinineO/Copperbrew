@@ -241,7 +241,7 @@ public class BridgePlayer extends ServerPlayer {
         }
         try {
             var stack = net.minecraft.world.item.ItemStack.CODEC.parse(ops(), net.minecraft.nbt.TagParser.parseCompoundFully(snbt)).result();
-            if (stack.isPresent()) {
+            if (stack.isPresent() && !stack.get().isEmpty()) { // 1.16 reads an item it does not know as air
                 return stack.get();
             }
         } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
