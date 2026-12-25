@@ -28,6 +28,7 @@ net\.minecraft\.core\.Holder<net\.minecraft\.world\.level\.gameevent\.GameEvent>
 net\.minecraft\.network\.protocol\.common\. => net.minecraft.network.protocol.game.
 \bpacket\.type\(\) => packet.getClass().getSimpleName()
 [BridgeClient.java]
+^        set\(net\.minecraft\.client\.multiplayer\.ClientCommonPacketListenerImpl.*\n =>
 ^        this\.listener = .*; => \g<0>\n        set(ClientPacketListener.class, listener, "connection", new Payload.Wire(net.minecraft.network.protocol.PacketFlow.CLIENTBOUND, listener));
 custom\.payload\(\) => Payload.of(custom)
 new ServerboundCustomPayloadPacket\(payload\) => payload.toServer()
@@ -159,3 +160,19 @@ createOfflinePlayerUUID\("Player"\) => createOfflinePlayerUUID("Player").toStrin
 \bModLoader\.hasErrors\(\) => !ModLoader.isLoadingStateValid()
 \bModLoader\.getLoadingIssues\(\) => ModLoader.get().getWarnings()
 "neoforge-2" => "forge-1"
+[BridgeItems.java]
+\bitem\.getUseDuration\(stack, null\) => item.getUseDuration(stack)
+method\.getName\(\) => Names.of(method)
+return item\.components\(\)\.has\(.*\); => return item.isEdible();
+stack\.has\(net\.minecraft\.core\.component\.DataComponents\.TOOL\) => stack.isDamageableItem()
+^        held\.hurtEnemy\(living, player\); =>         int worn = held.getDamageValue();\n        held.hurtEnemy(living, player);\n        if (!held.isEmpty()) {\n            held.setDamageValue(worn); // Horizon wears it\n        }
+[BridgeConnection.java]
+cooldown\.item\(\) => cooldown.getItem()
+cooldown\.duration\(\) => cooldown.getDuration()
+[OldConditions.java]
+import net\.minecraftforge\.common\.conditions\.ICondition; => import net.minecraftforge.common.crafting.conditions.ICondition;
+import com\.mojang\.serialization\.JsonOps;\n =>
+put holds => private static boolean holds(com.google.gson.JsonArray conditions) {\n        return net.minecraftforge.common.crafting.CraftingHelper.processConditions(conditions, ICondition.IContext.EMPTY);\n    }
+[BridgeAdvancements.java]
+\bAdvancementHolder\b => Advancement
+advancement\.id\(\) => advancement.getId()

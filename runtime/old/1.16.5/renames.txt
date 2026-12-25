@@ -346,3 +346,8 @@ getBiome\(pos\)\.value\(\) => getBiome(pos)
 real\.getType\(\)\.create\(real\.getBlockPos\(\)\.immutable\(\), real\.getBlockState\(\)\) => real.getType().create()
 copy\.setLevel\(this\) => copy.setLevelAndPosition(this, real.getBlockPos().immutable())
 copy\.load\(tag\) => copy.load(copy.getBlockState(), tag)
+[OldConditions.java]
+import net\.minecraftforge\.common\.crafting\.conditions\.ICondition;\n =>
+, ICondition\.IContext\.EMPTY =>
+name -> name\.getPath\(\)\.endsWith\("\.json"\)\)\.keySet\(\) => name -> name.endsWith(".json"))
+data\.getResource\(id\)\.get\(\)\.open\(\) => data.getResource(id).getInputStream()

@@ -536,9 +536,30 @@ public class BridgeLevel extends ServerLevel {
                 blockEntities.put(key, entity);
                 blockEntityDimension.put(key, dimension().identifier().toString());
                 touchedSet().add(key);
+                try {
+                    entity.clearRemoved(); // as a chunk does with each it is given
+                } catch (RuntimeException | LinkageError e) {
+                    System.err.println("Copperbrew: block entity at " + key.toShortString() + " not set up: " + e);
+                }
             }
         }
         return entity;
+    }
+
+    /** The loaders' {@code BlockEntity.onLoad}: told once, before its first tick, when what is around it can be asked about. */
+    private static final java.lang.reflect.Method ON_LOAD = java.util.Arrays.stream(BlockEntity.class.getMethods())
+            .filter(m -> m.getName().equals("onLoad") && m.getParameterCount() == 0).findFirst().orElse(null);
+    private static final java.util.Set<BlockEntity> TOLD_LOADED = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
+    private static void tellLoaded(BlockEntity entity) {
+        if (ON_LOAD != null && TOLD_LOADED.add(entity)) {
+            try {
+                ON_LOAD.invoke(entity);
+            } catch (ReflectiveOperationException | LinkageError e) {
+                Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
+                System.err.println("Copperbrew: " + entity.getClass().getName() + ".onLoad failed: " + cause);
+            }
+        }
     }
 
     private static boolean isVanilla(BlockEntity entity) {
@@ -686,6 +707,7 @@ public class BridgeLevel extends ServerLevel {
             if (!(state.getBlock() instanceof EntityBlock block)) {
                 continue;
             }
+            tellLoaded(entity);
             draw(pos, entity, players, drawn);
             try {
                 @SuppressWarnings("unchecked")

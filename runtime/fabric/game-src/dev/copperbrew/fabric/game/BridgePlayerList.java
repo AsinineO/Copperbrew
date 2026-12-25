@@ -102,7 +102,8 @@ public class BridgePlayerList extends DedicatedPlayerList {
             try {
                 // Empty: no criteria listened for, nothing earned (Horizon keeps the real ones). Its
                 // collections are made empty and its player set, so mods' triggers find nothing to do.
-                PlayerAdvancements record = Allocate.instance(PlayerAdvancements.class);
+                BridgeAdvancements record = Allocate.instance(BridgeAdvancements.class);
+                record.owner = (BridgePlayer) player;
                 for (java.lang.reflect.Field f : PlayerAdvancements.class.getDeclaredFields()) {
                     if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
                         continue;
@@ -112,6 +113,7 @@ public class BridgePlayerList extends DedicatedPlayerList {
                             : type == java.util.Set.class ? new java.util.HashSet<>()
                             : type == java.util.List.class ? new java.util.ArrayList<>()
                             : type == ServerPlayer.class ? player
+                            : type == net.minecraft.server.players.PlayerList.class ? this
                             : null;
                     if (value != null) {
                         f.setAccessible(true);

@@ -197,6 +197,8 @@ def exported(export):
         one["json"] = names(ingredient(one["json"]))
         rest = {k: v for k, v in one["json"].items() if k != "neoforge:ingredient_type"}
         one["key"] = one["kind"] + "|" + json.dumps(rest, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    for kind in ("blocks", "items"):  # the vanilla blocks they look, sound and behave like
+        export[kind] = names(export.get(kind, []))
     return export
 
 

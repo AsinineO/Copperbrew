@@ -42,6 +42,10 @@ public class BridgePlayer extends ServerPlayer {
         }
     }
 
+    Bridge bridge() {
+        return bridge;
+    }
+
     static BridgePlayer create(Bridge bridge, BridgeServer server, BridgeLevel level, UUID uuid, String name) {
         return new BridgePlayer(bridge, server, level, uuid, name);
     }
@@ -354,6 +358,29 @@ public class BridgePlayer extends ServerPlayer {
                         .ifPresent(effect -> active.put(effect, new net.minecraft.world.effect.MobEffectInstance(effect, a.get(1).getAsInt(),
                                 a.get(2).getAsInt(), a.get(3).getAsBoolean(), a.get(4).getAsBoolean(), a.get(5).getAsBoolean())));
             }
+        }
+    }
+
+    /** The held item is in use with {@code left} ticks to go, as Horizon counts them. */
+    void using(int left) {
+        if (!isUsingItem()) {
+            startUsingItem(getUsedItemHand());
+        }
+        useItem = getItemInHand(getUsedItemHand());
+        useItemRemaining = left;
+    }
+
+    /** After an item's action: a push its code gave the player (a leap, a launch) goes to Horizon's. */
+    void reportMotion(Vec3 before) {
+        Vec3 now = getDeltaMovement();
+        if (!now.equals(before)) {
+            bridge.toPlayer(this, "motion", o -> {
+                var to = new com.google.gson.JsonArray();
+                to.add(now.x);
+                to.add(now.y);
+                to.add(now.z);
+                o.add("to", to);
+            });
         }
     }
 

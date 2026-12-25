@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory() as folder:
     horizon_pack.write_json(out / "data/minecraft/recipe/off.json", {"neoforge:conditions": [{"type": "neoforge:false"}]})
     horizon_pack.write_json(out / "data/minecraft/tags/block/logs.json", {})
     layouts = {"biome_layouts": {"minecraft:nether": {"biomes": []}}}
-    assert horizon_pack.vanilla_changes(layouts, [first, second], out) == 2
+    assert horizon_pack.vanilla_changes(layouts, [first, second], out) == 3
     pack = out / "data/copperbrew_bridge/datapacks/vanilla_changes"
     assert json.loads((pack / changed).read_text()) == {"from": "b"}
     assert (pack / "data/minecraft/dimension/the_nether.json").is_file() and (pack / "pack.mcmeta").is_file()

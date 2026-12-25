@@ -209,7 +209,8 @@ fn start_groups(config: &Value) {
             link: Mutex::new(start(&entry["command"], dir, g)),
             helpers: (0..helpers)
                 .map(|_| {
-                    let link = start(&helper, dir, g);
+                    // With many loaders most have no part in most worlds' generation: theirs start when asked.
+                    let link = if listed.len() > 2 { None } else { start(&helper, dir, g) };
                     Helper {
                         state: AtomicU8::new(if link.is_some() { HELPER_RUNNING } else { HELPER_STOPPED }),
                         slot: Mutex::new((link, 0)),
@@ -1657,6 +1658,21 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
                 }
                 continue;
             }
+            "motion" => {
+                let to = &item["to"];
+                player.set_velocity(host, [0, 1, 2].map(|i| to[i].as_f64().unwrap_or(0.0)));
+                continue;
+            }
+            "advancement" => {
+                let line = format!("advancement {} @s only {} {}", item["what"].as_str().unwrap_or("grant"),
+                    item["id"].as_str().unwrap_or_default(), item["criterion"].as_str().unwrap_or_default());
+                player.entity().run_command(host, &line, mod_api::PermissionLevel::Owners);
+                continue;
+            }
+            "cooldown" => {
+                player.set_item_cooldown(host, item["group"].as_str().unwrap_or_default(), int(&item["ticks"]));
+                continue;
+            }
             "effect" => {
                 let Some(id) = item["id"].as_str().and_then(|id| host.effect_key(id)) else { continue };
                 if item["gone"].as_bool() == Some(true) {
@@ -2156,6 +2172,206 @@ impl ItemPart for Placer {
     }
 }
 
+/// An item with code of its own (`item_actions` in the export): each of its actions runs in
+/// Copperbrew, on the player's own copy of the held stack; what it did to the stack comes back as
+/// an inventory change. Its client side is not asked: Horizon guesses as for a plain item.
+struct Acting {
+    id: String,
+    actions: std::collections::HashSet<String>,
+    duration: i32,
+    animation: Option<mod_api::UseAnimation>,
+}
+
+/// The item whose use the mods' code did not begin, which Horizon must not begin either.
+static NOT_BEGUN: Mutex<Option<String>> = Mutex::new(None);
+
+fn off_hand(hand: mod_api::client::first_person::Hand) -> &'static str {
+    if matches!(hand, mod_api::client::first_person::Hand::Off) { "off" } else { "main" }
+}
+
+/// Runs an action of the item `player` holds in Copperbrew.
+fn act(host: &mut dyn ServerHost, player: PlayerRef, id: &str, action: &str, mut request: Value) -> Option<Value> {
+    let dimension = player_dimension(host, player);
+    request["op"] = json!("item");
+    request["action"] = json!(action);
+    request["item"] = json!(id);
+    request["dim"] = json!(dimension);
+    request["player"] = player_json(host, player);
+    request["motion"] = json!(player.entity().velocity(host));
+    request["entities"] = json!(creatures::near(host, &dimension, &[player]));
+    // The item's own mods run it, whatever the dimension is of.
+    let answer = call_group(host, &dimension, owner(id).unwrap_or(0), &request)?;
+    creatures::apply_entity_changes(host, &answer);
+    Some(answer)
+}
+
+impl Acting {
+    fn does(&self, action: &str) -> bool {
+        self.actions.contains(action)
+    }
+
+    fn on_block(&self, host: &mut dyn ServerHost, player: u128, action: &str, place: Value) -> Option<InteractionResult> {
+        let player = host.player(player)?;
+        interaction_result(&act(host, player, &self.id, action, place)?)
+    }
+
+    /// An action of an item in use, by the player using it.
+    fn in_use(&self, host: mod_api::HostSide<'_>, entity: Option<i32>, action: &str, left: i32) {
+        let mod_api::HostSide::Server(host) = host else { return };
+        if !self.does(action) {
+            return;
+        }
+        if let Some(player) = user(host, entity) {
+            let hand = mod_api::LivingRef::new(player.entity()).used_item_hand(host).map_or("main", off_hand);
+            act(host, player, &self.id, action, json!({ "left": left, "hand": hand }));
+        }
+    }
+}
+
+/// The player whose item use a hook tells of.
+fn user(host: &dyn ServerHost, entity: Option<i32>) -> Option<PlayerRef> {
+    match entity {
+        Some(id) => creatures::dimensions().into_iter().find_map(|dimension| {
+            host.level(dimension)?.online_players(host)?.into_iter().find(|p| i64::from(p.entity().id()) == i64::from(id))
+        }),
+        None => host.players().acting_player(),
+    }
+}
+
+#[mod_api::horizon_part]
+impl ItemPart for Acting {
+    fn on_item_use_first(&self, host: &mut dyn ServerHost, event: &mut mod_api::OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
+        if !self.does("use_first") {
+            return None;
+        }
+        let click = event.click;
+        self.on_block(host, click.player, "use_first", json!({
+            "pos": click.pos, "hit": click.hit.point, "face": click.hit.face, "inside": click.hit.inside, "hand": off_hand(click.hand),
+        }))
+    }
+
+    fn use_on(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::UseOnEvent<'_>) -> Option<InteractionResult> {
+        let mod_api::HostSide::Server(host) = host else { return None };
+        if !self.does("use_on") {
+            return None;
+        }
+        self.on_block(host, event.player, "use_on", json!({
+            "pos": event.pos, "hit": event.hit.point, "face": event.hit.face, "inside": event.hit.inside, "hand": off_hand(event.hand),
+        }))
+    }
+
+    fn use_item(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::UseItemEvent<'_>) -> Option<InteractionResult> {
+        let mod_api::HostSide::Server(host) = host else { return None };
+        if !self.does("use") {
+            return None;
+        }
+        let player = host.player(event.player)?;
+        let answer = act(host, player, &self.id, "use", json!({ "hand": off_hand(event.hand) }))?;
+        let begun = answer["using"].as_bool() == Some(true);
+        if let Ok(mut not_begun) = NOT_BEGUN.lock() {
+            *not_begun = (!begun).then(|| self.id.clone());
+        }
+        // Held in use: Horizon goes on to its own use over time, counting the ticks.
+        if begun { Some(InteractionResult::Pass) } else { interaction_result(&answer) }
+    }
+
+    fn use_duration(&self, _host: &dyn mod_api::Host, event: &mut mod_api::UseDurationEvent<'_>) {
+        if self.duration > 0 {
+            event.duration = self.duration;
+        }
+    }
+
+    fn use_animation(&self, _host: &dyn ClientHost, event: &mut mod_api::UseAnimationEvent<'_>) {
+        if let Some(animation) = self.animation {
+            *event.animation = animation;
+        }
+    }
+
+    fn on_use_tick(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::OnUseTickEvent<'_>) {
+        self.in_use(host, event.entity, "tick", event.remaining);
+    }
+
+    fn release_using(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::ReleaseUsingEvent<'_>) {
+        self.in_use(host, event.entity, "release", event.time_left);
+    }
+
+    fn item_interact_mob(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::ItemInteractMobEvent<'_>) -> Option<InteractionResult> {
+        let mod_api::HostSide::Server(host) = host else { return None };
+        if !self.does("entity") {
+            return None;
+        }
+        let player = host.players().acting_player()?;
+        let answer = item_on_entity(host, player, &self.id, event.entity, "item_entity", off_hand(event.hand))?;
+        interaction_result(&answer)
+    }
+
+    fn hurt_enemy(&self, host: &mut dyn ServerHost, event: &mut mod_api::HurtEnemyEvent<'_>) {
+        if !self.does("hurt") {
+            return;
+        }
+        if let Some(player) = host.players().acting_player() {
+            item_on_entity(host, player, &self.id, event.entity as i32, "item_hurt", "main");
+        }
+    }
+}
+
+/// The held item's own code on a creature of Horizon's or a mod's: used on it, or after hitting it.
+fn item_on_entity(host: &mut dyn ServerHost, player: PlayerRef, item: &str, id: i32, kind: &str, hand: &str) -> Option<Value> {
+    let dimension = player_dimension(host, player);
+    let request = json!({
+        "op": "click", "kind": kind, "hand": hand, "dim": dimension, "item": item,
+        "player": player_json(host, player), "entity": entity_json(host, id)?,
+    });
+    let answer = call_group(host, &dimension, owner(item).unwrap_or(0), &request)?;
+    creatures::apply_entity_changes(host, &answer);
+    Some(answer)
+}
+
+/// The items with code of their own and what each does.
+fn register_actions(r: &mut dyn Registrar, config: &Value) {
+    for (id, told) in config["item_actions"].as_object().into_iter().flatten() {
+        let actions: std::collections::HashSet<String> = told["actions"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        let key = r.item_key(id);
+        r.item_part(key, Acting {
+            id: id.clone(),
+            actions,
+            duration: told["duration"].as_i64().unwrap_or(0) as i32,
+            animation: told["animation"].as_str().and_then(use_animation),
+        });
+    }
+}
+
+fn use_animation(name: &str) -> Option<mod_api::UseAnimation> {
+    use mod_api::UseAnimation as A;
+    Some(match name {
+        "none" => A::None,
+        "eat" => A::Eat,
+        "drink" => A::Drink,
+        "block" => A::Block,
+        "bow" => A::Bow,
+        "trident" => A::Trident,
+        "crossbow" => A::Crossbow,
+        "spyglass" => A::Spyglass,
+        "toot_horn" => A::TootHorn,
+        "brush" => A::Brush,
+        "bundle" => A::Bundle,
+        "spear" => A::Spear,
+        _ => return None,
+    })
+}
+
+/// Item actions by id, for the hooks that are not an item's own.
+fn does(id: &str, action: &str) -> bool {
+    static DO: std::sync::LazyLock<std::collections::HashSet<(String, String)>> = std::sync::LazyLock::new(|| {
+        let config: Value = serde_json::from_str(&CONFIG).unwrap_or_default();
+        config["item_actions"].as_object().into_iter().flatten()
+            .flat_map(|(id, told)| told["actions"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                .map(|a| (id.clone(), a.to_owned())).collect::<Vec<_>>())
+            .collect()
+    });
+    DO.contains(&(id.to_owned(), action.to_owned()))
+}
+
 /// A block's answer to a click, as Copperbrew named it.
 fn interaction_result(answer: &Value) -> Option<InteractionResult> {
     match answer["result"].as_str() {
@@ -2260,14 +2476,19 @@ fn clicked(host: &mut dyn ServerHost, player: PlayerRef, mut request: Value) -> 
 
 /// [`clicked`] on an entity: Horizon's, with its saved data.
 fn clicked_entity(host: &mut dyn ServerHost, player: PlayerRef, id: i32, mut request: Value) -> Option<InteractionResult> {
+    request["entity"] = entity_json(host, id)?;
+    clicked(host, player, request)
+}
+
+/// An entity other than a player, with its saved data.
+fn entity_json(host: &mut dyn ServerHost, id: i32) -> Option<Value> {
     let entity = host.entity(u32::try_from(id).ok()?)?;
     let kind = entity.kind(host)?.id(host);
     if kind == "minecraft:player" {
         return None;
     }
     let nbt = entity.nbt(host)?;
-    request["entity"] = json!({ "id": id, "type": kind, "nbt": creatures::json_of(&mod_api::Tag::Compound(nbt)) });
-    clicked(host, player, request)
+    Some(json!({ "id": id, "type": kind, "nbt": creatures::json_of(&mod_api::Tag::Compound(nbt)) }))
 }
 
 #[derive(Default)]
@@ -2692,6 +2913,39 @@ impl Hooks for Mod {
         }
     }
 
+    /// A player uses an item: the mods' listeners hear it before the item does anything.
+    fn right_click_item(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::RightClickItemEvent<'_>) -> Flow {
+        let mod_api::HostSide::Server(host) = host else { return Flow::Continue };
+        let Some(player) = host.player(event.click.player) else { return Flow::Continue };
+        match clicked(host, player, json!({ "kind": "use_item", "hand": off_hand(event.click.hand) })) {
+            Some(result) => {
+                *event.cancellation_result = result;
+                Flow::Cancel
+            }
+            None => Flow::Continue,
+        }
+    }
+
+    /// The mods' code did not begin holding the item in use, so Horizon does not either.
+    fn living_entity_use_item_start(&self, _host: mod_api::HostSide<'_>, event: &mut mod_api::LivingEntityUseItemStartEvent<'_>) -> Flow {
+        let Ok(mut not_begun) = NOT_BEGUN.lock() else { return Flow::Continue };
+        match not_begun.take() {
+            Some(id) if mod_api::__private::item_key_id(event.stack.item()) == Some(&id) => Flow::Cancel,
+            _ => Flow::Continue,
+        }
+    }
+
+    /// An item used to its end: its own code says what becomes of it.
+    fn living_entity_use_item_finish(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::LivingEntityUseItemFinishEvent<'_>) {
+        let mod_api::HostSide::Server(host) = host else { return };
+        let id = event.stack.item().id(host);
+        if does(&id, "finish") {
+            if let Some(player) = user(host, event.entity) {
+                act(host, player, &id, "finish", json!({ "hand": off_hand(event.hand) }));
+            }
+        }
+    }
+
     fn left_click_block(&self, host: &mut dyn ServerHost, event: &mut mod_api::LeftClickBlockEvent) -> Flow {
         let Some(player) = host.players().acting_player() else { return Flow::Continue };
         match clicked(host, player, json!({ "kind": "attack_block", "pos": event.pos, "face": event.face })) {
@@ -2726,6 +2980,14 @@ impl Hooks for Mod {
                 return Flow::Cancel;
             }
         }
+        // The tool's own part in breaking a block (a drill's charge, a hammer's other blocks).
+        if let Some(player) = host.players().acting_player() {
+            let selected = player.selected_slot(host).map(|slot| slot as u32);
+            let held = player.inventory_slots(host).into_iter().flatten().find(|(slot, _)| Some(*slot) == selected);
+            if let Some(item) = held.map(|(_, stack)| stack.item().id(host).to_string()).filter(|item| does(item, "mine")) {
+                act(host, player, &item, "mine", json!({ "pos": event.pos }));
+            }
+        }
         let block = state.split('[').next().unwrap_or_default();
         if !BRIDGED.get().is_some_and(|bridged| bridged.contains(block)) {
             return Flow::Continue;
@@ -2754,6 +3016,7 @@ impl Hooks for Mod {
             r.item_part(key, Placer);
             placed += 1;
         }
+        register_actions(r, &config);
         let _ = BRIDGED.set(
             config["blocks"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
         );

@@ -35,6 +35,7 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+import legacy_layer
 import older_data
 import translate
 
@@ -50,6 +51,7 @@ INSTANCE = APPDATA / "horizon" / "instances" / "copperbrew-test"
 LAUNCHER = Path(r"F:\horizon\Horizon Launcher\horizon-launcher.exe")
 NEO_GAME = CACHE / "neoforge" / "game"
 OLD_ENGINES = CACHE / "old"
+LEGACY = ("1.12.2", "1.7.10")  # their files are of another shape: the engine writes them itself
 NEO_FRONTEND = CACHE / "neoforge-frontend"
 FABRIC_LOADER = CACHE / "fabric-frontend" / "copperbrew-fabric.jar"
 FABRIC_TEMPLATE = CACHE / "bridge-command5.json"
@@ -130,6 +132,12 @@ def mod_ids(jar):
         for toml in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
             if toml in z.namelist():
                 return {m["modId"] for m in tomllib.loads(z.read(toml).decode("utf-8"))["mods"]}
+        if "mcmod.info" in z.namelist():
+            try:
+                told = json.loads(z.read("mcmod.info").decode("utf-8-sig", "replace"), strict=False)
+                return {m["modid"] for m in (told["modList"] if isinstance(told, dict) else told)}
+            except (ValueError, KeyError, TypeError):  # many are written by hand, and Forge forgives them
+                pass
         return set()
 
 
@@ -149,6 +157,14 @@ def by_engine(jars, notes):
             found.setdefault(engine, []).append(next(j for j in jars if j.name == check["file"]))
     newest = sorted(found, key=lambda v: [int(n) for n in v.split(".")], reverse=True)
     return {version: usable(sorted(found[version]), notes, version) for version in newest}
+
+
+def engine_command(engine):
+    """How the engine in this folder is started as a bridge."""
+    command = [a.replace("{game}", str(engine / "game")) for a in json.loads((engine / "command.json").read_text(encoding="utf-8"))]
+    bridge_jar(engine, command)
+    command[1:1] = ["-Dcopperbrew.bridge=true", f"-Dcopperbrew.bridge.data={engine / 'game' / 'bridge'}", f"-Dcopperbrew.gameDir={engine / 'game'}"]
+    return command
 
 
 def without_newer(engines, jars, notes):
@@ -544,24 +560,27 @@ def prepare_jars(args, notes):
         mods_dir = NEO_GAME / "mods"
         place([*neoforge, *filter(None, [neoforge_old])], mods_dir)
         shutil.copy2(NEO_FRONTEND / "mods" / FRONT_END_GAME_JAR, mods_dir / FRONT_END_GAME_JAR)
-        command = json.loads(NEO_COMMAND.read_text(encoding="utf-8"))
+        # A folder of its own while no world is open: Minecraft locks what it keeps there.
+        command = [f"-Dcopperbrew.bridge.data={NEO_GAME / 'bridge'}" if a == "-Dcopperbrew.bridge.data=." else a
+                   for a in json.loads(NEO_COMMAND.read_text(encoding="utf-8"))]
         export = WORK / "export-neoforge.json"
         starts.append((command, NEO_GAME, export, "NeoForge"))
         loaders.append("neoforge"); bridges.append(json.dumps(command)); exports.append(export)
 
     # Mods for a Minecraft of long ago run in that Minecraft, unseen beside the others.
-    assets = [*fabric, *neoforge]
+    assets, layered = [*fabric, *neoforge], {}
     for version, those in engines.items():
         if not those:
             continue
         engine = OLD_ENGINES / version
         place(those, engine / "game" / "mods")
-        command = [a.replace("{game}", str(engine / "game")) for a in json.loads((engine / "command.json").read_text(encoding="utf-8"))]
-        bridge_jar(engine, command)
-        command[1:1] = ["-Dcopperbrew.bridge=true", "-Dcopperbrew.bridge.data=.", f"-Dcopperbrew.gameDir={engine / 'game'}"]
+        command = engine_command(engine)
         export = WORK / f"export-{version}.json"
         starts.append((command, engine / "game", export, version))
         loaders.append(version); bridges.append(json.dumps(command)); exports.append(export)
+        if version in LEGACY:
+            layered[version] = [j for j in those if j in shown]
+            continue
         assets += translate.layers([j for j in those if j in shown], engine / "client" / "versions" / version / f"{version}.jar",
                                    MC_CLASSPATH.read_text(encoding="utf-8").split(os.pathsep)[0], WORK / "layers" / version)
 
@@ -573,6 +592,11 @@ def prepare_jars(args, notes):
         if export in exports:
             export.write_text(json.dumps(older_data.exported(json.loads(export.read_text(encoding="utf-8")))), encoding="utf-8")
 
+    for version, those in layered.items():
+        (WORK / "layers" / version).mkdir(parents=True, exist_ok=True)
+        assets.append(legacy_layer.layer(WORK / f"export-{version}.json", version, those, WORK / "layers" / version / f"mods-{version}.jar",
+                                         OLD_ENGINES / version / "client" / "versions" / version / f"{version}.jar"))
+
     # One Horizon content mod with both, in the test instance.
     say("- packing the mods' blocks, items and assets into the copperbrew-test instance")
     pack = [*map(str, exports)]
@@ -581,7 +605,7 @@ def prepare_jars(args, notes):
     for jar in assets:
         pack += ["--jar", str(jar)]
     pack += ["--id", "copperbrew_mixed", "--disable", "copperbrew_fabric", "--disable", "copperbrew_neoforge",
-             "--instance", str(INSTANCE)]
+             "--instance", str(INSTANCE), "--minecraft", MC_CLASSPATH.read_text(encoding="utf-8").split(os.pathsep)[0]]
     listed = WORK / "pack-arguments.txt"
     listed.write_text("\n".join(pack), encoding="utf-8")
     r = subprocess.run([sys.executable, str(REPO / "scripts" / "horizon_pack.py"), f"@{listed}"], capture_output=True, text=True)

@@ -322,7 +322,7 @@ pub(super) fn apply_entity_changes(host: &mut dyn ServerHost, answer: &Value) {
 
 /// Horizon's own entities near the players (not players, not creature bodies), with their saved
 /// data, for the mods' searches for entities (see Java's `BridgeNeighbours`).
-fn near(host: &mut dyn ServerHost, dimension: &str, players: &[mod_api::PlayerRef]) -> Vec<Value> {
+pub(super) fn near(host: &mut dyn ServerHost, dimension: &str, players: &[mod_api::PlayerRef]) -> Vec<Value> {
     let Some(level) = host.level(dimension) else { return Vec::new() };
     let mut seen: HashSet<u32> = HashSet::new();
     let mut out = Vec::new();

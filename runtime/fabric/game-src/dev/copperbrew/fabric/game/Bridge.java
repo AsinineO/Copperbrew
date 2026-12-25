@@ -121,6 +121,7 @@ public final class Bridge {
                 case "use" -> use(request, done);
                 case "use_item" -> useItem(request, done);
                 case "click" -> click(request, done);
+                case "item" -> item(request, done);
                 case "bonemeal_target" -> bonemealTarget(request, done);
                 case "bonemeal_success" -> bonemealSuccess(request, done);
                 case "bonemeal" -> bonemeal(request, done);
@@ -351,8 +352,7 @@ public final class Bridge {
         BlockPos pos = pos(request.getAsJsonArray("pos"));
         BlockState state = parse(request.get("state").getAsString());
         BridgePlayer player = player(request);
-        var hand = request.has("hand") && "off".equals(request.get("hand").getAsString())
-                ? net.minecraft.world.InteractionHand.OFF_HAND : net.minecraft.world.InteractionHand.MAIN_HAND;
+        var hand = hand(request);
         ItemStack stack = player.getItemInHand(hand);
         boolean skipBlock = player.isSecondaryUseActive()
                 && !(player.getMainHandItem().isEmpty() && player.getOffhandItem().isEmpty());
@@ -373,8 +373,7 @@ public final class Bridge {
      */
     private void click(JsonObject request, JsonObject done) {
         BridgePlayer player = player(request);
-        var hand = request.has("hand") && "off".equals(request.get("hand").getAsString())
-                ? net.minecraft.world.InteractionHand.OFF_HAND : net.minecraft.world.InteractionHand.MAIN_HAND;
+        var hand = hand(request);
         String kind = request.get("kind").getAsString();
         if (request.has("entity")) {
             JsonArray one = new JsonArray();
@@ -387,7 +386,16 @@ public final class Bridge {
                 if (entity == null && !BridgeNeighbours.all().isEmpty()) {
                     entity = BridgeNeighbours.all().get(0);
                 }
-                if (entity != null) {
+                if (entity instanceof net.minecraft.world.entity.LivingEntity living && kind.startsWith("item_")) {
+                    // The held item's own code: used on a creature, or after its hit on one.
+                    ItemStack held = player.getItemInHand(hand);
+                    if ("item_hurt".equals(kind)) {
+                        BridgeItems.hurt(held, living, player);
+                    } else {
+                        done.addProperty("result", resultName(held.interactLivingEntity(player, living, hand)));
+                    }
+                    done.add("entities", BridgeNeighbours.changes());
+                } else if (entity != null) {
                     InteractionResult result = "attack_entity".equals(kind)
                             ? BridgeClicks.attackEntity(player, level, entity) : BridgeClicks.useEntity(player, level, hand, entity);
                     if (result == InteractionResult.PASS && !"attack_entity".equals(kind) && BridgeCreatures.twin(id) == entity) {
@@ -407,6 +415,10 @@ public final class Bridge {
             }
             return;
         }
+        if ("use_item".equals(kind)) {
+            done.addProperty("result", resultName(BridgeClicks.useItem(player, level, hand)));
+            return;
+        }
         BlockPos pos = pos(request.getAsJsonArray("pos"));
         BlockHitResult hit = hit(request, pos);
         done.addProperty("result", resultName(switch (kind) {
@@ -414,6 +426,29 @@ public final class Bridge {
             case "break_block" -> BridgeClicks.breakBlock(player, level, pos, level.getBlockState(pos));
             default -> BridgeClicks.useBlock(player, level, hand, hit);
         }));
+    }
+
+    /** An action of the item in the player's hand ({@link BridgeItems#act}), among Horizon's entities near them. */
+    private void item(JsonObject request, JsonObject done) {
+        BridgePlayer player = player(request);
+        BridgeCreatures.enter(java.util.List.of(player));
+        BridgeNeighbours.load(level, request.getAsJsonArray("entities"));
+        try {
+            BlockPos pos = request.has("pos") ? pos(request.getAsJsonArray("pos")) : player.blockPosition();
+            BridgeItems.act(request, done, player, level, hand(request), hit(request, pos));
+            done.add("entities", BridgeNeighbours.changes());
+        } finally {
+            BridgeNeighbours.clear();
+            BridgeCreatures.enter(java.util.List.of());
+        }
+        if (DEBUG_USE) {
+            note("item " + request.get("action") + " by " + player.getItemInHand(hand(request)) + ": " + done.get("result"));
+        }
+    }
+
+    private static net.minecraft.world.InteractionHand hand(JsonObject request) {
+        return request.has("hand") && "off".equals(request.get("hand").getAsString())
+                ? net.minecraft.world.InteractionHand.OFF_HAND : net.minecraft.world.InteractionHand.MAIN_HAND;
     }
 
     /** Where the player clicked ({@code hit}, {@code face}, {@code inside}), or the top's centre. */
@@ -435,7 +470,7 @@ public final class Bridge {
         return new BlockHitResult(point, face, pos, inside);
     }
 
-    private static String resultName(InteractionResult result) {
+    static String resultName(InteractionResult result) {
         if (result instanceof InteractionResult.Success success) {
             return switch (success.swingSource()) {
                 case SERVER_ONLY -> "success_server";
@@ -448,7 +483,7 @@ public final class Bridge {
     }
 
     /** Requests about a block a player acts on, which carry the player's dimension. */
-    private static final java.util.Set<String> PLAYER_BLOCK_OPS = java.util.Set.of("placed", "use", "use_item", "will_destroy", "click");
+    private static final java.util.Set<String> PLAYER_BLOCK_OPS = java.util.Set.of("placed", "use", "use_item", "will_destroy", "click", "item");
 
     private static final boolean DEBUG_USE = Boolean.getBoolean("copperbrew.debug.use");
 
@@ -604,6 +639,8 @@ public final class Bridge {
             for (BridgePlayer p : here) {
                 p.tickCount++;
                 BridgeTicks.playerStart(p);
+                p.getCooldowns().tick();
+                BridgeItems.carried(p, level);
             }
             BridgeCreatures.tick(this, level, request, done, here);
             var made = request.getAsJsonArray("made_block_entities");

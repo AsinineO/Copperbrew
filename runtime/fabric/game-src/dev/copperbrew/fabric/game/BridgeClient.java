@@ -944,6 +944,14 @@ public final class BridgeClient {
         }
 
         @Override
+        public void resume() {
+        }
+
+        @Override
+        public void stop() {
+        }
+
+        @Override
         public boolean isActive(net.minecraft.client.resources.sounds.SoundInstance sound) {
             return false;
         }

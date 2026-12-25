@@ -146,6 +146,12 @@ public class BridgeConnection extends ServerGamePacketListenerImpl {
 
     @Override
     public void send(Packet<?> packet) {
+        if (packet instanceof net.minecraft.network.protocol.game.ClientboundCooldownPacket cooldown) {
+            bridge.toPlayer(player, "cooldown", o -> {
+                o.addProperty("group", cooldown.cooldownGroup().toString());
+                o.addProperty("ticks", cooldown.duration());
+            });
+        }
         BridgeClient client = bridge.client();
         if (client != null && client.serverPlayer() == player) {
             client.fromServer(packet);

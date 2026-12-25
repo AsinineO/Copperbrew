@@ -26,6 +26,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+import older_data
+
 
 def readable(data):
     """Whether a data file is JSON: Minecraft passes over one that is not, Horizon stops at it."""
@@ -760,10 +762,11 @@ def without_unknown_kinds(files):
                 gone.add(f"{ns}:{path[:-5]}")
 
 
-def vanilla_changes(export, jars, mod):
+def vanilla_changes(export, jars, mod, minecraft=None):
     """The mods' own versions of vanilla's data files (biomes, terrain, loot, recipes) and what their terrain
     is made of. Horizon reads those from data packs only, so they become one the bridge supplies, always
-    on (`add_pack_finders`)."""
+    on (`add_pack_finders`). For one its mod switches off, vanilla's own (from the jar `minecraft`) goes in."""
+    vanilla = zipfile.ZipFile(minecraft) if minecraft else None
     pack = mod / "data" / "copperbrew_bridge" / "datapacks" / "vanilla_changes"
     rewritten = mod / "data" / "minecraft"
     files = {}
@@ -777,7 +780,10 @@ def vanilla_changes(export, jars, mod):
                     if name.endswith(".json"):
                         try:
                             if json.loads(data.decode("utf-8-sig")).get("neoforge:conditions") == [{"type": "neoforge:false"}]:
-                                continue
+                                if name in files:
+                                    continue  # another mod's stands
+                                if vanilla and name in vanilla.NameToInfo:
+                                    data = vanilla.read(name)
                         except (ValueError, AttributeError):
                             continue  # broken in the jar: Java leaves it out too
                     files[name] = data
@@ -836,6 +842,7 @@ def install_bridge(home, target, export, groups):  # noqa: C901
     work.mkdir(exist_ok=True)
     block_items = sorted([b["id"] for b in export.get("blocks", []) if b.get("item")]
                          + [i["id"] for i in export.get("items", []) if "block" in i])
+    items = {*block_items, *(i["id"] for i in export.get("items", []))}
     blocks = sorted(b["id"] for b in export.get("blocks", []))
     own_behaviour = sorted(b["id"] for b in export.get("blocks", []) if b.get("java_own_behaviour"))
     portal_blocks = sorted(b["id"] for b in export.get("blocks", []) if b.get("java_portal"))
@@ -865,6 +872,7 @@ def install_bridge(home, target, export, groups):  # noqa: C901
                          "java_dimensions": export.get("bridge_dimensions", []),
                          "java_structures": export.get("bridge_structures", []),
                          "creatures": sorted(c["id"] for c in export.get("creatures", [])),
+                         "item_actions": {k: v for k, v in export.get("item_actions", {}).items() if k in items},
                          "keys": export.get("keys", []),
                          "crafting_kinds": sorted(set(export.get("crafting_recipes", {}).values())),
                          "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
@@ -936,6 +944,7 @@ def main():
     ap.add_argument("export", nargs="+",
                     help="the export of each Java process: one, or one per loader (with --loader and --bridge each)")
     ap.add_argument("--jar", action="append", default=[], help="a mod jar whose assets and data to layer")
+    ap.add_argument("--minecraft", help="Minecraft 26.3's own jar, for the vanilla files the mods switch off")
     ap.add_argument("--instance", required=True, help="the Horizon instance's game folder")
     ap.add_argument("--id", default="copperbrew_fabric")
     ap.add_argument("--disable", action="append", default=[],
@@ -997,7 +1006,7 @@ def main():
     # The mods' conditional data files whose conditions Horizon cannot answer (a mod's own
     # condition, a Java mod being loaded), answered by the mods in Java at export: a copy saying only
     # yes or no, which Horizon puts in front of the jar's file.
-    answered = export.get("data_conditions", {})
+    answered = {older_data.moved(path): holds for path, holds in export.get("data_conditions", {}).items()}
     for jar in args.jar:
         with zipfile.ZipFile(jar) as z:
             for path, holds in answered.items():
@@ -1024,20 +1033,21 @@ def main():
 
     forgiving_tags(args.jar, mod)
     if args.bridge:
-        counts["vanilla_changes"] = vanilla_changes(export, args.jar, mod)
+        counts["vanilla_changes"] = vanilla_changes(export, args.jar, mod, args.minecraft)
 
     # Horizon's copy of each jar. Horizon reads some files from every layer (biome and structure
     # modifiers add up rather than replace), so a file this script rewrote above is left out of the
     # jar's copy: only the rewritten one is read. The player's jar itself is never changed.
     jars = []
     store = home / "jars"
+    packed = mod / "data" / "copperbrew_bridge" / "datapacks" / "vanilla_changes"
     store.mkdir(parents=True, exist_ok=True)
     for jar in args.jar:
         jar_id, version, has_layers = mod_identity(jar)
         if not has_layers:
             continue
         with zipfile.ZipFile(jar) as z:
-            replaced = {n for n in z.namelist() if n.startswith(("data/", "assets/")) and (mod / n).is_file()}
+            replaced = {n for n in z.namelist() if n.startswith(("data/", "assets/")) and ((mod / n).is_file() or (packed / n).is_file())}
             replaced |= {n for n in z.namelist() if n.startswith("data/") and n.endswith(".json") and not readable(z.read(n))}
         if replaced:
             staging = store / "staging.jar"

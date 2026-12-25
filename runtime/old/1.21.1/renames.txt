@@ -380,7 +380,11 @@ tag\.toString\(\) => Later.stack(tag)
 [BridgeBlockRenders.java]
 tag\.toString\(\) => Later.stack(tag)
 "item", (BuiltInRegistries\.ITEM\.getKey\(stack\.getItem\(\)\)\.toString\(\)) => "item", Later.item(\1)
+[BridgeBakedModels.java]
+property\.getName\(\) \+ "=" => Later.property(property) + "="
 [HorizonExport.java]
+names\.add\(property\.getName\(\)\) => names.add(Later.property(property))
+(sp\.add|ds\.addProperty|sig\.put|names\.add)\(p\.getName\(\) => \1(Later.property(p)
 properties\.add\(BuiltInRegistries\.BLOCK\.getKey\(block\)\.toString\(\), names\) => properties.add(Later.block(BuiltInRegistries.BLOCK.getKey(block).toString()), names)
 itemIds\.add\(id\.toString\(\)\) => itemIds.add(Later.item(id.toString()))
 componentDiff\(id, item\.components\(\), (.*)\); => Later.components(item, componentDiff(id, item.components(), \1));
@@ -393,3 +397,15 @@ minecraft\.player = this\.player; => minecraft.player = this.player;\n        mi
 Allocate\.fill\(level, null\); => level.data.setSpawn(net.minecraft.core.BlockPos.ZERO.above(64), 0f);\n        BridgeClient.set(Level.class, level, "profiler", (java.util.function.Supplier<net.minecraft.util.profiling.ProfilerFiller>) () -> net.minecraft.util.profiling.InactiveProfiler.INSTANCE);\n        Allocate.fill(level, null);
 [Bridge.java]
 entity\.interact\(player, hand, entity\.position\(\)\) => entity.interact(player, hand)
+[BridgeItems.java]
+import net\.minecraft\.world\.entity\.EquipmentSlot;\n =>
+DataComponents\.CONSUMABLE => DataComponents.FOOD
+put use => private static InteractionResult use(ItemStack stack, BridgeLevel level, Player player, InteractionHand hand) {\n        var used = stack.use(level, player, hand);\n        player.setItemInHand(hand, used.getObject());\n        return used.getResult();\n    }
+put bite => private static void bite(ItemStack stack, BridgePlayer player, int left) {\n        if (left % 4 != 0 || left > 25) {\n            return;\n        }\n        var kind = stack.getUseAnimation();\n        if (kind == net.minecraft.world.item.UseAnim.EAT) {\n            player.playSound(stack.getEatingSound(), 0.5f, 1f);\n        } else if (kind == net.minecraft.world.item.UseAnim.DRINK) {\n            player.playSound(stack.getDrinkingSound(), 0.5f, 1f);\n        }\n    }
+put tick => private static void tick(ItemStack stack, BridgePlayer player, ServerLevel level, int slot) {\n        stack.inventoryTick(level, player, slot, slot == player.getInventory().selected);\n    }
+[BridgeConnection.java]
+cooldown\.cooldownGroup\(\) => net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(cooldown.item())
+[HorizonExport.java]
+^( +)root\.add\("item_actions", itemActions\);$ => \1root.add("item_actions", itemActions);\n\1root.add("data_conditions", OldConditions.answers());
+[BridgeClient.java]
+^        this\.listener = .*;$ => \g<0>\n        set(net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl.class, listener, "connection", new net.minecraft.network.Connection(net.minecraft.network.protocol.PacketFlow.CLIENTBOUND));

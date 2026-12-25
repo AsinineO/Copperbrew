@@ -28,7 +28,9 @@ PLAYER = str(uuid.UUID(int=7))
 
 def bridge_command(loader):
     pack = (WORK / "pack-arguments.txt").read_text(encoding="utf-8").split("\n")
-    at = next(i for i, a in enumerate(pack) if a == "--loader" and pack[i + 1] == loader)
+    at = next((i for i, a in enumerate(pack) if a == "--loader" and pack[i + 1] == loader), None)
+    if at is None:  # an engine being made: started from its own folder, with the export left there
+        return test_mods.engine_command(CACHE / "old" / loader), json.loads((CACHE / "old" / loader / "export.json").read_text(encoding="utf-8"))
     return json.loads(pack[at + 3]), json.loads(Path([a for a in pack if a.endswith(f"export-{loader}.json")][0]).read_text(encoding="utf-8"))
 
 
@@ -114,10 +116,18 @@ class Engine:
                          weather=[0.0, 0.0], creatures=list(creatures), hurts=[], gone=list(gone), changed=changed, unloaded=[], world_seed=1,
                          entities=[], server_start=now == 0, made_block_entities=[list(p) for p in made])
 
+    held = None  # an item's id, in the player's hand
+
+    def item(self, action, **more):
+        done = self.call(f"{action} {self.held}", op="item", action=action, item=self.held, dim="minecraft:overworld", player=self.player(),
+                         motion=[0.0, 0.0, 0.0], entities=[], **more)
+        return done.get("using") and "held in use" or done.get("result", "error")
+
     def player(self):
+        hand = [[0, json.dumps({"id": self.held, "count": 1})]] if self.held else []
         return {"uuid": PLAYER, "name": "Tester", "pos": [0.5, 64.0, -6.5], "sneaking": False, "creative": True, "selected": 0,
                 "look": [0.0, 0.0], "health": 20.0, "max_health": 20.0, "food": [20, 5.0], "effects": [],
-                "xp": {"level": 0, "progress": 0.0, "total": 0}, "inventory": [], "inventory_hash": "0"}
+                "xp": {"level": 0, "progress": 0.0, "total": 0}, "inventory": hand, "inventory_hash": "0"}
 
 
 def main():
@@ -129,11 +139,12 @@ def main():
     ap.add_argument("--use", action="store_true", help="right-click each block with an empty hand")
     ap.add_argument("--faults", type=int, default=25, help="how many faults to print")
     ap.add_argument("--lines", type=int, default=7, help="lines of each fault")
+    ap.add_argument("--items", action="store_true", help="use each item that has code of its own: on a block, in the air, held, let go, on a pig")
     args = ap.parse_args()
     began = time.time()
     e = Engine(args.loader, WORK / f"engine-test-{args.loader}.log")
     print(f"ready after {time.time() - began:.0f} s")
-    if not args.block and not args.entity:
+    if not args.block and not args.entity and not args.items:
         args.block = [b["id"] for b in e.export["blocks"] if b.get("java_block_entity")]
         args.entity = [c["id"] for c in e.export.get("creatures", [])]
     e.call("world", op="world", dir=tempfile.mkdtemp(prefix="engine-test-"))
@@ -174,6 +185,38 @@ def main():
             if c.get("dead") or c.get("gone"):
                 break
         e.tick(clock, gone=[body["uuid"]])
+    acted, unplaced = {}, []
+    for name, told in e.export.get("item_actions", {}).items() if args.items else ():
+        e.held, does = name, told["actions"]
+        on = {"pos": [0, 63, 0], "hit": [0.5, 64.0, 0.5], "face": [0, 1, 0]}
+        for action in ("use_first", "use_on", "use", "mine"):
+            if action in does:
+                acted.setdefault(action, collections.Counter())[result := e.item(action, **on)] += 1
+                if action == "use_on" and result == "fail":
+                    unplaced.append(name)
+                if result == "held in use":
+                    for left in range(20, 16, -1):
+                        e.item("tick", left=left)
+                    e.item("release", left=16)
+                    if "finish" in does:
+                        e.item("use", **on)
+                        e.item("finish")
+        for kind in {"entity", "hurt"} & {*does}:
+            e.call(f"{kind} {name}", op="click", kind="item_" + kind, item=name, dim="minecraft:overworld", player=e.player(),
+                   entity={"id": 900, "type": "minecraft:pig", "nbt": {"C": {"Pos": [{"D": 2.5}, {"D": 64.0}, {"D": 2.5}]}}})
+        if "carry" in does:
+            clock += 1
+            e.tick(clock)
+        left_there = [p for p, state in e.blocks.items() if state != "minecraft:air"]
+        for pos in left_there:
+            e.set(pos, "minecraft:stone" if pos[1] < 64 else "minecraft:air")
+        if left_there:
+            e.blocks.clear()
+            clock += 1
+            e.tick(clock)
+    if acted:
+        print("items:", {action: dict(results) for action, results in acted.items()})
+        print("failed to place:", ", ".join(unplaced)[:1500])
     blank = [k for k in [*args.block, *args.entity] if not drawn.get(k)]
     print(f"{len(args.block)} blocks and {len(args.entity)} entities, {clock} ticks in {time.time() - began:.0f} s; "
           f"{len(e.faults)} kinds of fault; drawn by their own code: {len(drawn)}; asked {dict(e.asked)}"

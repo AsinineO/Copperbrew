@@ -1,0 +1,50 @@
+package dev.copperbrew.old;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+
+/** 26.3's own world upgrader ({@code dev.copperbrew.later.Fixes}), run beside a game whose Java is too old for it: one line asks, one answers. */
+public final class Fixer {
+    private final BufferedReader in;
+    private final Writer out;
+    private final int from;
+
+    /** Upgrades from the data version {@code from}. */
+    public Fixer(int from) {
+        this.from = from;
+        try {
+            Process beside = new ProcessBuilder(System.getProperty("copperbrew.later.java"), "-Xmx512m", "-cp", System.getProperty("copperbrew.later"),
+                    "dev.copperbrew.later.Fixes").redirectError(ProcessBuilder.Redirect.INHERIT).start(); // ends when this game does, with its input
+            in = new BufferedReader(new InputStreamReader(beside.getInputStream(), StandardCharsets.UTF_8));
+            out = new OutputStreamWriter(beside.getOutputStream(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalStateException("26.3's upgrader did not start", e);
+        }
+    }
+
+    /** {@code value} of this type as 26.3 writes it, in {@code what} ("snbt" or "json"); as it was if that fails. */
+    public synchronized String fix(String what, String type, String value) {
+        try {
+            out.write(what + "\t" + type + "\t" + from + "\t" + value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r") + "\n");
+            out.flush();
+            String line = in.readLine();
+            if (line == null || line.startsWith("-")) {
+                System.err.println("Copperbrew: " + value + " stays as it is: " + (line == null ? "the upgrader stopped" : line.substring(1)));
+                return value;
+            }
+            StringBuilder answer = new StringBuilder();
+            for (int i = 1; i < line.length(); i++) {
+                char c = line.charAt(i);
+                answer.append(c != '\\' ? c : (c = line.charAt(++i)) == 'n' ? '\n' : c == 'r' ? '\r' : c);
+            }
+            return answer.toString();
+        } catch (IOException e) {
+            System.err.println("Copperbrew: " + value + " stays as it is: " + e);
+            return value;
+        }
+    }
+}

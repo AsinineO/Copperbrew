@@ -21,11 +21,16 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE / "legacy"))
+import legacy  # noqa: E402
+
 OLD = HERE.parent.parent.parent / "cache" / "old"
 # Each version's loader: its installer, the name of what that installs, and its launcher's name for a client.
 LOADERS = {"1.21.1": ("https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-installer.jar", "neoforge-21.1.268"),
            "1.20.1": ("https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.4.32/forge-1.20.1-47.4.32-installer.jar", "1.20.1-forge-47.4.32"),
-           "1.16.5": ("https://maven.minecraftforge.net/net/minecraftforge/forge/1.16.5-36.2.42/forge-1.16.5-36.2.42-installer.jar", "1.16.5-forge-36.2.42")}
+           "1.16.5": ("https://maven.minecraftforge.net/net/minecraftforge/forge/1.16.5-36.2.42/forge-1.16.5-36.2.42-installer.jar", "1.16.5-forge-36.2.42"),
+           "1.12.2": ("https://maven.minecraftforge.net/net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860-installer.jar", "1.12.2-forge-14.23.5.2860"),
+           "1.7.10": ("https://maven.minecraftforge.net/net/minecraftforge/forge/1.7.10-10.13.4.1614-1.7.10/forge-1.7.10-10.13.4.1614-1.7.10-installer.jar", "1.7.10-Forge10.13.4.1614-1.7.10")}
 # A version made from another's sources, with rules and files of its own on top.
 BASED_ON = {"1.20.1": "1.21.1", "1.16.5": "1.20.1"}
 # The Java the classes are written for. All versions run on the newest, but those here on Java 8, which
@@ -88,6 +93,27 @@ def runtime_8():
     return java
 
 
+def by_hand(installer, client, made):
+    """What an installer that only has a window would do: the loader's jar from inside it, its libraries from where it says."""
+    with zipfile.ZipFile(installer) as z:
+        profile = json.loads(z.read("install_profile.json"))
+        libraries = []
+        for library in profile["versionInfo"]["libraries"]:
+            if not library.get("clientreq", True):
+                continue
+            group, name, version = library["name"].split(":")
+            path = f"{group.replace('.', '/')}/{name}/{version}/{name}-{version}.jar"
+            file = client / "libraries" / path
+            if not file.exists():
+                file.parent.mkdir(parents=True, exist_ok=True)
+                url = library.get("url", "https://libraries.minecraft.net/").replace("http:", "https:") + path
+                own = library["name"] == profile["install"]["path"]
+                file.write_bytes(z.read(profile["install"]["filePath"]) if own else get(url, library.get("checksums", [None])[0]))  # not every file there has its checksum beside it
+            libraries.append({"name": library["name"], "downloads": {"artifact": {"path": path}}})
+    made.parent.mkdir(parents=True, exist_ok=True)
+    made.write_text(json.dumps({**profile["versionInfo"], "libraries": libraries}))
+
+
 def install(minecraft, client):
     """The loader's own installer, run once."""
     url, name = LOADERS[minecraft]
@@ -97,7 +123,10 @@ def install(minecraft, client):
         (client / "launcher_profiles.json").write_text('{"profiles": {}}')
         installer = client.parent / "installer.jar"
         installer.write_bytes(get(url, get(url + ".sha1").decode().strip()))
-        subprocess.run([tool("java"), "-jar", str(installer), "--installClient", str(client)], cwd=client.parent, check=True)
+        if minecraft == "1.7.10":
+            by_hand(installer, client, made)
+        else:
+            subprocess.run([tool("java"), "-jar", str(installer), "--installClient", str(client)], cwd=client.parent, check=True)
     return json.loads(made.read_text())
 
 
@@ -289,8 +318,19 @@ def check():
     assert without(without(text, "D"), "a", "    x") == "class A {\n\n    x\n\n    int c = 2;\n}\n" and "int c" not in without(text, "c")
 
 
+def later():
+    """26.3's world upgrader, which turns what an old version writes into what Horizon reads (Later.java): the classpath it runs with."""
+    beside = [Path(p) for p in (OLD.parent / "mc-26.3-classpath.txt").read_text(encoding="utf-8").strip().split(os.pathsep)]
+    out, own = OLD / "later.jar", sorted((HERE / "later").rglob("*.java"))
+    if not out.exists() or out.stat().st_mtime < max(p.stat().st_mtime for p in own):  # an engine running now has it open
+        jar(out, own, None, beside, "25")
+    return os.pathsep.join(map(str, [out, *beside]))
+
+
 def main(minecraft):
     check()
+    if (HERE / minecraft).is_dir() and minecraft in legacy.NAMES:
+        return legacy.main(sys.modules[__name__], minecraft)
     base = OLD / minecraft
     client = base / "client"
     version = install(minecraft, client)
@@ -336,9 +376,6 @@ def main(minecraft):
         for made in (launch, game):
             java_8(made, [*patched, *classpath])
         classpath.append(fetched(DOWNGRADER + "jvmdowngrader-java-api/2.0.1/jvmdowngrader-java-api-2.0.1-downgraded-8.jar"))
-    # 26.3's world upgrader, which turns what this version writes into what Horizon reads (Later.java).
-    later = [Path(p) for p in (OLD.parent / "mc-26.3-classpath.txt").read_text(encoding="utf-8").strip().split(os.pathsep)]
-    jar(OLD / "later.jar", sorted((HERE / "later").rglob("*.java")), None, later, "25")
     fill = {"${library_directory}": folder.as_posix(), "${classpath_separator}": os.pathsep, "${version_name}": version["id"] if numbered else minecraft}
 
     def filled(text):
@@ -347,7 +384,7 @@ def main(minecraft):
         return text
     arguments = [filled(a) for a in version["arguments"]["game"]]
     arguments[arguments.index("--launchTarget") + 1] = "copperbrewclient"
-    command = [java, *map(filled, version["arguments"]["jvm"]), "-Dcopperbrew.later=" + os.pathsep.join(map(str, [OLD / "later.jar", *later])), *beside,
+    command = [java, *map(filled, version["arguments"]["jvm"]), "-Dcopperbrew.later=" + later(), *beside,
                "-cp", os.pathsep.join(map(str, [launch, *classpath])),
                version["mainClass"], *arguments, "--gameDir", "{game}"]
     (base / "command.json").write_text(json.dumps(command, indent=1), encoding="utf-8")

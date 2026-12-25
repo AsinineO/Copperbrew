@@ -10,6 +10,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.TagParser;
 import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.util.datafix.fixes.BlockStateData;
 import net.minecraft.util.datafix.fixes.References;
 
 /**
@@ -41,6 +42,16 @@ public final class Fixes {
     /** The same for JSON. */
     public static String json(String type, String json, int from) {
         JsonElement value = JsonParser.parseString(json);
+        if (type.equals("BLOCK_STATE") && from < 1451) { // the upgrader does this one for whole chunks only
+            @SuppressWarnings("unchecked")
+            var now = (Dynamic<JsonElement>) BlockStateData.upgradeBlockStateTag(new Dynamic<>(JsonOps.INSTANCE, value));
+            String name = now.get("Name").asString("");
+            if (now.getValue().equals(value) && !BlockStateData.upgradeBlock(name).equals(name)) { // a state it has no entry for
+                now = now.set("Name", now.createString(BlockStateData.upgradeBlock(name))).remove("Properties");
+            }
+            value = now.getValue();
+            from = 1451;
+        }
         return fixed(type(type), new Dynamic<>(JsonOps.INSTANCE, value), from).toString();
     }
 
@@ -66,6 +77,7 @@ public final class Fixes {
     private static DSL.TypeReference type(String name) {
         return switch (name) {
             case "ITEM_STACK" -> References.ITEM_STACK;
+            case "ENTITY" -> References.ENTITY;
             case "BLOCK_STATE" -> References.BLOCK_STATE;
             case "BLOCK_ENTITY" -> References.BLOCK_ENTITY;
             case "ITEM_NAME" -> References.ITEM_NAME;

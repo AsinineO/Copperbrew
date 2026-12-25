@@ -55,6 +55,13 @@ final class BridgeClicks {
         return state.useWithoutItem(level, player, hit);
     }
 
+    static InteractionResult useItem(Player player, Level level, InteractionHand hand) {
+        if (neo("onItemRightClick", player, hand) instanceof InteractionResult result) {
+            return result;
+        }
+        return fabric("UseItemCallback", "EVENT", player, level, hand) instanceof InteractionResult r ? r : InteractionResult.PASS;
+    }
+
     static InteractionResult attackBlock(Player player, Level level, BlockPos pos, Direction face) {
         if (canceled(neo("onLeftClickBlock", player, pos, face, ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK))) {
             return InteractionResult.FAIL;

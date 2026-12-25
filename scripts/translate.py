@@ -110,6 +110,8 @@ def data(jar, version, far=False):
                     name = older_data.moved(name)
             if name.endswith(".jar"):
                 content = data(content, version)
+            elif far and "/blockstates/" in name:  # as Later.java names what is no yes or no
+                content = re.sub(rb'\bwaterlogged(?==(?!true|false)|"\s*:\s*"?(?!true|false))', b"waterlogged_kind", content)
             elif name.endswith(".mcfunction"):
                 content = old_data.commands(content.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
             elif name.endswith(".json") and "data/" in name:

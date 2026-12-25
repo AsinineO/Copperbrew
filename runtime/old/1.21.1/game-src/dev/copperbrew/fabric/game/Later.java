@@ -140,8 +140,15 @@ final class Later {
 
     // --- block states ---
 
+    /** Horizon has "waterlogged" be yes or no; a mod's of other values (which fluid) goes by another name there. */
+    private static final String WATERLOGGED = "waterlogged_kind";
+
+    static String property(net.minecraft.world.level.block.state.properties.Property<?> property) {
+        return property.getName().equals("waterlogged") && property.getValueClass() != Boolean.class ? WATERLOGGED : property.getName();
+    }
+
     static String serialize(BlockState state) {
-        String text = BlockStateParser.serialize(state);
+        String text = BlockStateParser.serialize(state).replaceAll("\\bwaterlogged=(?!true|false)", WATERLOGGED + "=");
         int end = text.indexOf('[');
         String id = end < 0 ? text : text.substring(0, end);
         return BLOCKS.containsKey(id) ? BLOCKS.get(id) + (end < 0 ? "" : text.substring(end)) : text;
@@ -149,6 +156,7 @@ final class Later {
 
     /** A state Horizon names, under this game's name and with the properties its block has here. */
     static String earlier(String state) {
+        state = state.replace(WATERLOGGED + "=", "waterlogged=");
         int end = state.indexOf('[');
         String id = end < 0 ? state : state.substring(0, end);
         String old = OLD_BLOCKS.getOrDefault(id, id);

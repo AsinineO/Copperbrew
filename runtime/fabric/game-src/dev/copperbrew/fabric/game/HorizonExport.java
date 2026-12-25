@@ -641,6 +641,25 @@ public final class HorizonExport {
                 warnings.add("item " + id + " left out: " + e);
             }
         }
+        // What each item does by its own code, which Horizon asks the bridge for.
+        JsonObject itemActions = new JsonObject();
+        for (Item item : BuiltInRegistries.ITEM) {
+            Identifier id = BuiltInRegistries.ITEM.getKey(item);
+            if (id.getNamespace().equals("minecraft")) {
+                continue;
+            }
+            try {
+                // A block that is not just like its template chooses its own state where it is placed.
+                Block placed = item instanceof BlockItem bi ? bi.getBlock() : null;
+                JsonObject actions = BridgeItems.export(item, placed != null
+                        && !sameBehaviour(placed, template(placed, sortedProperties(placed))));
+                if (actions != null) {
+                    itemActions.add(id.toString(), actions);
+                }
+            } catch (RuntimeException | LinkageError e) {
+                warnings.add("item " + id + ": what it does was not read: " + e);
+            }
+        }
         loadTranslations();
         JsonArray tabs = new JsonArray();
         for (CreativeModeTab tab : BuiltInRegistries.CREATIVE_MODE_TAB) {
@@ -658,6 +677,7 @@ public final class HorizonExport {
             }
         }
         JsonObject root = new JsonObject();
+        root.add("item_actions", itemActions);
         root.addProperty("minecraft", "26.3");
         try {
             root.add("crafting_recipes", BridgeRecipeData.craftingRecipes(registries(), namespaces));
@@ -842,6 +862,7 @@ public final class HorizonExport {
         if (ownItem) {
             blockItems.add(item);
             JsonObject components = componentDiff(id, item.components(), template.asItem().components());
+            BridgeItems.components(item, components);
             if (components.size() > 0) {
                 decl.add("components", components);
             }
@@ -1071,6 +1092,7 @@ public final class HorizonExport {
             decl.addProperty("block", BuiltInRegistries.BLOCK.getKey(bi.getBlock()).toString());
         }
         JsonObject components = componentDiff(id, item.components(), template.components());
+        BridgeItems.components(item, components);
         JsonElement stack = components.remove("minecraft:max_stack_size");
         if (stack != null) {
             decl.add("max_stack_size", stack);
