@@ -33,7 +33,26 @@ final class BridgeClicks {
         if (canceled(event) && read(event, "getCancellationResult") instanceof InteractionResult result) {
             return result;
         }
-        return fabric("UseBlockCallback", "EVENT", player, level, hand, hit) instanceof InteractionResult r ? r : InteractionResult.PASS;
+        if (fabric("UseBlockCallback", "EVENT", player, level, hand, hit) instanceof InteractionResult r && r != InteractionResult.PASS) {
+            return r;
+        }
+        return ownSmithing(player, level, hand, hit);
+    }
+
+    /**
+     * A smithing table, when a mod has smithing recipes of its own kind: Horizon skips those and tells
+     * nobody what lies in its table's slots, so the table's Java menu opens, which knows them all.
+     * shortcut: with such recipes in mods of both loaders the first loader's menu opens, until Horizon hands over the slots.
+     */
+    private static InteractionResult ownSmithing(Player player, Level level, InteractionHand hand, BlockHitResult hit) {
+        BlockState state = level.getBlockState(hit.getBlockPos());
+        if (hand != InteractionHand.MAIN_HAND || !state.is(net.minecraft.world.level.block.Blocks.SMITHING_TABLE)
+                || player.isSecondaryUseActive() && !(player.getMainHandItem().isEmpty() && player.getOffhandItem().isEmpty())
+                || level.getServer().getRecipeManager().getRecipes().stream().noneMatch(r -> r.value() instanceof net.minecraft.world.item.crafting.SmithingRecipe own
+                        && !"minecraft".equals(net.minecraft.core.registries.BuiltInRegistries.RECIPE_SERIALIZER.getKey(own.getSerializer()).getNamespace()))) {
+            return InteractionResult.PASS;
+        }
+        return state.useWithoutItem(level, player, hit);
     }
 
     static InteractionResult attackBlock(Player player, Level level, BlockPos pos, Direction face) {

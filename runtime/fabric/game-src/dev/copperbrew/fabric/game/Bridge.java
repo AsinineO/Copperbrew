@@ -1056,6 +1056,22 @@ public final class Bridge {
         return a.has("nbt") && a.get("nbt").isJsonObject() ? (net.minecraft.nbt.CompoundTag) BridgeNeighbours.tag(a.get("nbt")) : null;
     }
 
+    /** The structures at {@code pos}, by id: those with a piece there, or whose whole box holds it. */
+    List<String> structuresAt(BlockPos pos, boolean piece) {
+        List<String> out = new ArrayList<>();
+        if (featureWrites != null) {
+            return out; // Horizon is making this chunk: it holds no answer yet.
+        }
+        JsonObject q = object("q", "structures");
+        q.add("pos", pos(pos));
+        q.addProperty("piece", piece);
+        JsonObject a = ask(q);
+        if (a.has("ids")) {
+            a.getAsJsonArray("ids").forEach(id -> out.add(id.getAsString()));
+        }
+        return out;
+    }
+
     void removeBlockEntity(BlockPos pos) {
         if (featureWrites == null) {
             JsonObject q = object("q", "remove_block_entity");

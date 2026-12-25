@@ -427,10 +427,36 @@ All general, found by adding Traveler's Backpack, Rustling Leaves and others:
 - **Only the newest of a library** bundled by several jars is started, as Fabric does.
 - **Heights are read a chunk at a time** and kept until a block changes: one mod asking for the
   ground's height made a third of the tick.
-- **Open: smithing table recipes of a mod's own kind** (backpack upgrades by smithing) are skipped by
-  Horizon. Its `prepare_smithing` hook could answer them.
 - **Open:** a time or weather a mod sets lasts one tick; it is not sent to Horizon.
-- Lithostitched and Terralith start and export, but have not been tried in a world.
+
+## World generation mods, tags and smithing (25 December 2026)
+
+All general, found by adding Terralith and its library Lithostitched:
+
+- **What mods change of vanilla's own data files was ignored** (biomes, terrain, loot tables): Horizon
+  reads those from data packs only. `horizon_pack.py` (`vanilla_changes`) collects them, with the files
+  the terrain is made of and the damage types, in one data pack the bridge supplies, always on and
+  below the player's own (`add_pack_finders`).
+- **A biome list a library's code makes** (Lithostitched adds Terralith's biomes to the Overworld at
+  load) is exported when it differs from vanilla's (`HorizonExport.biomeLayouts`).
+  Terralith's and Biomes O' Plenty's biomes now generate in one world, at 20 ticks a second.
+- **A whole vanilla tag was lost when a mod added something Horizon does not know**: `minecraft:arrows`,
+  `minecraft:boat` and nearly every damage tag (`is_fire`, `bypasses_armor`), silently. The mods'
+  entries are now optional (`forgiving_tags`), which on Java means the same.
+- **Stations' slots took nothing in the mods' own menus**: the lists of which items fit were never built
+  (`finalizeRecipeLoading`).
+- **Smithing recipes of a mod's own kind** (backpack upgrades): Horizon tells no mod what lies in its
+  smithing table, so while such a recipe is loaded the table opens Minecraft's own screen
+  (`BridgeClicks.ownSmithing`). **Known limits:** with such recipes in mods of both loaders only the
+  first loader's work (Twilight Forest's Emperor's Cloth smithing does not, beside Traveler's
+  Backpack), and the armour stand in the screen is not drawn.
+- **The world generator and the structures at a place** are there for the mods' code: placing some
+  features failed, and "is this a village" could not be asked (`HorizonStructures`).
+- **A mod's own kind of terrain formula or surface rule** is left out with a note while preparing,
+  since Horizon opens no world with one it does not know. None of the tested mods' terrain needs one.
+- The mods are handed to the packing step in a file: 21 mods were too many for one command line.
+- **Open:** a mod that changes the terrain changes worlds made before it too, from the next new chunk on,
+  as on Java. Terralith's structures have not been checked.
 
 ## The launcher's Play button starts plain Horizon (24 December 2026)
 

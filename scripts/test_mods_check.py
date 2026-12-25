@@ -5,6 +5,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import horizon_pack
 import test_mods
 
 
@@ -40,4 +41,35 @@ with tempfile.TemporaryDirectory() as folder:
         z.writestr("a.txt", "")
     old, new = mod(folder, "lib9", id="lib", version="3.9.0+a1"), mod(folder, "lib10", id="lib", version="3.10.0")
     assert test_mods.newest_only([(old, None), (library, old), (new, old)]) == [(library, old), (new, old)]
+
+# What mods change of vanilla goes into one data pack, never beside the mods' own files.
+with tempfile.TemporaryDirectory() as folder:
+    first, second, out = Path(folder) / "a.jar", Path(folder) / "b.jar", Path(folder) / "out"
+    changed = "data/minecraft/worldgen/biome/plains.json"
+    for jar, about in ((first, {"from": "a"}), (second, {"from": "b"})):
+        with zipfile.ZipFile(jar, "w") as z:
+            z.writestr(changed, json.dumps(about))
+            z.writestr("data/minecraft/tags/block/logs.json", "{}")
+            z.writestr("data/minecraft/recipe/off.json", "{}")
+    horizon_pack.write_json(out / "data/minecraft/recipe/off.json", {"neoforge:conditions": [{"type": "neoforge:false"}]})
+    horizon_pack.write_json(out / "data/minecraft/tags/block/logs.json", {})
+    layouts = {"biome_layouts": {"minecraft:nether": {"biomes": []}}}
+    assert horizon_pack.vanilla_changes(layouts, [first, second], out) == 2
+    pack = out / "data/copperbrew_bridge/datapacks/vanilla_changes"
+    assert json.loads((pack / changed).read_text()) == {"from": "b"}
+    assert (pack / "data/minecraft/dimension/the_nether.json").is_file() and (pack / "pack.mcmeta").is_file()
+    terrain = {f"data/m/worldgen/density_function/{name}.json": json.dumps(value).encode() for name, value in {
+        "own": {"type": "m:own"}, "on_own": {"type": "minecraft:abs", "input": "m:own"},
+        "deeper": {"type": "minecraft:abs", "input": "m:on_own"}, "plain": {"type": "minecraft:abs", "input": 1}}.items()}
+    kept, unknown = horizon_pack.without_unknown_kinds(terrain)
+    assert len(unknown) == 3 and list(kept) == ["data/m/worldgen/density_function/plain.json"], unknown
+    arrows = "data/minecraft/tags/entity_type/arrows.json"
+    for jar, entry in ((first, "a:bolt"), (second, "minecraft:arrow")):
+        with zipfile.ZipFile(jar, "a") as z:
+            z.writestr(arrows, json.dumps({"values": [entry]}))
+    horizon_pack.forgiving_tags([first, second], out)
+    assert json.loads((out / arrows).read_text())["values"] == [{"id": "a:bolt", "required": False}, "minecraft:arrow"]
+    (out / arrows).unlink()
+    assert [f.name for f in (out / "data/minecraft").rglob("*.json")] == ["logs.json"]
+
 print("ok")

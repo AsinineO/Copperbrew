@@ -59,6 +59,10 @@ TESTED = [
     "mezz_config-26.3-fabric-0.7.4.jar", "jei-26.3-fabric-31.24.0.132.jar",
     "twilightforest-26.3.0-4.11.4066-universal.jar",
     "Tinkers-Construct-NeoForge-26.3-Magnetic-Speed-Limit-Shell-Storage.jar",
+    "Jade-mc26.3-Fabric-26.3.5.jar", "Terralith_26.3_v2.6.5+26.3.jar", "carryon-fabric-26.3-2.12.4.jar",
+    "cloth-config-26.1.170.jar", "lithostitched-2.0.8-fabric-26.3.jar", "rustling_leaves-fabric-26.3-2.9.3.jar",
+    "sound-physics-remastered-fabric-1.5.5+26.3.jar", "travelersbackpack-fabric-26.3-11.4.8.jar",
+    "visuality-0.8.0+26.4.jar",
 ]
 
 README = """Copperbrew test mods
@@ -437,14 +441,16 @@ def prepare_jars(args, notes):
 
     # One Horizon content mod with both, in the test instance.
     say("- packing the mods' blocks, items and assets into the copperbrew-test instance")
-    pack = [sys.executable, str(REPO / "scripts" / "horizon_pack.py"), *map(str, exports)]
+    pack = [*map(str, exports)]
     for loader, bridge in zip(loaders, bridges):
         pack += ["--loader", loader, "--bridge", bridge]
     for jar in fabric + neoforge:
         pack += ["--jar", str(jar)]
     pack += ["--id", "copperbrew_mixed", "--disable", "copperbrew_fabric", "--disable", "copperbrew_neoforge",
              "--instance", str(INSTANCE)]
-    r = subprocess.run(pack, capture_output=True, text=True)
+    listed = WORK / "pack-arguments.txt"
+    listed.write_text("\n".join(pack), encoding="utf-8")
+    r = subprocess.run([sys.executable, str(REPO / "scripts" / "horizon_pack.py"), f"@{listed}"], capture_output=True, text=True)
     for l in (r.stdout + r.stderr).splitlines():
         if "blocks," in l or "rror" in l or "Traceback" in l:
             say(f"    {l[:400]}")

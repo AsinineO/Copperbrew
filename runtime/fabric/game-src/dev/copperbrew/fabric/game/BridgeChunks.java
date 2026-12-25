@@ -68,8 +68,8 @@ public class BridgeChunks extends ServerChunkCache {
 
     /**
      * The world generator, as features placed after the world was made (a tree from a sapling)
-     * are handed it: Horizon generates the world, so this one is never asked to make terrain. A
-     * flat generator with nothing set; trees and other features read the level, not it.
+     * are handed it: Horizon generates the world, so this one is never asked to make terrain. One
+     * with the dimension's settings (its sea level) and each biome's own features to read.
      */
     @Override
     public net.minecraft.world.level.chunk.ChunkGenerator getGenerator() {
@@ -79,17 +79,22 @@ public class BridgeChunks extends ServerChunkCache {
         if (current != null) {
             return current;
         }
-        if (generator == null) {
-            try {
-                generator = Allocate.instance(net.minecraft.world.level.levelgen.FlatLevelSource.class);
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException("no stand-in world generator", e);
-            }
-        }
-        return generator;
+        return GENERATORS.computeIfAbsent(level.dimension().identifier().getPath(), dimension -> {
+            var registries = level.registryAccess();
+            var settings = switch (dimension) {
+                case "the_nether" -> net.minecraft.world.level.levelgen.NoiseGeneratorSettings.NETHER;
+                case "the_end" -> net.minecraft.world.level.levelgen.NoiseGeneratorSettings.END;
+                default -> net.minecraft.world.level.levelgen.NoiseGeneratorSettings.OVERWORLD;
+            };
+            return new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(
+                    new net.minecraft.world.level.biome.FixedBiomeSource(registries.lookupOrThrow(net.minecraft.core.registries.Registries.BIOME)
+                            .getOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS)),
+                    registries.lookupOrThrow(net.minecraft.core.registries.Registries.NOISE_SETTINGS).getOrThrow(settings));
+        });
     }
 
-    private net.minecraft.world.level.chunk.ChunkGenerator generator;
+    private static final java.util.Map<String, net.minecraft.world.level.chunk.ChunkGenerator> GENERATORS =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /** A chunk for code that reads whole sections; see {@link BridgeChunk}. */
     @Override

@@ -162,6 +162,36 @@ public final class HorizonExport {
     }
 
     /**
+     * Vanilla's dimensions whose biome layout is not vanilla's once the mods have loaded (a library's
+     * code changes the list, not a file Horizon could read): the whole layout, as a dimension's
+     * file writes it.
+     */
+    private JsonObject biomeLayouts() {
+        JsonObject out = new JsonObject();
+        try {
+            var lists = registries().lookupOrThrow(net.minecraft.core.registries.Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST);
+            var ops = registries().createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE);
+            for (var preset : net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList.knownPresets().entrySet()) {
+                Identifier id = preset.getKey().id();
+                var list = lists.get(net.minecraft.resources.ResourceKey.create(
+                        net.minecraft.core.registries.Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST, id));
+                if (list.isEmpty()) {
+                    continue;
+                }
+                var layout = list.get().value().parameters();
+                var now = layout.values().stream().map(p -> p.mapSecond(b -> b.unwrapKey().orElseThrow())).toList();
+                if (!now.equals(preset.getValue().values())) {
+                    out.add(id.toString(), net.minecraft.world.level.biome.MultiNoiseBiomeSource.CODEC.codec()
+                            .encodeStart(ops, net.minecraft.world.level.biome.MultiNoiseBiomeSource.createFromList(layout)).getOrThrow());
+                }
+            }
+        } catch (RuntimeException e) {
+            warnings.add("the mods' biome layouts not read: " + e);
+        }
+        return out;
+    }
+
+    /**
      * The biome regions mods registered with TerraBlender, when it is installed: each region's
      * climate points, collected by running the region's own {@code addBiomes}, for Horizon's
      * {@code declare_biome_region}. TerraBlender's default regions (vanilla's layout) are left out:
@@ -469,6 +499,8 @@ public final class HorizonExport {
                         net.minecraft.commands.Commands.CommandSelection.DEDICATED,
                         net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER,
                         Runnable::run, Runnable::run).join();
+                // As MinecraftServer's constructor does: what each station's slots take.
+                managers.getRecipeManager().finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
                 // MinecraftServer.ReloadableResources: private in vanilla, public in NeoForge.
                 var made = Class.forName("net.minecraft.server.MinecraftServer$ReloadableResources")
                         .getDeclaredConstructor(net.minecraft.server.packs.resources.CloseableResourceManager.class,
@@ -560,6 +592,7 @@ public final class HorizonExport {
         root.add("items", items);
         root.add("creative_tabs", tabs);
         root.add("biome_regions", biomeRegions());
+        root.add("biome_layouts", biomeLayouts());
         // Every block's property names (vanilla's and the mods'), so the bridge can name the
         // states Horizon's world generation hands it.
         JsonObject properties = new JsonObject();

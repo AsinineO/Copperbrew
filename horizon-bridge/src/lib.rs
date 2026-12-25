@@ -776,6 +776,10 @@ trait Blocks {
     fn block_entity(&mut self, _pos: [i32; 3]) -> Option<Value> {
         None
     }
+    /// The structures with a piece at `pos` (or, without `piece`, whose whole box holds it), by id.
+    fn structures(&mut self, _pos: [i32; 3], _piece: bool) -> Vec<String> {
+        Vec::new()
+    }
     /// Takes the block entity away without dropping what it holds.
     fn remove_block_entity(&mut self, _pos: [i32; 3]) -> bool {
         false
@@ -799,6 +803,12 @@ impl Blocks for ServerBlocks<'_> {
         let level = host.level(self.1)?;
         let data = host.block_entity(level, pos)?.data(host)?;
         Some(creatures::json_of(&mod_api::Tag::Compound(data)))
+    }
+
+    fn structures(&mut self, pos: [i32; 3], piece: bool) -> Vec<String> {
+        let host = &*self.0;
+        let found = host.level(self.1).and_then(|level| level.structures_at(host, pos)).unwrap_or_default();
+        found.into_iter().filter(|s| if piece { s.in_piece } else { s.in_box }).map(|s| s.structure).collect()
     }
 
     fn remove_block_entity(&mut self, pos: [i32; 3]) -> bool {
@@ -1062,6 +1072,7 @@ fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
         Some("get") => json!({ "state": blocks.get(pos) }),
         Some("block_entity") => json!({ "nbt": blocks.block_entity(pos) }),
         Some("remove_block_entity") => json!({ "ok": blocks.remove_block_entity(pos) }),
+        Some("structures") => json!({ "ids": blocks.structures(pos, message["piece"].as_bool().unwrap_or(true)) }),
         Some("tick") => {
             let id = message["id"].as_str().unwrap_or_default();
             let delay = message["delay"].as_i64().unwrap_or(1) as i32;
@@ -2237,6 +2248,22 @@ struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
+    /// The mods' versions of vanilla's own data files, as horizon_pack.py collected them.
+    fn add_pack_finders(&self, _host: mod_api::HostSide<'_>, event: &mut mod_api::AddPackFindersEvent<'_>) {
+        let Ok(location) = mod_api::Identifier::parse("copperbrew_bridge:data/copperbrew_bridge/datapacks/vanilla_changes") else {
+            return;
+        };
+        let mut pack = mod_api::PackRegistration::new(location, mod_api::PackType::ServerData, mod_api::Text::literal("Mods' changes to vanilla"));
+        pack.always_active = true;
+        // Below the player's own packs, as Java puts mods' data.
+        pack.position = mod_api::PackPosition::Bottom;
+        match event.packs.add_pack_finders(pack) {
+            // No pack: no mod changes a vanilla file.
+            Ok(()) | Err(mod_api::PackFinderError::InvalidMetadata) => {}
+            Err(e) => eprintln!("Copperbrew: the mods' changes to vanilla's files are left out: {e}"),
+        }
+    }
+
     /// The client's guess at a click on a mod's block, as a Java client makes it before the
     /// server answers: the block's own `useItemOn` (then `useWithoutItem` for the main hand) run
     /// on the mods' client side. A click it uses up ends there, so the client does not go on to

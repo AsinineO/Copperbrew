@@ -599,6 +599,34 @@ def common_tags(export, mod):
     return count
 
 
+def forgiving_tags(jars, mod):
+    """The mods' tag files with every entry that is not Minecraft's made optional. Horizon drops a whole
+    tag for one entry it does not know (a mod's entity in minecraft:arrows), and with it every tag
+    naming that one; on Java each entry is there, so optional means the same."""
+    tags = {}
+    for jar in jars:
+        with zipfile.ZipFile(jar) as z:
+            for name in z.namelist():
+                if not re.fullmatch(r"data/[^/]+/tags/.+\.json", name) or (mod / name).exists():
+                    continue
+                try:
+                    tag = json.loads(z.read(name).decode("utf-8-sig"))
+                    values = [v if isinstance(v, dict) and "required" in v or entry.startswith(("minecraft:", "#minecraft:")) or ":" not in entry
+                              else {"id": entry, "required": False}
+                              for v in tag.get("values", []) for entry in [v if isinstance(v, str) else v["id"]]]
+                except (ValueError, KeyError, AttributeError):
+                    continue  # Horizon says what is wrong with it
+                # The mods' files of one tag add up, as here one file has to hold them all.
+                before = tags.get(name)
+                if before and not tag.get("replace"):
+                    tag = {**tag, "replace": before.get("replace", False), "remove": before.get("remove", []) + tag.get("remove", [])}
+                    values = before["values"] + values
+                tags[name] = {**tag, "values": values}
+    for name, tag in tags.items():
+        write_json(mod / name, tag)
+    return len(tags)
+
+
 def loader_models(export, jars, mod):
     """The mod loader's own model files (neoforge:item/default, the parent of many mods' item
     models), which come with the loader on Java. Horizon takes files only in a mod's own
@@ -662,6 +690,80 @@ def crafting_recipes(export, jars, mod):
                     write_json(written, {**json.loads(text), "copperbrew:id": recipe})
                     count += 1
     return count
+
+
+# The files Horizon reads from data packs only, whichever namespace they are in.
+PACK_ONLY = re.compile(r"data/[^/]+/(damage_type|worldgen/(density_function|noise|noise_settings|material_rule|material_condition|block_state_provider))/")
+
+
+def without_unknown_kinds(files):
+    """Leaves out the terrain files made with a mod's own kind of formula or surface rule, and those
+    built on them: Horizon opens no world while one it does not know is there.
+    shortcut: vanilla's file or none stands in, until the bridge answers those kinds with the mods' code."""
+    def strings(value, key=None):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                yield from strings(v, k)
+        elif isinstance(value, list):
+            for v in value:
+                yield from strings(v, key)
+        elif isinstance(value, str) and ":" in value:
+            yield key, value
+    inside = {name: set(strings(json.loads(data.decode("utf-8-sig")))) for name, data in files.items()
+              if PACK_ONLY.match(name) and "/worldgen/" in name and name.endswith(".json")}
+    out, gone = set(), set()
+    while True:
+        found = {name for name, values in inside.items() if name not in out and any(
+            v in gone or k == "type" and not v.startswith("minecraft:") for k, v in values)}
+        if not found:
+            return {name: data for name, data in files.items() if name not in out}, sorted(out)
+        out |= found
+        for name in found:
+            _, ns, _, _, path = name.split("/", 4)
+            if ns != "minecraft":  # vanilla's own stands in for that one
+                gone.add(f"{ns}:{path[:-5]}")
+
+
+def vanilla_changes(export, jars, mod):
+    """The mods' own versions of vanilla's data files (biomes, terrain, loot, recipes) and what their terrain
+    is made of. Horizon reads those from data packs only, so they become one the bridge supplies, always
+    on (`add_pack_finders`)."""
+    pack = mod / "data" / "copperbrew_bridge" / "datapacks" / "vanilla_changes"
+    rewritten = mod / "data" / "minecraft"
+    files = {}
+    for jar in jars:
+        with zipfile.ZipFile(jar) as z:
+            for name in z.namelist():
+                changes = name.startswith("data/minecraft/") and "/tags/" not in name
+                if (changes or PACK_ONLY.match(name)) and name.endswith((".json", ".nbt", ".mcfunction")):
+                    copy = mod / name  # answered or rewritten above
+                    data = copy.read_bytes() if copy.is_file() else z.read(name)
+                    if name.endswith(".json"):
+                        try:
+                            if json.loads(data.decode("utf-8-sig")).get("neoforge:conditions") == [{"type": "neoforge:false"}]:
+                                continue
+                        except (ValueError, AttributeError):
+                            continue  # broken in the jar: Java leaves it out too
+                    files[name] = data
+    for copy in list(rewritten.rglob("*")):
+        if copy.is_file() and copy.relative_to(rewritten).parts[0] != "tags":
+            copy.unlink()  # Horizon refuses the whole mod for one outside a data pack
+    # A biome layout the mods' code made, in the dimension's own file.
+    for of, source in export.get("biome_layouts", {}).items():
+        dimension = {"minecraft:nether": "minecraft:the_nether"}.get(of, of)
+        files[f"data/minecraft/dimension/{dimension.split(':')[1]}.json"] = json.dumps({
+            "type": dimension, "generator": {"type": "minecraft:noise", "settings": of,
+                                             "biome_source": {"type": "minecraft:multi_noise", **source}}}).encode()
+    files, unknown = without_unknown_kinds(files)
+    if unknown:
+        export.setdefault("warnings", []).append(
+            f"{len(unknown)} terrain files use a mod's own kinds and are left out: " + ", ".join(unknown[:8]))
+    if files:
+        write_json(pack / "pack.mcmeta", {"pack": {"description": "What the mods change of vanilla", "min_format": 121, "max_format": 121}})
+    for name, data in files.items():
+        (pack / name).parent.mkdir(parents=True, exist_ok=True)
+        (pack / name).write_bytes(data)
+    return len(files)
 
 
 def baked_models(exports, mod):
@@ -767,7 +869,8 @@ def merge_exports(exports):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    # Windows takes no command line past 32,767 letters, which some twenty mods reach: @FILE holds one argument a line.
+    ap = argparse.ArgumentParser(fromfile_prefix_chars="@")
     ap.add_argument("export", nargs="+",
                     help="the export of each Java process: one, or one per loader (with --loader and --bridge each)")
     ap.add_argument("--jar", action="append", default=[], help="a mod jar whose assets and data to layer")
@@ -856,6 +959,10 @@ def main():
         export["bridge_structures"] = java_structures(args.jar, mod, export["bridge_dimensions"])
         counts["structures"] = len(export["bridge_structures"])
 
+    forgiving_tags(args.jar, mod)
+    if args.bridge:
+        counts["vanilla_changes"] = vanilla_changes(export, args.jar, mod)
+
     # Horizon's copy of each jar. Horizon reads some files from every layer (biome and structure
     # modifiers add up rather than replace), so a file this script rewrote above is left out of the
     # jar's copy: only the rewritten one is read. The player's jar itself is never changed.
@@ -888,7 +995,10 @@ def main():
                 shutil.copyfile(jar, target)
         jars.append((jar_id, version, digest))
 
-    namespaces = [ns for ns in export.get("namespaces", []) if ns != args.id and ns != "copperbrew_bridge"]
+    # With those of mods that add no block or item (world generation only) but had a file rewritten:
+    # Horizon refuses all of a mod's content for one file outside its namespaces.
+    written = {d.name for side in ("data", "assets") for d in (mod / side).glob("*") if d.is_dir()}
+    namespaces = sorted((written | set(export.get("namespaces", []))) - {args.id, "copperbrew_bridge", "minecraft", "c"})
     jar_lines = []
     for jar_id, version, digest in jars:
         jar_lines += ["", "[[jar]]", f"id = {toml_string(jar_id)}", f"version = {toml_string(version)}",
@@ -924,6 +1034,7 @@ def main():
           f"{counts.get('creative_tabs', 0)} creative tabs, {len(jars)} jar layers, "
           f"{counts.get('java_features', 0)} features placed by the mods' own code, "
           f"{counts.get('conditions', 0)} conditional data files answered by the mods, "
+          f"{counts.get('vanilla_changes', 0)} of vanilla's files changed by the mods, "
           f"{counts.get('dimensions', 0)} dimensions generated by the mods' own code, "
           f"{counts.get('biomes', 0)} biomes without carvers of the mods' own kinds")
     left = export.get("mod_component_types_left_out", [])

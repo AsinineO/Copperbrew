@@ -321,6 +321,25 @@ public class BridgeLevel extends ServerLevel {
 
     private net.minecraft.world.level.gamerules.GameRules gameRules;
 
+    private net.minecraft.world.level.StructureManager structures;
+
+    /** The structures at a place, as Horizon made them. */
+    @Override
+    public net.minecraft.world.level.StructureManager structureManager() {
+        var making = BridgeDimensions.currentStructures();
+        if (making != null) {
+            return making;
+        }
+        if (structures == null) {
+            structures = new HorizonStructures(this);
+        }
+        return structures;
+    }
+
+    java.util.List<String> structuresAt(BlockPos pos, boolean piece) {
+        return bridge.askingIn(elsewhere, () -> bridge.structuresAt(pos, piece));
+    }
+
     private net.minecraft.world.level.lighting.LevelLightEngine lightEngine;
 
     /** For code that reads light from the engine and not the level: Horizon's too. */

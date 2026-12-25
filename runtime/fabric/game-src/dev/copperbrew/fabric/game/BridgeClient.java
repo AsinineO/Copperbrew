@@ -1018,6 +1018,12 @@ public final class BridgeClient {
             return rendering;
         }
 
+        /** The biome's colour at the place itself: Minecraft blends neighbours, for its own block drawing. */
+        @Override
+        public int getBlockTint(net.minecraft.core.BlockPos pos, net.minecraft.world.level.ColorResolver color) {
+            return color.getColor(getBiome(pos).value(), pos.getX(), pos.getZ());
+        }
+
         private static final net.minecraft.world.TickRateManager NORMAL_TICKS = new net.minecraft.world.TickRateManager();
 
         /** The server world's tick rate (frozen or not), or the normal one where it keeps none. */
