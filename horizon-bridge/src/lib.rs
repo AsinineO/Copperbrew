@@ -43,6 +43,7 @@ mod mods_folder;
 mod models;
 mod recipes;
 mod settings;
+mod settings_screen;
 mod portals;
 mod worn;
 mod dimensions;
@@ -2478,6 +2479,7 @@ fn register_settings(r: &mut dyn Registrar, config: &Value) {
             }
         }
     }
+    settings_screen::folders(folders.into_iter().map(|(group, folder)| (group.to_owned(), folder)).collect());
     log(&format!("{} settings from {mods} of the mods' files", all.len()));
     let _ = SETTINGS.set(all);
 }

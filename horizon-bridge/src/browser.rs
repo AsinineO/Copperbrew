@@ -11,6 +11,8 @@ use mod_api::client::widgets::{Button, Outcome, TextField, WidgetId, Widgets};
 use mod_api::{ClientHost, DrawContext, Flow, Identifier, Text};
 use serde_json::Value;
 
+use super::settings_screen;
+
 const CATEGORIES: [(&str, &str); 15] = [("", "All mods"), ("adventure", "Adventure"), ("decoration", "Decoration"), ("economy", "Economy"),
     ("equipment", "Equipment"), ("food", "Food"), ("game-mechanics", "Mechanics"), ("magic", "Magic"), ("mobs", "Mobs"), ("storage", "Storage"),
     ("technology", "Technology"), ("transportation", "Transport"), ("utility", "Utility"), ("worldgen", "World"), ("library", "Libraries")];
@@ -60,13 +62,21 @@ static STATE: LazyLock<Mutex<Browser>> = LazyLock::new(Mutex::default);
 static OPEN: AtomicBool = AtomicBool::new(false);
 /// Client ticks left in which to open: the chat or pause menu it was asked from closes first.
 static WANTED: AtomicU8 = AtomicU8::new(0);
+/// A button asked for the screen to close: the hook it is pressed in cannot.
+static LEAVE: AtomicBool = AtomicBool::new(false);
 
 fn state() -> MutexGuard<'static, Browser> {
     STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-pub(super) fn want() {
+/// Opens the screen, on the mods' settings or on the mods to add.
+pub(super) fn want(settings: bool) {
+    settings_screen::SHOWN.store(settings, Ordering::Relaxed);
     WANTED.store(40, Ordering::Relaxed);
+}
+
+pub(super) fn leave() {
+    LEAVE.store(true, Ordering::Relaxed);
 }
 
 /// Whether the mods' screen that is open is this one.
@@ -78,6 +88,9 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     if OPEN.load(Ordering::Relaxed) && host.mod_screen() != Some(super::SCREEN) {
         OPEN.store(false, Ordering::Relaxed);
     }
+    if LEAVE.swap(false, Ordering::Relaxed) && open(host) {
+        host.mod_screen_close(super::SCREEN);
+    }
     let left = WANTED.load(Ordering::Relaxed);
     if left > 0 {
         WANTED.store(left - 1, Ordering::Relaxed);
@@ -86,6 +99,9 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
         } else {
             WANTED.store(0, Ordering::Relaxed);
             OPEN.store(true, Ordering::Relaxed);
+            if settings_screen::shown() {
+                return settings_screen::opened(host);
+            }
             let mut b = state();
             if b.ids.is_empty() {
                 b.set_up();
@@ -257,19 +273,19 @@ fn places([width, height]: [f32; 2]) -> ([f32; 4], [f32; 4]) {
     ([84.0, 30.0, width - 90.0, bottom - 30.0], [6.0, 30.0, 74.0, bottom - 30.0])
 }
 
-fn over([x, y, w, h]: [f32; 4], [mx, my]: [f32; 2]) -> bool {
+pub(super) fn over([x, y, w, h]: [f32; 4], [mx, my]: [f32; 2]) -> bool {
     mx >= x && my >= y && mx < x + w && my < y + h
 }
 
 /// The screen's size when it was last drawn: the input hooks are not told it.
 static SIZE: Mutex<[f32; 2]> = Mutex::new([427.0, 240.0]);
 
-fn size() -> [f32; 2] {
+pub(super) fn size() -> [f32; 2] {
     SIZE.lock().map(|s| *s).unwrap_or([427.0, 240.0])
 }
 
 /// `text` in lines no wider than `width`; what is past `most` lines is cut off with dots.
-fn lines(text: &str, width: f32, most: usize, wide: impl Fn(&str) -> f32) -> Vec<String> {
+pub(super) fn lines(text: &str, width: f32, most: usize, wide: impl Fn(&str) -> f32) -> Vec<String> {
     let mut out = vec![String::new()];
     for word in text.split_whitespace() {
         let count = out.len();
@@ -303,6 +319,9 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f3
     let [width, height] = draw.size();
     if let Ok(mut size) = SIZE.lock() {
         *size = [width, height];
+    }
+    if settings_screen::shown() {
+        return settings_screen::draw(host, draw, mouse);
     }
     let (list, side) = places([width, height]);
     let b = &mut *state();
@@ -404,6 +423,9 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f3
 }
 
 pub(super) fn pressed(host: &dyn ClientHost, at: [f32; 2], button: i32, modifiers: u32) -> Flow {
+    if settings_screen::shown() {
+        return settings_screen::pressed(host, at, button, modifiers);
+    }
     let (list, side) = places(size());
     let mut b = state();
     let outcome = b.widgets.mouse_pressed(host, at, button, modifiers);
@@ -429,16 +451,25 @@ pub(super) fn pressed(host: &dyn ClientHost, at: [f32; 2], button: i32, modifier
 }
 
 pub(super) fn released(button: i32) -> Flow {
+    if settings_screen::shown() {
+        return settings_screen::released(button);
+    }
     state().widgets.mouse_released(button);
     Flow::Cancel
 }
 
 pub(super) fn dragged(host: &dyn ClientHost, at: [f32; 2], button: i32) -> Flow {
+    if settings_screen::shown() {
+        return settings_screen::dragged(host, at, button);
+    }
     state().widgets.mouse_dragged(host, at, button);
     Flow::Cancel
 }
 
 pub(super) fn scrolled(by: f32) -> Flow {
+    if settings_screen::shown() {
+        return settings_screen::scrolled(by);
+    }
     let (list, _) = places(size());
     let mut b = state();
     let end = (b.found.len() as f32 * ROW - list[3]).max(0.0);
@@ -450,12 +481,18 @@ pub(super) fn scrolled(by: f32) -> Flow {
 }
 
 pub(super) fn key(host: &dyn ClientHost, key: &str, modifiers: u32) -> Flow {
+    if settings_screen::shown() {
+        return settings_screen::key(host, key, modifiers);
+    }
     let mut b = state();
     let outcome = b.widgets.key_pressed(host, key, modifiers);
     b.press(outcome)
 }
 
 pub(super) fn typed(host: &dyn ClientHost, c: char) -> Flow {
+    if settings_screen::shown() {
+        return settings_screen::typed(host, c);
+    }
     let mut b = state();
     if b.widgets.focused() != Some(b.ids[0]) {
         let field = b.ids[0];
@@ -465,17 +502,17 @@ pub(super) fn typed(host: &dyn ClientHost, c: char) -> Flow {
     Flow::Cancel
 }
 
-/// The pause menu's own button for it, in the corner no other button uses.
-const PAUSE: [f32; 4] = [6.0, 6.0, 90.0, 20.0];
+/// The pause menu's own buttons for the two screens, in the corner no other button uses.
+const PAUSE: [(&str, [f32; 4]); 2] = [("Add mods", [6.0, 6.0, 90.0, 20.0]), ("Mod settings", [6.0, 30.0, 90.0, 20.0])];
 
 pub(super) fn draw_pause(draw: &mut dyn DrawContext, mouse: [f32; 2]) {
-    let _ = draw.widget_button(PAUSE, &Text::literal("Add mods"), true, over(PAUSE, mouse));
+    for (name, place) in PAUSE {
+        let _ = draw.widget_button(place, &Text::literal(name), true, over(place, mouse));
+    }
 }
 
 pub(super) fn pressed_pause(at: [f32; 2], button: i32) -> Flow {
-    if button != 0 || !over(PAUSE, at) {
-        return Flow::Continue;
-    }
-    want();
+    let Some(which) = PAUSE.iter().position(|(_, place)| button == 0 && over(*place, at)) else { return Flow::Continue };
+    want(which == 1);
     Flow::Cancel
 }

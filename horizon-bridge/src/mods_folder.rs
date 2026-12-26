@@ -188,7 +188,7 @@ pub(super) fn command(host: &mut dyn ServerHost, event: &mut mod_api::RunModComm
     }
     match literals.get(1) {
         Some(&"restart") => restart(host),
-        _ => super::browser::want(),
+        _ => super::browser::want(false),
     }
     Flow::Cancel
 }
