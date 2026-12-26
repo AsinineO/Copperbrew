@@ -108,7 +108,15 @@ public final class Bridge {
         }
     }
 
+    private int requests;
+
+    /** Tells one request's time from the next's. */
+    int requests() {
+        return requests;
+    }
+
     private void handle(JsonObject request) {
+        requests++;
         if (!request.has("op")) {
             System.err.println("[copperbrew] answer nobody waits for: " + request);
             return;
@@ -205,6 +213,8 @@ public final class Bridge {
                     }
                 }
                 case "storage" -> Storages.answer(level, request, done);
+                case "commands" -> BridgeCommands.list(server, done);
+                case "command" -> BridgeCommands.run(server, level, player(request), request, done);
                 case "ping" -> done.addProperty("pong", true);
                 case "adopt" -> level.adoptBlockEntities(request.getAsJsonArray("block_entities"));
                 case "save" -> { }
@@ -512,7 +522,7 @@ public final class Bridge {
     /** Requests about blocks alone, many a tick: what became of the players is told with the next other one. */
     private static final java.util.Set<String> BLOCKS_ONLY = java.util.Set.of("shape", "neighbor", "feature", "piece", "chunk", "structure");
 
-    private static final java.util.Set<String> PLAYER_BLOCK_OPS = java.util.Set.of("placed", "use", "use_item", "will_destroy", "click", "item", "storage");
+    private static final java.util.Set<String> PLAYER_BLOCK_OPS = java.util.Set.of("placed", "use", "use_item", "will_destroy", "click", "item", "storage", "command");
 
     static final boolean DEBUG_USE = System.getenv("COPPERBREW_DEBUG_USE") != null;
 
@@ -714,6 +724,7 @@ public final class Bridge {
             }
             for (BridgePlayer p : here) {
                 BridgeTicks.playerEnd(p);
+                ImmersivePortals.tick(p, level);
             }
             BridgeTicks.levelEnd(level);
             if (client != null && here.contains(client.serverPlayer())) {
@@ -1242,7 +1253,7 @@ public final class Bridge {
     }
 
     MinecraftServer server() {
-        return server;
+        return server == null ? BridgeServer.current() : server; // while it is made, too
     }
 
     /** The block and sky light at {@code pos} in the world Horizon answers for, or null where it can't say. */

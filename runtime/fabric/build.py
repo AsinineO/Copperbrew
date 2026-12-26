@@ -79,7 +79,7 @@ def build_game_side(out):
         return
     with tempfile.TemporaryDirectory() as classes:
         result = subprocess.run([tool("javac"), "--release", "25", "-Xlint:all,-processing,-classfile,-options",
-                        "-proc:none", "-cp", listing.read_text(encoding="utf-8").strip(), "-d", classes, *sources])
+                        "-proc:none", "-cp", os.pathsep.join([listing.read_text(encoding="utf-8").strip(), *mixin_libs()]), "-d", classes, *sources])
         if result.returncode != 0:
             sys.exit("javac failed (game side)")
         subprocess.run([tool("jar"), "cf", str(out), "-C", classes, "."], check=True)

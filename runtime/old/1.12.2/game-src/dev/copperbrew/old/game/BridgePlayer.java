@@ -360,9 +360,12 @@ final class BridgePlayer extends EntityPlayerMP {
         return new BlockPos(posX, posY, posZ);
     }
 
+    /** The level of the command being run, as Horizon has it. */
+    int commandLevel;
+
     @Override
     public boolean canUseCommand(int level, String command) {
-        return capabilities.isCreativeMode;
+        return level <= commandLevel || capabilities.isCreativeMode;
     }
 
     /** The server's end of the first player's connection: where the client's player stands is Horizon's to say. */

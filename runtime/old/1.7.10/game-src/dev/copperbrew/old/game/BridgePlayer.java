@@ -346,9 +346,12 @@ final class BridgePlayer extends EntityPlayerMP {
         travel(to, BridgeServer.world(BridgeServer.name(to)).getDefaultTeleporter());
     }
 
+    /** The level of the command being run, as Horizon has it. */
+    int commandLevel;
+
     @Override
     public boolean canCommandSenderUseCommand(int level, String command) {
-        return capabilities.isCreativeMode;
+        return level <= commandLevel || capabilities.isCreativeMode;
     }
 
     /** The server's end of the first player's connection: where the client's player stands is Horizon's to say. */

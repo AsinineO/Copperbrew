@@ -263,7 +263,7 @@ drop withStandIn
 drop stem
 drop addFields
 drop made
- +stem\(server, resources\); =>
+ stem\(server, resources\); =>  null;
 ^            Object bus = (.*)\n(.*)\n\n( +)for \(String name : new String\[\] \{"ServerAboutToStartEvent", "ServerStartingEvent" => \3net.minecraftforge.fml.LogicalSidedProvider.setServer(() -> this);\n\3Object bus = \1\n\2\n\3for (String name : new String[] {"FMLServerAboutToStartEvent", "FMLServerStartingEvent"
 "ServerStartedEvent" => "FMLServerStartedEvent"
 "net\.minecraftforge\.event\.server\." => "net.minecraftforge.fml.event.server."
@@ -310,6 +310,8 @@ drop gameEvent
 drop enabledFeatures
 drop structureManager
 drop getEntities
+drop sectioned
+^    private net\.minecraft\.world\.level\.entity\.LevelEntityGetter.* entityGetter;\n =>
 drop scheduleTick
 drop scheduleTick
 drop scheduleTick
@@ -415,3 +417,5 @@ item\.isRemoved\(\) => item.removed
 item\.isRemoved\(\) => item.removed
 [BridgeClient.java]
 (this\.minecraft = Minecraft\.getInstance\(\); // the real one, running unseen)$ => \1\n        BridgeGraphics.takeItems(minecraft);
+[ImmersivePortals.java]
+java\.util\.Set\.of\(\), =>

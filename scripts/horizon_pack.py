@@ -22,6 +22,7 @@ import base64
 import concurrent.futures
 import hashlib
 import json
+import os
 import re
 import shutil
 import struct
@@ -257,17 +258,16 @@ PLACED_REDIRECTS = {}
 
 class JarData:
     """The data files of the mods' jars, read on demand, the later jar's file winning."""
+    known = {}
 
     def __init__(self, jars):
         self.jars = [opened(j).jar for j in jars]
+        # Which jar has a file, worked out once: asking hundreds of jars for each file takes longer than reading it.
+        self.where = self.known.get(tuple(jars)) or self.known.setdefault(tuple(jars), {name: z for z in self.jars for name in z.NameToInfo})
 
     def read(self, path):
-        for z in reversed(self.jars):
-            try:
-                return json.loads(z.read(path).decode("utf-8"))
-            except KeyError:
-                continue
-        return None
+        z = self.where.get(path)
+        return json.loads(z.read(path).decode("utf-8")) if z else None
 
 
 def namespace(text):
@@ -762,7 +762,9 @@ def gathered(made, mod, out):
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
-            z.writestr("META-INF/neoforge.mods.toml", '[[mods]]\nmodId = "copperbrew_made"\nversion = "1"\n')
+            def put(name, data):  # without the time of now: the same files are the same jar
+                z.writestr(zipfile.ZipInfo(name), data, zipfile.ZIP_DEFLATED, compresslevel=1)
+            put("META-INF/neoforge.mods.toml", '[[mods]]\nmodId = "copperbrew_made"\nversion = "1"\n')
             for name, data in sorted(made.files.items()):
                 side, ns, kind = name.split("/")[:3]
                 if found := re.fullmatch(r"data/([^/]+)/horizon/(block|item)/(.+)\.json", name):
@@ -770,7 +772,7 @@ def gathered(made, mod, out):
                     declared[found[2]][f"{found[1]}:{found[3]}"] = json.loads(data)
                 elif side == "assets" or ns != "copperbrew_bridge" and kind != "horizon":
                     names.add(name)
-                    z.writestr(name, data)
+                    put(name, data)
         write_json(out.with_name("declared.json"), declared)
     for name, data in made.files.items():
         if name not in names:
@@ -780,6 +782,8 @@ def gathered(made, mod, out):
         folder.mkdir(parents=True, exist_ok=True)
         for name, data in loose[folder]:
             (mod / name).write_bytes(data)
+            # A time that goes with the content: Horizon works everything out anew when a file's changes.
+            os.utime(mod / name, (when := 1_000_000_000 + zlib.crc32(data) % 500_000_000, when))
     with concurrent.futures.ThreadPoolExecutor() as many:
         list(many.map(written, loose))
     return names
@@ -1322,15 +1326,17 @@ def vanilla_changes(export, jars, mod, minecraft=None):
 
 
 SIDES = (None, "down", "up", "north", "south", "west", "east")
+FACE = struct.Struct("<20fiHBB")
 
 
 def packed_faces(quads, textures):
     """A baked model's faces as `quad` in horizon-bridge/src/baked.rs reads them, 88 bytes each: corners and
     texture coordinates, tint, texture number, side, shaded. Those drawn twice, or too small to see, are left out."""
-    out = {}
+    out, pack = {}, FACE.pack
     for texture, side, tint, shaded, *at in quads:
-        if max(max(at[a:12:3]) - min(at[a:12:3]) for a in range(3)) >= 0.004:
-            out[struct.pack("<20fiHBB", *at, tint, textures.index(texture), SIDES.index(side), bool(shaded))] = None
+        x, y, z = at[0:12:3], at[1:12:3], at[2:12:3]
+        if max(x) - min(x) >= 0.004 or max(y) - min(y) >= 0.004 or max(z) - min(z) >= 0.004:
+            out[pack(*at, tint, textures.index(texture), SIDES.index(side), bool(shaded))] = None
     return b"".join(out)
 
 
@@ -1472,6 +1478,8 @@ def merge_exports(exports):
     merged = {}
     for export in exports:
         for key, value in export.items():
+            if key == "baked_models":
+                continue  # the largest by far, and `baked_models` reads each export's own
             if key not in merged:
                 merged[key] = json.loads(json.dumps(value))
             elif isinstance(value, list) and isinstance(merged[key], list):
@@ -1482,10 +1490,33 @@ def merge_exports(exports):
             elif isinstance(value, dict) and isinstance(merged[key], dict):
                 for k, v in value.items():
                     if key != "block_properties" and isinstance(v, list) and isinstance(merged[key].get(k), list):
-                        merged[key][k] += [x for x in v if x not in merged[key][k]]
+                        there = set(map(repr, merged[key][k]))
+                        merged[key][k] += [x for x in v if repr(x) not in there]
                     else:
                         merged[key].setdefault(k, v)
     return merged
+
+
+def unreadable(jar):
+    """The data files of a jar that are no JSON."""
+    with opened(jar) as z:
+        return [n for n in z.namelist() if n.startswith("data/") and n.endswith(".json") and not readable(z.read(n))]
+
+
+def copied(jar, replaced, store):
+    """Puts Horizon's copy of a jar in `store`, without code and the files `replaced`; answers its name there."""
+    staging = store / f"staging-{os.getpid()}.jar"
+    with opened(jar) as z, zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as out:
+        for info in z.infolist():
+            if info.filename not in replaced and not info.filename.endswith((".class", ".jar")):
+                out.writestr(info, z.read(info.filename))
+    digest = sha512(staging)
+    target = store / f"{digest}.jar"
+    if target.exists():
+        staging.unlink()  # that one keeps its time, by which Horizon knows it
+    else:
+        staging.replace(target)
+    return digest
 
 
 def main():
@@ -1631,37 +1662,34 @@ def main():
     known = json.loads(copies.read_text(encoding="utf-8")) if copies.exists() else {}
     kept = {}
     store = home / "jars"
+    of_mods = [pictures(args.jar, args.loader_jar, home / "copperbrew" / "pictures.jar")]
     packed = "data/copperbrew_bridge/datapacks/vanilla_changes/"
     store.mkdir(parents=True, exist_ok=True)
     ours = [home / "copperbrew" / "made.jar"] if args.bridge else []
-    for jar in [*args.jar, pictures(args.jar, args.loader_jar, home / "copperbrew" / "pictures.jar"), *ours]:
-        jar_id, version, has_layers = mod_identity(jar)
-        if not has_layers:
-            continue
+    of_mods = [(jar, *mod_identity(jar)) for jar in [*args.jar, *of_mods, *ours]]
+    of_mods = [(jar, jar_id, version, "{} {} {}".format(jar, (about := Path(jar).stat()).st_size, about.st_mtime_ns))
+               for jar, jar_id, version, has_layers in of_mods if has_layers]
+    # A process for each processor, and only for the jars that are new or changed since last time.
+    new = [one for one in of_mods if one[3] not in known]
+    many = concurrent.futures.ProcessPoolExecutor(min(len(new) + 1, os.cpu_count() or 1, 16))
+    bad = {**{one[3]: known[one[3]] for one in of_mods if one[3] in known}, **dict(zip([one[3] for one in new], many.map(unreadable, [one[0] for one in new])))}
+    for jar, jar_id, version, about in of_mods:
         with opened(jar) as z:
             replaced = {n for n in z.namelist() if n.startswith(("data/", "assets/")) and
                         (jar not in ours and n in made or n in mod.files and n not in made or packed + n in mod.files)}
-            replaced |= {n for n in z.namelist() if n.startswith("data/") and n.endswith(".json") and not readable(z.read(n))}
+            replaced |= set(bad[about])
             # The mods' title screens, never shown here: huge pictures the game would hold in memory all along.
             replaced |= {n for n in z.namelist() if re.fullmatch(r"assets/[^/]+/textures/(.*/)?panorama[^/]*(/.*)?\.png", n)}
-        about = Path(jar).stat()
-        stamp = f"{jar} {about.st_size} {about.st_mtime_ns} {hashlib.sha1('|'.join(sorted(replaced)).encode()).hexdigest()}"
+        stamp = f"{about} {hashlib.sha1('|'.join(sorted(replaced)).encode()).hexdigest()}"
         digest = known.get(stamp)
         if not digest or not (store / f"{digest}.jar").exists():
-            staging = store / "staging.jar"
-            with opened(jar) as z, zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as out:
-                for info in z.infolist():
-                    if info.filename not in replaced and not info.filename.endswith((".class", ".jar")):
-                        out.writestr(info, z.read(info.filename))
-            digest = sha512(staging)
-            target = store / f"{digest}.jar"
-            if target.exists():
-                staging.unlink()
-            else:
-                staging.replace(target)
+            digest = many.submit(copied, jar, replaced, store)
         counts["replaced"] = counts.get("replaced", 0) + len(replaced)
-        kept[stamp] = digest
         jars.append((jar_id, version, digest))
+        kept[about], kept[stamp] = bad[about], len(jars) - 1
+    jars = [(jar_id, version, digest if isinstance(digest, str) else digest.result()) for jar_id, version, digest in jars]
+    many.shutdown()
+    kept = {one: jars[told][2] if isinstance(told, int) else told for one, told in kept.items()}
     write_json(copies, kept)
     # The copies made here for earlier packings, which the launcher would otherwise copy at every start.
     aside = Path(__file__).resolve().parents[2] / "old-builds" / "packed-jars"

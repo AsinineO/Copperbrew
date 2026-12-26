@@ -467,3 +467,7 @@ net\.minecraft\.client\.renderer\.block\.BlockAndTintGetter => net.minecraft.wor
 neo\("onInteractEntity", player, entity, hand, entity\.position\(\)\) instanceof => (neo("onInteractEntityAt", player, entity, net.minecraft.world.phys.Vec3.ZERO, hand) instanceof InteractionResult at ? at : neo("onInteractEntity", player, entity, hand)) instanceof
 [Storages.java]
 \bBlockEntityTypes\b => BlockEntityType
+[BridgeCommands.java]
+net\.minecraft\.server\.permissions\.LevelBasedPermissionSet\.forLevel\(\s*net\.minecraft\.server\.permissions\.PermissionLevel\.byId\(level\)\) => level
+[ImmersivePortals.java]
+, yaw, pitch, false\); => , yaw, pitch);

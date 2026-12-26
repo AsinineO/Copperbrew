@@ -1233,7 +1233,27 @@ public class BridgeLevel extends ServerLevel {
 
     @Override
     public net.minecraft.world.level.entity.LevelEntityGetter<net.minecraft.world.entity.Entity> getEntities() {
-        return new net.minecraft.world.level.entity.LevelEntityGetter<>() {
+        if (entityGetter == null || entityGetterOf != bridge.requests()) {
+            entityGetterOf = bridge.requests();
+            entityGetter = sectioned();
+        }
+        return entityGetter;
+    }
+
+    private net.minecraft.world.level.entity.LevelEntityGetter<net.minecraft.world.entity.Entity> entityGetter;
+    private int entityGetterOf;
+
+    /**
+     * Minecraft's own kind, as mods look inside it: its sections hold the entities there were when
+     * a request first asked (shortcut: not those added since, fill them as they are born once a mod needs that).
+     */
+    private static net.minecraft.world.level.entity.LevelEntityGetter<net.minecraft.world.entity.Entity> sectioned() {
+        var sections = new net.minecraft.world.level.entity.EntitySectionStorage<net.minecraft.world.entity.Entity>(
+                net.minecraft.world.entity.Entity.class, chunk -> net.minecraft.world.level.entity.Visibility.TICKING);
+        for (var e : BridgeCreatures.all()) {
+            sections.getOrCreateSection(net.minecraft.core.SectionPos.asLong(e.blockPosition())).add(e);
+        }
+        return new net.minecraft.world.level.entity.LevelEntityGetterAdapter<>(new net.minecraft.world.level.entity.EntityLookup<>(), sections) {
             @Override
             public net.minecraft.world.entity.Entity get(int id) {
                 return BridgeCreatures.byId(id);

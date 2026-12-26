@@ -309,10 +309,17 @@ def usable(jars, notes, minecraft="26.3"):
 
 
 def scan(jars, minecraft="26.3"):
+    """What the analyser says of these jars together, remembered while they and it stay as they are."""
+    about = [[str(p), p.stat().st_size, p.stat().st_mtime_ns] for p in [SCAN, *map(Path, jars)]]
+    kept = WORK / "scans" / (hashlib.sha1(json.dumps([minecraft, about]).encode()).hexdigest() + ".json")
+    if kept.exists():
+        return json.loads(kept.read_text(encoding="utf-8"))
     r = subprocess.run([str(SCAN), "scan", *map(str, jars), "--target", minecraft, "--json"], capture_output=True)
     if r.returncode:
         say(f"  the jars could not be checked: {r.stderr.decode(errors='replace')[-300:]}")
         return {"checks": [], "jars": []}
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_bytes(r.stdout)
     return json.loads(r.stdout)
 
 
@@ -369,8 +376,10 @@ def unpack_bundled(jar, parent, out, mods):
         for info in z.infolist():
             if not (info.filename.startswith("META-INF/jars/") and info.filename.endswith(".jar")):
                 continue
-            dest = out / info.filename.rsplit("/", 1)[-1]
+            # In a folder named after what is in it: two mods may bundle different jars of one name.
+            dest = out / f"{info.CRC:08x}" / info.filename.rsplit("/", 1)[-1]
             if not (dest.exists() and dest.stat().st_size == info.file_size):
+                dest.parent.mkdir(exist_ok=True)
                 dest.write_bytes(z.read(info))
             unpack_bundled(dest, jar, out, mods)
 
@@ -765,10 +774,11 @@ def prepare_jars(args, notes):
         assets += translate.layers([j for j in those if j in shown], engine / "client" / "versions" / version / f"{version}.jar",
                                    MC_CLASSPATH.read_text(encoding="utf-8").split(os.pathsep)[0], WORK / "layers" / version)
 
-    for version, those in layered.items():
+    def legacy(version):
         (WORK / "layers" / version).mkdir(parents=True, exist_ok=True)
-        assets.append(legacy_layer.layer(WORK / f"export-{version}.json", version, those, shown, WORK / "layers" / version / f"mods-{version}.jar",
-                                         OLD_ENGINES / version / "client" / "versions" / version / f"{version}.jar"))
+        return legacy_layer.layer(WORK / f"export-{version}.json", version, layered[version], shown, WORK / "layers" / version / f"mods-{version}.jar",
+                                  OLD_ENGINES / version / "client" / "versions" / version / f"{version}.jar")
+    assets += at_once(legacy, layered)
 
     # One Horizon content mod with both, in the test instance.
     say("- packing the mods' blocks, items and assets into the copperbrew-test instance")

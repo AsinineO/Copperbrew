@@ -5,6 +5,7 @@
 The code is done by runtime/translate, the data files by old_data.py. The mod's own jar is only
 read. Each classes file is one classpath, jars parted by ';'.
 """
+import concurrent.futures
 import hashlib
 import io
 import json
@@ -145,22 +146,36 @@ def gone_pictures(old_client, new_client):
 
 def layers(jars, old_client, new_client, out):
     """The files of mods for a far older Minecraft (`old_client`, its jar) as Horizon reads them: a copy in `out`,
-    without code, of each jar and each jar in it that has any. Done again when a jar or the rules changed."""
-    out.mkdir(parents=True, exist_ok=True)
-    stamp = json.dumps([[str(p), p.stat().st_size, p.stat().st_mtime]
-                        for p in [Path(__file__), Path(old_data.__file__), Path(older_data.__file__), *jars]])
-    record = out / "made.json"
-    if record.exists():
-        made = json.loads(record.read_text(encoding="utf-8"))
-        if made["of"] == stamp:
-            return [out / name for name in made["files"]]
+    without code, of each jar and each jar in it that has any. Each jar's are kept, in a folder of their own, until
+    the jar or the rules change; the new ones are made side by side."""
+    rules = [Path(__file__), Path(old_data.__file__), Path(older_data.__file__), Path(old_client), Path(new_client)]
+    folders = [out / hashlib.sha1(json.dumps([[str(p), p.stat().st_size, p.stat().st_mtime] for p in [*rules, jar]]).encode()).hexdigest()[:16]
+               for jar in [Path(old_client), *jars]]
+    new = [(jar, folder) for jar, folder in zip([None, *jars], folders) if not (folder / "made.json").exists()]
+    if new:
+        with zipfile.ZipFile(old_client) as old:
+            # One number for both before 1.17, and no such file before 1.14.
+            pack = json.loads(old.read("version.json"))["pack_version"] if "version.json" in old.namelist() else 3
+        data_format, assets_format = (pack["data"], pack["resource"]) if isinstance(pack, dict) else (pack, pack)
+        version = {"data": (data_format, 0), "assets": (assets_format, 0)}
+        with concurrent.futures.ProcessPoolExecutor(min(len(new), os.cpu_count() or 1, 16), initializer=learned, initargs=(old_client, new_client)) as many:
+            list(many.map(layer, *zip(*new), [old_client] * len(new), [new_client] * len(new), [version] * len(new)))
+    files = {}
+    for folder in folders:
+        for name in json.loads((folder / "made.json").read_text(encoding="utf-8")):
+            files.setdefault(name, folder / name)
+    return list(files.values())
+
+
+def learned(old_client, new_client):
+    """What `old_data` has to know of the two games, in each process of its own."""
     with zipfile.ZipFile(old_client) as old, zipfile.ZipFile(new_client) as new:
         old_data.learn(old, new)
-        # One number for both before 1.17, and no such file before 1.14.
-        pack = json.loads(old.read("version.json"))["pack_version"] if "version.json" in old.namelist() else 3
-    data_format, assets_format = (pack["data"], pack["resource"]) if isinstance(pack, dict) else (pack, pack)
-    version = {"data": (data_format, 0), "assets": (assets_format, 0)}
-    files = {f"minecraft-{Path(old_client).stem}.jar": gone_pictures(old_client, new_client)}
+
+
+def layer(jar, folder, old_client, new_client, version):
+    """One jar's part of `layers`, or for no jar the old game's own."""
+    files = {}
 
     def add(name, content):
         with zipfile.ZipFile(io.BytesIO(content)) as z:
@@ -169,12 +184,14 @@ def layers(jars, old_client, new_client, out):
                     add(inner.rpartition("/")[2], z.read(inner))
             if name not in files and any(n.startswith(("data/", "assets/")) and not n.endswith("/") for n in z.namelist()):
                 files[name] = data(content, version, far=True)
-    for jar in jars:
+    if jar:
         add(jar.name, jar.read_bytes())
+    else:
+        files[f"minecraft-{Path(old_client).stem}.jar"] = gone_pictures(old_client, new_client)
+    folder.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
-        (out / name).write_bytes(content)
-    record.write_text(json.dumps({"of": stamp, "files": list(files)}), encoding="utf-8")
-    return [out / name for name in files]
+        (folder / name).write_bytes(content)
+    (folder / "made.json").write_text(json.dumps(list(files)), encoding="utf-8")  # last: with it, all are there
 
 
 def translate(java, old, new, shims, gone, jars):
@@ -183,12 +200,16 @@ def translate(java, old, new, shims, gone, jars):
     subprocess.run([str(java), "-cp", os.pathsep.join([str(TRANSLATE / "translate.jar"), libraries]), "dev.copperbrew.translate.Translator",
                     str(old), str(new), str(shims), str(gone), *(str(p) for pair in jars for p in pair)], check=True)
     # Minecraft's own jar comes first in each list.
-    clients = [zipfile.ZipFile(Path(listed).read_text(encoding="utf-8").strip().split(";")[0]) for listed in (old, new)]
-    old_data.learn(*clients)
-    pack = json.loads(clients[0].read("version.json"))["pack_version"]
+    clients = [Path(listed).read_text(encoding="utf-8").strip().split(";")[0] for listed in (old, new)]
+    with zipfile.ZipFile(clients[0]) as z:
+        pack = json.loads(z.read("version.json"))["pack_version"]
     version = {"data": (pack["data_major"], pack["data_minor"]), "assets": (pack["resource_major"], pack["resource_minor"])}
-    for _, out in jars:
-        Path(out).write_bytes(data(Path(out).read_bytes(), version))
+    with concurrent.futures.ProcessPoolExecutor(min(len(jars), os.cpu_count() or 1, 16), initializer=learned, initargs=clients) as many:
+        list(many.map(converted, [out for _, out in jars], [version] * len(jars)))
+
+
+def converted(jar, version):
+    Path(jar).write_bytes(data(Path(jar).read_bytes(), version))
 
 
 def translated(jars, loader, java, old, new, out):

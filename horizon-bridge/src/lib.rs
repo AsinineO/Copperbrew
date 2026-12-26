@@ -35,6 +35,7 @@ static CONFIG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 mod baked;
 mod browser;
 mod crafting;
+mod commands;
 mod creatures;
 mod declared;
 mod keys;
@@ -304,6 +305,14 @@ fn start_groups(config: &Value) {
         return;
     }
     for g in 0..group_count() {
+        // Listened to from the start: a front end writes its log to the same pipe, and one nobody reads stands still.
+        std::thread::spawn(move || {
+            if let Some(link) = group(g).and_then(|group| group.link.lock().ok()).as_mut().and_then(|slot| slot.as_mut()) {
+                if link.wait_ready().is_some() {
+                    log(&format!("{} ready after {} s", group(g).map_or("java", |group| group.name.as_str()), now_s()));
+                }
+            }
+        });
         for i in 0..helpers {
             std::thread::spawn(move || {
                 let Some(group) = group(g) else { return };
@@ -3256,10 +3265,14 @@ impl Hooks for Mod {
 
     fn register_commands(&self, _: &mut dyn ServerHost, event: &mut mod_api::RegisterCommandsEvent<'_>) {
         event.commands.extend(mods_folder::COMMANDS.map(mod_api::Command::new));
+        commands::register(event);
     }
 
     fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut mod_api::RunModCommandEvent<'_>) -> Flow {
-        mods_folder::command(host, event)
+        match mods_folder::command(host, event) {
+            Flow::Continue => commands::run(host, event),
+            done => done,
+        }
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerLoggedInEvent) {
@@ -3633,6 +3646,7 @@ impl Hooks for Mod {
             .collect();
         let rules = json!({ "op": "rules", "rules": rules });
         call(host, rules.clone());
+        commands::ask(host);
         if let Ok(mut setup) = SETUP.lock() {
             setup.0 = vec![world, rules];
             setup.1 += 1;

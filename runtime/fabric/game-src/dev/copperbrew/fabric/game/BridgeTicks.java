@@ -135,6 +135,7 @@ final class BridgeTicks {
 
     /** One client tick of the mods' client side: key checks, HUD state, what they send the server. */
     static void client(net.minecraft.client.Minecraft minecraft) {
+        BridgeMixins.run(minecraft, net.minecraft.client.Minecraft.class, "tick");
         for (String when : new String[] {"START_CLIENT_TICK", "END_CLIENT_TICK"}) {
             try {
                 String hook = when.startsWith("START") ? "fireClientTickPre" : "fireClientTickPost";

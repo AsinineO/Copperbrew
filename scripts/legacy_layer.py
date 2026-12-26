@@ -1,5 +1,6 @@
 """The files of 1.7.10 and 1.12.2 mods as Horizon reads them, in one jar: those their game wrote beside its
 export (models' pictures, recipes, tags), and from the mods' jars their pictures, sounds and names."""
+import concurrent.futures
 import json
 import re
 import zipfile
@@ -15,17 +16,24 @@ def lang(text):
 def layer(export_path, version, jars, shown, out, client):
     """Writes `out` for the mods of an export; `client` is the player's own copy of that Minecraft, whose
     pictures the mods' screens and creatures use too. Of a mod not `shown` (the game has a newer version) only
-    the pictures are taken, for its screens: names and sounds are the newer's."""
+    the pictures are taken, for its screens: names and sounds are the newer's. Done again only when something changed."""
+    stamp = json.dumps([[str(p), p.stat().st_size, p.stat().st_mtime, p in shown] for p in [Path(__file__), export_path, Path(client), *jars]])
+    made = out.with_suffix(".from")
+    if out.exists() and made.exists() and made.read_text(encoding="utf-8") == stamp:
+        return out
+    made.unlink(missing_ok=True)
     export = json.loads(export_path.read_text(encoding="utf-8"))
     written = Path(f"{export_path}.layer")
     known = export["languages"]
     said, taken = {}, set()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         mod = f"copperbrew_mc{version.replace('.', '')}"
         z.writestr("META-INF/neoforge.mods.toml", f'[[mods]]\nmodId = "{mod}"\nversion = "1"\n')
-        for name in dict.fromkeys(export["files"]):  # names that differed in capitals only
-            taken.add(name)
-            z.writestr(name, (written / name).read_bytes())
+        names = list(dict.fromkeys(export["files"]))  # names that differed in capitals only
+        taken.update(names)
+        with concurrent.futures.ThreadPoolExecutor() as many:  # many thousands of small files
+            for name, content in zip(names, many.map(lambda name: (written / name).read_bytes(), names)):
+                z.writestr(name, content)
 
         def picture(path, data):
             # Horizon keeps a menu's picture whole, whatever its size, where its folder is `gui` (Pictures.named asks for it there).
@@ -64,6 +72,7 @@ def layer(export_path, version, jars, shown, out, client):
                     files.setdefault(new.split(".")[1], {})[new] = name
             for ns, texts in files.items():
                 z.writestr(f"assets/{ns}/lang/{code}.json", json.dumps(texts, ensure_ascii=False))
+    made.write_text(stamp, encoding="utf-8")
     return out
 
 

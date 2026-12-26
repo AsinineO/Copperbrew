@@ -75,6 +75,8 @@ final class Ops {
                 boolean used = !skip && state.block.onBlockActivated(world, x, y, z, player, face(request), hit[0], hit[1], hit[2]);
                 done.addProperty("result", used ? "success" : "pass");
             }
+            case "commands" -> commands(done);
+            case "command" -> command(request, player(request));
             case "died" -> Neighbours.died(world, player(request), request, done);
             case "click" -> click(request, done, world, pos);
             case "item" -> {
@@ -305,6 +307,65 @@ final class Ops {
     }
 
     /** The player a request names, as Horizon says they are now. */
+    /** The commands the mods added, for Horizon to offer: these read their own arguments. */
+    private static void commands(JsonObject done) {
+        com.google.gson.JsonArray out = new com.google.gson.JsonArray();
+        for (Object value : new HashSet<Object>(BridgeServer.current.getCommandManager().getCommands().values())) {
+            net.minecraft.command.ICommand command = (net.minecraft.command.ICommand) value;
+            if (command.getClass().getName().startsWith("net.minecraft.command.")) {
+                continue;
+            }
+            int[] level = {0};
+            // Asks for the level by being asked for it.
+            net.minecraft.command.ICommandSender asker = (net.minecraft.command.ICommandSender) java.lang.reflect.Proxy.newProxyInstance(
+                    Ops.class.getClassLoader(), new Class<?>[] {net.minecraft.command.ICommandSender.class}, (proxy, method, args) -> {
+                        if (method.getReturnType() == boolean.class && args != null && args.length == 2) {
+                            level[0] = (Integer) args[0];
+                            return true;
+                        }
+                        return null;
+                    });
+            try {
+                if (!command.canCommandSenderUseCommand(asker)) {
+                    level[0] = 4;
+                }
+            } catch (RuntimeException e) {
+                level[0] = 4; // a rule of its own that wants a player: asked again as it runs
+            }
+            JsonObject one = new JsonObject();
+            one.addProperty("name", command.getCommandName());
+            one.addProperty("level", level[0]);
+            com.google.gson.JsonArray usages = new com.google.gson.JsonArray();
+            java.util.List<String> names = new java.util.ArrayList<>();
+            names.add(command.getCommandName());
+            if (command.getCommandAliases() != null) {
+                for (Object alias : command.getCommandAliases()) {
+                    names.add((String) alias);
+                }
+            }
+            for (String name : new java.util.LinkedHashSet<>(names)) {
+                usages.add(new com.google.gson.JsonPrimitive(name));
+                usages.add(new com.google.gson.JsonPrimitive(name + " <arguments:text>"));
+            }
+            one.add("usages", usages);
+            out.add(one);
+        }
+        done.add("commands", out);
+    }
+
+    private static void command(JsonObject request, BridgePlayer player) {
+        if (player == null) {
+            BridgeServer.current.getCommandManager().executeCommand(BridgeServer.current, request.get("line").getAsString());
+            return;
+        }
+        player.commandLevel = request.get("level").getAsInt();
+        try {
+            BridgeServer.current.getCommandManager().executeCommand(player, request.get("line").getAsString());
+        } finally {
+            player.commandLevel = 0;
+        }
+    }
+
     private static BridgePlayer player(JsonObject request) {
         if (!(request.get("player") instanceof JsonObject told)) {
             return null;

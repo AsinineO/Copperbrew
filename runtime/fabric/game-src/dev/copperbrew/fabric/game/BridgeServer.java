@@ -84,13 +84,23 @@ public class BridgeServer extends DedicatedServer {
         } catch (NoSuchFieldException absent) {
             // Fabric, or a version without it.
         }
+        try {
+            set(server, "profiler", net.minecraft.util.profiling.InactiveProfiler.INSTANCE); // what mods time their work with
+        } catch (NoSuchFieldException absent) {
+            // A version whose profiler is asked for elsewhere.
+        }
         sided("setServer", server);
-        stem(server, resources);
+        Object stem = stem(server, resources);
         BridgeLevel overworld = BridgeLevel.create(bridge, server);
         levels.put(Level.OVERWORLD, overworld);
         Field levelServer = ServerLevel.class.getDeclaredField("server");
         levelServer.setAccessible(true);
         levelServer.set(overworld, server);
+        // What mods added to the making of a server and of its levels, as neither is made as Minecraft makes them.
+        for (Class<?> c = DedicatedServer.class; c != Object.class; c = c.getSuperclass()) {
+            BridgeMixins.run(server, c, "<init>", Thread.currentThread(), java.net.Proxy.NO_PROXY, DataFixers.getDataFixer(), stem);
+        }
+        BridgeMixins.run(server, MinecraftServer.class, "createLevels");
         return server;
     }
 
@@ -125,24 +135,26 @@ public class BridgeServer extends DedicatedServer {
     }
 
     /** Makes what a world is started from: mods' mixins take its registries, data and settings as it is made. */
-    private static void stem(BridgeServer server, Object resources) {
+    private static Object stem(BridgeServer server, Object resources) {
         try {
             var layers = net.minecraft.server.RegistryLayer.createRegistryAccess();
             var fixed = layers.compositeAccess();
-            java.util.List<Object> parts = new java.util.ArrayList<>(java.util.List.of(server.getWorldData(),
-                    layers.replaceFrom(net.minecraft.server.RegistryLayer.WORLD, new net.minecraft.core.RegistryAccess.ImmutableRegistryAccess(
+            var all = layers.replaceFrom(net.minecraft.server.RegistryLayer.WORLD, new net.minecraft.core.RegistryAccess.ImmutableRegistryAccess(
                             java.util.stream.Stream.<net.minecraft.core.Registry<?>>concat(server.registryAccess().registries()
                                     .filter(entry -> fixed.registries().noneMatch(f -> f.key() == entry.key())).map(entry -> entry.value()),
-                                    java.util.stream.Stream.of(HorizonExport.levelStems())).toList()).freeze())));
+                                    java.util.stream.Stream.of(HorizonExport.levelStems())).toList()).freeze());
+            set(server, "registries", all);
+            java.util.List<Object> parts = new java.util.ArrayList<>(java.util.List.of(server.getWorldData(), all));
             for (Class<?> c = server.getClass(); c != null; c = c.getSuperclass()) {
                 addFields(server, c, parts);
             }
             if (resources != null) {
                 addFields(resources, resources.getClass(), parts);
             }
-            made(Class.forName("net.minecraft.server.WorldStem"), parts);
+            return made(Class.forName("net.minecraft.server.WorldStem"), parts);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             System.err.println("Copperbrew: a mod's code failed as the world's stem was made: " + (e.getCause() == null ? e : e.getCause()));
+            return null;
         }
     }
 
