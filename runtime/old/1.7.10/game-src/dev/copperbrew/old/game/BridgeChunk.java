@@ -191,7 +191,8 @@ final class BridgeChunk extends Chunk {
             world.check(had, state);
         }
         if (Names.vanilla(state.block)) {
-            return world.vanilla(new At(xPosition << 4 | x, y, zPosition << 4 | z), state);
+            return state.block == net.minecraft.init.Blocks.bedrock ? Storages.at(world, xPosition << 4 | x, y, zPosition << 4 | z)
+                    : world.vanilla(new At(xPosition << 4 | x, y, zPosition << 4 | z), state);
         }
         return super.getBlockTileEntityInChunk(x, y, z);
     }

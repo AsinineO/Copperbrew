@@ -43,7 +43,21 @@ final class Items {
         float x = (float) (hit.x - pos.getX());
         float y = (float) (hit.y - pos.getY());
         float z = (float) (hit.z - pos.getZ());
-        switch (request.get("action").getAsString()) {
+        String action = request.get("action").getAsString();
+        boolean places = stack.getItem() instanceof ItemBlock; // Horizon guesses that
+        if (!stack.isEmpty() && (action.equals("use") || !places && action.startsWith("use_"))) {
+            Client.half(player, hand, (there, mine) -> {
+                ItemStack held = mine.getHeldItem(hand);
+                if (action.equals("use")) {
+                    held.useItemRightClick(there, mine, hand);
+                } else if (action.equals("use_first")) {
+                    held.getItem().onItemUseFirst(mine, there, pos, face, x, y, z, hand);
+                } else {
+                    held.onItemUse(mine, there, pos, hand, face, x, y, z);
+                }
+            });
+        }
+        switch (action) {
             case "use_first" -> result = stack.getItem().onItemUseFirst(player, world, pos, face, x, y, z, hand);
             case "use_on" -> {
                 int count = stack.getCount();

@@ -525,6 +525,26 @@ All general, found by adding Terralith and its library Lithostitched:
   only the player whose game it is steers (guests ride along); 1.7.10 and 1.12.2 vehicles'
   own inventory on E; mods calling GLFW itself (`glfwGetMouseButton`, monitors) find no GLFW in 26.3.
 
+## Items between versions' storages (26 December 2026)
+
+- **Works: one version's pipes and machines fill and empty another version's storage.** The block still
+  reads as bedrock, but bedrock there has a block entity (`Storages.Far`) whose inventories ask the owning
+  process (`"op": "storage"`); the owner's code makes each change, so nothing is lost or doubled. Offered as each
+  version's mods look for it: containers, Forge's `IItemHandler`, NeoForge's `ResourceHandler`, Fabric's
+  Transfer API. In the old Forge versions bedrock also says it can have a tile entity, because mods ask
+  the block before they ask the world.
+- Tested with a BuildCraft quarry (1.12.2) and its pipes into an Iron Chest (1.16.5, in the game too),
+  Storage Drawers (26.3 Fabric), Twilight Forest (26.3 NeoForge), BetterEnd (1.21.1), Modern
+  Industrialization (1.20.1) and Divine RPG (1.7.10): `python scripts/storage_test.py 1.16.5 ironchest:iron_chest`.
+  The other way too: Create's smart chute (1.21.1) empties one Divine RPG chest (1.7.10) into another.
+- **Fixed on the way: mods that pick up what they just dropped** (the quarry breaks a block, then takes the item
+  entity within the same call) found nothing: drops went straight to Horizon. They now stay in the mod's
+  world until its request ends.
+- **Fixed: white items in 1.16.5 windows.** Those are drawn as a picture, without the item textures; items
+  are now Horizon's to draw, between what the window draws before its last item and after it.
+- **Fixed: dark parts away from a solid block** (the quarry's arm): lit from where they are.
+- **Open:** energy and fluids do not cross between versions; a storage with more than 2048 slots shows its first ones.
+
 ## The launcher's Play button starts plain Horizon (24 December 2026)
 
 - Launcher 0.2.111 starts the plain nightly for an instance set to a Copperbrew build when its only

@@ -83,7 +83,7 @@ class Engine:
         far = self.decorating and kind in ("get", "section") and any(
             abs((at >> 4 if kind == "get" else at) - own) > 1 for at, own in zip((m["pos"] if kind == "get" else m["at"])[::2], self.decorating))
         if far:
-            return {"state": None} if kind == "get" else {"palette": [None], "data": [0] * 4096}
+            return {"state": None} if kind == "get" else {"palette": [None], "data": ""}
         if kind == "get":
             return {"state": self.state(*m["pos"])}
         if kind == "set":
@@ -97,7 +97,7 @@ class Engine:
                 if s not in palette:
                     palette.append(s)
                 data.append(palette.index(s))
-            return {"palette": palette, "data": data}
+            return {"palette": palette, "data": "".join(chr(0x100 + i) for i in data) if len(palette) > 1 else ""}
         return {"height": {"y": 64}, "light": {"block": 0, "sky": 15}, "structures": {"ids": []}}.get(kind, {"ok": True})
 
     def read(self):
@@ -141,8 +141,8 @@ class Engine:
     def tick(self, now, creatures=(), made=(), gone=()):
         changed, self.changed = [list(c) for c in self.changed], set()
         return self.call(op="creatures", dim="minecraft:overworld", players=[self.player()], game_time=now, day_time=now, clock_time=now,
-                         weather=[0.0, 0.0], creatures=list(creatures), hurts=[], gone=list(gone), changed=changed, unloaded=[], world_seed=1,
-                         entities=self.near, server_start=now == 0, made_block_entities=[list(p) for p in made])
+                         weather=[0.0, 0.0], creatures=list(creatures), hurts=[], gone=list(gone), changed=changed, block_ticks=[], rides=[], unloaded=[], world_seed=1,
+                         entities=self.near, server_start=True, server_end=True, made_block_entities=[list(p) for p in made])
 
     decorating = None  # the chunk a feature is being placed in
 

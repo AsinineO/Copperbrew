@@ -1446,6 +1446,7 @@ fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
     match message["q"].as_str() {
         Some("get") => json!({ "state": blocks.get(pos) }),
         Some("block_entity") => json!({ "nbt": blocks.block_entity(pos) }),
+        Some("storage") => storage(blocks, pos, message),
         Some("remove_block_entity") => json!({ "ok": blocks.remove_block_entity(pos) }),
         Some("structures") => json!({ "ids": blocks.structures(pos, message["piece"].as_bool().unwrap_or(true)) }),
         Some("tick") => {
@@ -1463,6 +1464,33 @@ fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
             json!({})
         }
     }
+}
+
+/// Another engine's storage at `pos`, for the one that asks: its owner does the `moves` with its mods' own
+/// code and says what it holds then (Java's `Storages`). The owner may be in the middle of its tick, which
+/// serves this inside its next question.
+fn storage(blocks: &mut dyn Blocks, pos: [i32; 3], message: &Value) -> Value {
+    let Some(state) = blocks.get(pos) else { return json!({ "none": true }) };
+    let id = state.split('[').next().unwrap_or(&state);
+    let Some(g) = owner(id).filter(|_| BRIDGED.get().is_some_and(|b| b.contains(id))) else {
+        return json!({ "none": true });
+    };
+    let Some(dimension) = blocks.dimension().map(str::to_owned) else { return json!({ "busy": true }) };
+    let Some(server) = blocks.server() else { return json!({ "busy": true }) };
+    let mut request = json!({ "op": "storage", "dim": dimension, "pos": pos, "state": state });
+    for part in ["side", "moves", "fits"] {
+        if !message[part].is_null() {
+            request[part] = message[part].clone();
+        }
+    }
+    let Some(answer) = call_group(server, &dimension, g, &request) else { return json!({ "busy": true }) };
+    let mut out = json!({});
+    for part in ["none", "slots", "limits", "room", "left", "taken"] {
+        if !answer[part].is_null() {
+            out[part] = answer[part].clone();
+        }
+    }
+    out
 }
 
 /// Sections of the server's levels as answered, by dimension and place: seven front ends ask for

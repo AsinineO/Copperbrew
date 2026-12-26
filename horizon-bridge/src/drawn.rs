@@ -106,9 +106,15 @@ fn facing(v: &[f32]) -> (usize, bool) {
     (axis, n[axis] > 0.0)
 }
 
+/// The middle of a face's four corners.
+fn middle(v: &[f32]) -> [f32; 3] {
+    [0, 1, 2].map(|i| (v[i] + v[3 + i] + v[6 + i] + v[9 + i]) / 4.0)
+}
+
 #[cfg(test)]
 #[test]
 fn faces_look_out() {
+    assert_eq!(middle(&[4.0, 1.0, 0.0, 4.0, 1.0, 1.0, 5.0, 1.0, 1.0, 5.0, 1.0, 0.0]), [4.5, 1.0, 0.5]);
     // A top face, its corners in the order Minecraft lists them.
     assert_eq!(facing(&[0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]), (1, true));
     assert_eq!(facing(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0]), (1, false));
@@ -324,9 +330,17 @@ impl BlockEntityPart for Drawn {
         };
         let own = event.draw.light();
         let mut sides = [None; 6];
+        let mut beyond = HashMap::new();
         // No light gets inside a solid block: a face is lit from the side it looks to, as in the world's mesh.
         draw_lit(&mut *event.draw, &drawing.before, ops, t, |tint| tint, |v| {
             let (axis, up) = facing(v);
+            // A face away from the block (a quarry's arm) has the light of where it is.
+            let cell = middle(v).map(|m| m.floor() as i32);
+            if cell.iter().any(|c| !(-1..=1).contains(c)) {
+                return *beyond.entry(cell).or_insert_with(|| {
+                    at([pos[0] + cell[0], pos[1] + cell[1], pos[2] + cell[2]]).map_or(own, |(sky, block)| sky.max(own & 0xFF) | block.max(own & 0xFF00))
+                });
+            }
             *sides[axis * 2 + up as usize].get_or_insert_with(|| {
                 let mut p = pos;
                 p[axis] += if up { 1 } else { -1 };

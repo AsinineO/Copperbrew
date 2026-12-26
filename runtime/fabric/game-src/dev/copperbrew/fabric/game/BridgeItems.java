@@ -195,7 +195,7 @@ final class BridgeItems {
     }
 
     /** NeoForge's and Forge's {@code onItemUseFirst}, before the block's own turn. */
-    private static InteractionResult useFirst(ItemStack stack, UseOnContext context) {
+    static InteractionResult useFirst(ItemStack stack, UseOnContext context) {
         try {
             return (InteractionResult) ItemStack.class.getMethod("onItemUseFirst", UseOnContext.class).invoke(stack, context);
         } catch (java.lang.reflect.InvocationTargetException e) {

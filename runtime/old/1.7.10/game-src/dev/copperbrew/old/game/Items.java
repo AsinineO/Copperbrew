@@ -42,7 +42,19 @@ final class Items {
         ItemStack stack = player.getCurrentEquippedItem();
         boolean used = false;
         if (stack != null) {
-            switch (request.get("action").getAsString()) {
+            String action = request.get("action").getAsString();
+            boolean places = stack.getItem() instanceof ItemBlock; // Horizon guesses that
+            Client.half(player, (there, mine) -> {
+                ItemStack held = mine.getCurrentEquippedItem();
+                if (held != null && action.equals("use")) {
+                    held.useItemRightClick(there, mine);
+                } else if (held != null && !places && action.equals("use_first")) {
+                    held.getItem().onItemUseFirst(held, mine, there, pos.x(), pos.y(), pos.z(), face, hit[0], hit[1], hit[2]);
+                } else if (held != null && !places && action.equals("use_on")) {
+                    held.getItem().onItemUse(held, mine, there, pos.x(), pos.y(), pos.z(), face, hit[0], hit[1], hit[2]);
+                }
+            });
+            switch (action) {
                 case "use_first" -> used = stack.getItem().onItemUseFirst(stack, player, world, pos.x(), pos.y(), pos.z(), face, hit[0], hit[1], hit[2]);
                 case "use_on" -> {
                     int count = stack.stackSize;

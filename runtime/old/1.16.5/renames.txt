@@ -1,5 +1,6 @@
 # Minecraft 1.16.5 with Forge, on top of what 1.20.1 changed (see ../README.md).
 [*]
+net\.minecraftforge\.common\.capabilities\.ForgeCapabilities\.ITEM_HANDLER => net.minecraftforge.items.CapabilityItemHandler.ITEM_HANDLER_CAPABILITY
 net\.minecraft\.core\.registries\.BuiltInRegistries|\bBuiltInRegistries\b => net.minecraft.core.Registry
 (?:net\.minecraft\.core\.registries\.)?\bRegistries\.NOISE_SETTINGS\b => net.minecraft.core.Registry.NOISE_GENERATOR_SETTINGS_REGISTRY
 (?:net\.minecraft\.core\.registries\.)?\bRegistries\.([A-Z_]+)\b => net.minecraft.core.Registry.\1_REGISTRY
@@ -404,3 +405,13 @@ armor\.getEquipmentSlot\(\) => armor.getSlot()
 [BridgeJoined.java]
 file\.isPresent\(\) => file != null
 file\.get\(\)\.open\(\) => file.getInputStream()
+[Storages.java]
+super\(BlockEntityType\.BARREL, pos, state\); => super(BlockEntityType.BARREL);\n            setPosition(pos);
+ItemStack\.isSameItemSameTags\(a, b\) => ItemStack.isSame(a, b) && ItemStack.tagMatches(a, b)
+far\.setLevel\(level\); => far.setLevelAndPosition(level, pos);
+[Bridge.java]
+item\.isRemoved\(\) => item.removed
+[BridgeCreatures.java]
+item\.isRemoved\(\) => item.removed
+[BridgeClient.java]
+(this\.minecraft = Minecraft\.getInstance\(\); // the real one, running unseen)$ => \1\n        BridgeGraphics.takeItems(minecraft);

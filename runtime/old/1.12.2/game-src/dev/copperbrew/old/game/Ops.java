@@ -85,6 +85,10 @@ final class Ops {
                         && player.getHeldItemOffhand().getItem().doesSneakBypassUse(player.getHeldItemOffhand(), world, pos, player))
                         && !(player.getHeldItemMainhand().isEmpty() && player.getHeldItemOffhand().isEmpty());
                 Vec3d hit = hit(request, pos);
+                if (!skip) {
+                    Client.half(player, hand, (there, mine) -> state.getBlock().onBlockActivated(there, pos, state, mine, hand, face(request),
+                            (float) (hit.x - pos.getX()), (float) (hit.y - pos.getY()), (float) (hit.z - pos.getZ())));
+                }
                 boolean used = !skip && state.getBlock().onBlockActivated(world, pos, state, player, hand, face(request),
                         (float) (hit.x - pos.getX()), (float) (hit.y - pos.getY()), (float) (hit.z - pos.getZ()));
                 done.addProperty("result", used ? "success" : "pass");
@@ -123,7 +127,11 @@ final class Ops {
                 world.pretend(pos(request.getAsJsonArray("neighbour_pos")), Names.state(request.get("neighbour").getAsString()));
                 done.addProperty("state", Names.of(world.actual(pos, state)));
             }
+            case "storage" -> Storages.answer(world, request, done, world.getTileEntity(pos));
             case "neighbor" -> {
+                for (EnumFacing side : EnumFacing.values()) {
+                    Storages.gone(pos.offset(side));
+                }
                 state.neighborChanged(world, pos, Names.block(request.get("changed").getAsString()), pos);
                 for (EnumFacing side : EnumFacing.values()) {
                     state.getBlock().onNeighborChange(world, pos, pos.offset(side));

@@ -142,7 +142,7 @@ final class Bridge {
         }
         done.add("notes", GSON.toJsonTree(NOTES));
         Lights.BOXES.wanted(done);
-        done.add("players", toPlayers);
+        done.add("players", Neighbours.settled(toPlayers));
         here = outer;
         BridgeWorld.kept = ticking;
         BridgeWorld.epoch++;

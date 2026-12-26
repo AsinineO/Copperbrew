@@ -190,6 +190,10 @@ io\.netty\.channel\.ChannelFutureListener listener => net.minecraft.network.Pack
         if \(key\.getType\(\) == [^{]*\{\n.*\n        \}\n => 
 ^.*getCategory\(\)\.label\(\)(?:.*\n){2}.*\} =>                 o.addProperty("category", key.getCategory());
 [NeoBridgeNetworking.java]
+import net\.neoforged\.neoforge\.transfer\.[\w.]+;\n =>
+Capabilities\.Item\.BLOCK => Capabilities.ItemHandler.BLOCK
+VanillaContainerWrapper\.of\( => new net.neoforged.neoforge.items.wrapper.InvWrapper(
+^    private record Handler\((?:.*\n)*?    \}\n(?=\n) =>     private record Handler(net.neoforged.neoforge.items.IItemHandler all) implements Storages.Items {\n        public int size() {\n            return all.getSlots();\n        }\n\n        public ItemStack get(int slot) {\n            return all.getStackInSlot(slot);\n        }\n\n        public int limit(int slot) {\n            return all.getSlotLimit(slot);\n        }\n\n        public ItemStack insert(int slot, ItemStack stack, boolean simulate) {\n            return all.insertItem(slot, stack, simulate);\n        }\n\n        public ItemStack extract(int slot, int count) {\n            return all.extractItem(slot, count, false);\n        }\n    }\n
 # This NeoForge keeps one table of what mods registered, for both ways; a two-way one's handler asks the context.
 put handlers => private static Map<ResourceLocation, IPayloadHandler<?>> handlers(String unused) {\n        try {\n            Field f = NetworkRegistry.class.getDeclaredField("PAYLOAD_REGISTRATIONS");\n            f.setAccessible(true);\n            var play = ((Map<ConnectionProtocol, Map<ResourceLocation, net.neoforged.neoforge.network.registration.PayloadRegistration<?>>>) f.get(null)).get(ConnectionProtocol.PLAY);\n            return play == null ? Map.of() : com.google.common.collect.Maps.transformValues(play, made -> made.handler());\n        } catch (ReflectiveOperationException e) {\n            throw new IllegalStateException(e);\n        }\n    }
 [BridgeChunkMap.java]
@@ -461,3 +465,5 @@ written\(MobSpawnSettings\.CODEC, => written(MobSpawnSettings.CODEC.codec(),
 net\.minecraft\.client\.renderer\.block\.BlockAndTintGetter => net.minecraft.world.level.BlockAndTintGetter
 [BridgeClicks.java]
 neo\("onInteractEntity", player, entity, hand, entity\.position\(\)\) instanceof => (neo("onInteractEntityAt", player, entity, net.minecraft.world.phys.Vec3.ZERO, hand) instanceof InteractionResult at ? at : neo("onInteractEntity", player, entity, hand)) instanceof
+[Storages.java]
+\bBlockEntityTypes\b => BlockEntityType

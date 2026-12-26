@@ -6,6 +6,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.Packet;
@@ -14,6 +15,35 @@ import net.minecraftforge.network.NetworkHooks;
 
 /** The bridge's networking under Forge: its channels, and those of Fabric's mods (Connector), handed what the other side sent. */
 final class NeoBridgeNetworking implements BridgeNetworking {
+    @Override
+    public Storages.Items items(BridgeLevel level, net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state,
+            net.minecraft.world.level.block.entity.BlockEntity entity, net.minecraft.core.Direction side) {
+        var all = entity == null ? null : entity.getCapability(net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER, side).orElse(null);
+        return all == null ? null : new Handler(all);
+    }
+
+    private record Handler(net.minecraftforge.items.IItemHandler all) implements Storages.Items {
+        public int size() {
+            return all.getSlots();
+        }
+
+        public ItemStack get(int slot) {
+            return all.getStackInSlot(slot);
+        }
+
+        public int limit(int slot) {
+            return all.getSlotLimit(slot);
+        }
+
+        public ItemStack insert(int slot, ItemStack stack, boolean simulate) {
+            return all.insertItem(slot, stack, simulate);
+        }
+
+        public ItemStack extract(int slot, int count) {
+            return all.extractItem(slot, count, false);
+        }
+    }
+
     @Override
     public boolean receiveOnClient(Payload payload, BridgeClient client) {
         ClientPacketListener end = (ClientPacketListener) client.listener();

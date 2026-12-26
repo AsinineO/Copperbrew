@@ -49,6 +49,7 @@ public final class BridgeCreatures {
         List<Entity> out = new ArrayList<>(TWINS.values());
         out.addAll(players);
         out.addAll(BridgeNeighbours.all());
+        Bridge.born().stream().filter(item -> !item.isRemoved()).forEach(out::add);
         return out;
     }
 

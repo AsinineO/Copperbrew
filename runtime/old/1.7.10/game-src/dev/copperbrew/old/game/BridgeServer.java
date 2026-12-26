@@ -30,6 +30,8 @@ final class BridgeServer extends IntegratedServer {
 
     private BridgeServer(Minecraft minecraft, File folder, WorldSettings settings) {
         super(minecraft, folder.getName(), "Copperbrew", settings);
+        // Stands for other engines' blocks too: mods ask whether a block can have a tile entity before they ask for it (Storages).
+        net.minecraft.init.Blocks.bedrock.isTileProvider = true;
         this.settings = settings;
     }
 
@@ -202,6 +204,7 @@ final class BridgeServer extends IntegratedServer {
             world.getPlayerManager().updatePlayerInstances();
             ((BridgeWorld) world).sendVanilla();
         }
+        Storages.flush();
     }
 
     /** Where a mod asks for a dimension that is not loaded. */

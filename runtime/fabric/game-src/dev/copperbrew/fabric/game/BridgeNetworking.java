@@ -14,6 +14,20 @@ public interface BridgeNetworking {
     /** Runs the server side's handler for a payload the client sent: false when none is registered. */
     boolean receiveOnServer(CustomPacketPayload payload, BridgeClient client);
 
+    /** The loader's own item storage of a block, from one side; null where it has none that is not Minecraft's kind. */
+    default Storages.Items items(BridgeLevel level, net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state,
+            net.minecraft.world.level.block.entity.BlockEntity entity, net.minecraft.core.Direction side) {
+        return null;
+    }
+
+    /** Tells the loader that bedrock may be another engine's storage ({@link Storages.Far}), where its mods do not ask the block entity. */
+    default void offerStorages() {
+    }
+
+    /** Another engine's storage may have come or gone at {@code pos}: what the loader remembers of it no longer holds. */
+    default void storageMoved(net.minecraft.server.level.ServerLevel level, net.minecraft.core.BlockPos pos) {
+    }
+
     static BridgeNetworking get() {
         return Holder.current;
     }

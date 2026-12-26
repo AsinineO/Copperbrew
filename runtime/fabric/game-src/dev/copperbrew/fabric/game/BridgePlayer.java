@@ -114,7 +114,8 @@ public class BridgePlayer extends ServerPlayer {
     private net.minecraft.nbt.CompoundTag saved;
 
     /** What Horizon says of the player before a call. */
-    void update(Vec3 position, boolean sneaking, boolean creative, boolean spectator) {
+    void update(BridgeLevel level, Vec3 position, boolean sneaking, boolean creative, boolean spectator) {
+        bridgeLevel = level;
         this.sneaking = sneaking;
         this.spectator = spectator;
         this.creative = creative;
@@ -487,7 +488,7 @@ public class BridgePlayer extends ServerPlayer {
         });
         if (level != level()) {
             stopRiding();
-            bridgeLevel = (BridgeLevel) level; // where the mods' code finds them for the rest of this call
+            bridgeLevel = (BridgeLevel) level; // for the rest of this call: `update` has them where Horizon says again
         }
         setPosRaw(tx, ty, tz);
         blockPos = BlockPos.containing(tx, ty, tz);

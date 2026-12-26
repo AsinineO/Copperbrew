@@ -148,7 +148,7 @@ final class BridgeChunk extends Chunk {
             world.check(had, state);
         }
         if (Names.vanilla(state.getBlock().getRegistryName())) {
-            return world.vanilla(pos, state);
+            return state.getBlock() == net.minecraft.init.Blocks.BEDROCK ? Storages.at(world, pos) : world.vanilla(pos, state);
         }
         return super.getTileEntity(pos, how);
     }

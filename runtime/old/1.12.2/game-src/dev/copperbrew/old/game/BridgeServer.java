@@ -39,6 +39,8 @@ final class BridgeServer extends IntegratedServer {
     private BridgeServer(Minecraft minecraft, File folder, WorldSettings settings, YggdrasilAuthenticationService accounts, MinecraftSessionService sessions) {
         super(minecraft, folder.getName(), "Copperbrew", settings, accounts, sessions, accounts.createProfileRepository(),
                 new PlayerProfileCache(accounts.createProfileRepository(), new File(folder, "usercache.json")));
+        // Stands for other engines' blocks too: mods ask whether a block can have a tile entity before they ask for it (Storages).
+        net.minecraft.init.Blocks.BEDROCK.isTileProvider = true;
     }
 
     /** Opens a world with the mods' data in {@code folder}, closing the one before; the calling thread is the server's. */
@@ -210,6 +212,7 @@ final class BridgeServer extends IntegratedServer {
             world.playerChunkMap.tick();
             ((BridgeWorld) world).sendVanilla();
         }
+        Storages.flush();
     }
 
     @Override

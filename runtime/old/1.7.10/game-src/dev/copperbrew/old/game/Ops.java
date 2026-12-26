@@ -69,6 +69,9 @@ final class Ops {
                 ItemStack held = player.getCurrentEquippedItem();
                 boolean skip = off(request) || player.isSneaking() && held != null && !held.getItem().doesSneakBypassUse(world, x, y, z, player);
                 float[] hit = hit(request);
+                if (!skip) {
+                    Client.half(player, (there, mine) -> state.block.onBlockActivated(there, x, y, z, mine, face(request), hit[0], hit[1], hit[2]));
+                }
                 boolean used = !skip && state.block.onBlockActivated(world, x, y, z, player, face(request), hit[0], hit[1], hit[2]);
                 done.addProperty("result", used ? "success" : "pass");
             }
@@ -108,7 +111,11 @@ final class Ops {
                 }
             }
             case "shape" -> done.addProperty("state", Names.of(state));
+            case "storage" -> Storages.answer(world, request, done, world.getTileEntity(x, y, z));
             case "neighbor" -> {
+                for (int[] side : SIDES) {
+                    Storages.gone(x + side[0], y + side[1], z + side[2]);
+                }
                 state.block.onNeighborBlockChange(world, x, y, z, Names.block(request.get("changed").getAsString()));
                 for (int[] side : SIDES) {
                     state.block.onNeighborChange(world, x, y, z, x + side[0], y + side[1], z + side[2]);

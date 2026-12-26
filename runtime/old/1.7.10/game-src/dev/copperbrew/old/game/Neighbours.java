@@ -46,8 +46,43 @@ final class Neighbours {
     }
 
     /** Those of a world, between Horizon's calls too: a message from the client may ask of one then. */
+    /**
+     * The items this request dropped, and what Horizon is told of each: mods break a block and pick up what
+     * fell in one go, so until the request ends they are in the world here too.
+     */
+    private static final java.util.Map<EntityItem, JsonObject> BORN = new java.util.IdentityHashMap<>();
+
+    private static void item(JsonObject m, EntityItem item) {
+            NBTTagCompound nbt = new NBTTagCompound();
+            nbt.setTag("Item", Names.write(item.getEntityItem()));
+            nbt.setShort("PickupDelay", (short) item.delayBeforeCanPickup);
+            nbt.setTag("Motion", Snbt.list(item.motionX, item.motionY, item.motionZ));
+            m.addProperty("nbt", Snbt.write(nbt));
+        m.add("at", Bridge.array(item.posX, item.posY, item.posZ));
+    }
+
+    /** What Horizon is told at a request's end: the items dropped as they are now, but for those taken again. */
+    static JsonArray settled(JsonArray told) {
+        java.util.Map<JsonElement, EntityItem> items = new java.util.IdentityHashMap<>();
+        BORN.forEach((item, m) -> items.put(m, item));
+        JsonArray out = new JsonArray();
+        for (JsonElement m : told) {
+            EntityItem item = items.get(m);
+            if (item != null) {
+                BORN.remove(item);
+                if (item.isDead || Names.empty(item.getEntityItem())) {
+                    continue;
+                }
+                item((JsonObject) m, item);
+            }
+            out.add(m);
+        }
+        return out;
+    }
+
     static List<Entity> known(BridgeWorld world) {
         List<Entity> out = new ArrayList<>(KNOWN.values());
+        out.addAll(BORN.keySet());
         out.removeIf(e -> e.worldObj != world || e.isDead);
         return out;
     }
@@ -240,11 +275,8 @@ final class Neighbours {
                 return;
             }
             m = Bridge.tell(world, "item");
-            NBTTagCompound nbt = new NBTTagCompound();
-            nbt.setTag("Item", Names.write(item.getEntityItem()));
-            nbt.setShort("PickupDelay", (short) item.delayBeforeCanPickup);
-            nbt.setTag("Motion", Snbt.list(item.motionX, item.motionY, item.motionZ));
-            m.addProperty("nbt", Snbt.write(nbt));
+            item(m, item);
+            BORN.put(item, m);
         } else {
             String kind = EntityList.getEntityString(entity);
             if (kind == null) {

@@ -339,6 +339,9 @@ public final class Client {
         @SuppressWarnings("unchecked")
         public TileEntity getBlockTileEntityInChunk(int x, int y, int z) {
             TileEntity real = there().getBlockTileEntityInChunk(x, y, z);
+            if (real instanceof Storages.Far) {
+                return real;
+            }
             ChunkPosition at = new ChunkPosition(x, y, z);
             TileEntity mine = (TileEntity) chunkTileEntityMap.get(at);
             if (mine != null && (real == null || real.getClass() != mine.getClass())) {
@@ -435,6 +438,34 @@ public final class Client {
                 return null;
             });
         }
+    }
+
+    private static boolean quiet;
+
+    /**
+     * The window's half of a click, which a Java client runs before the server's: mods open their books
+     * and other screens of their own only there. shortcut: sounds of that half alone are lost (the server's
+     * half plays them too), when one is missed
+     */
+    static void half(BridgePlayer real, java.util.function.BiConsumer<World, net.minecraft.entity.player.EntityPlayer> what) {
+        var mine = minecraft.thePlayer;
+        if (mine == null || !mine.getUniqueID().equals(real.getUniqueID())) {
+            return;
+        }
+        Sides.onClient(() -> {
+            var held = net.minecraft.item.ItemStack.copyItemStack(mine.getCurrentEquippedItem());
+            quiet = true;
+            try {
+                what.accept(minecraft.theWorld, mine);
+                mine.clearItemInUse(); // a use over time is Horizon's to count
+            } catch (RuntimeException | LinkageError e) {
+                Bridge.problem(e);
+            } finally {
+                quiet = false;
+                mine.inventory.setInventorySlotContents(mine.inventory.currentItem, held);
+            }
+            return null;
+        });
     }
 
     /** The client's player is where the server's is: Horizon moves them. */
@@ -666,7 +697,7 @@ public final class Client {
     public void sound(PlaySoundEvent17 event) {
         var sound = event.sound;
         event.result = null;
-        if (minecraft.thePlayer != null && sound != null) {
+        if (!quiet && minecraft.thePlayer != null && sound != null) {
             boolean near = sound.getAttenuationType() == net.minecraft.client.audio.ISound.AttenuationType.NONE;
             Bridge.sound(server().name, Names.sound(sound.getSoundLocation().toString()), event.category == null ? "master" : event.category.getCategoryName(),
                     near ? minecraft.thePlayer.posX : sound.getXPosF(), near ? minecraft.thePlayer.posY : sound.getYPosF(),

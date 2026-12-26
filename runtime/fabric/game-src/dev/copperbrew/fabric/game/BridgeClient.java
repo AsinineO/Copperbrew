@@ -249,6 +249,7 @@ public final class BridgeClient {
         blind = null;
         var hand = Bridge.hand(request);
         var hit = Bridge.hit(request, pos);
+        quiet = true;
         try {
             mirror();
             var stack = serverPlayer.getItemInHand(hand).copy();
@@ -271,6 +272,48 @@ public final class BridgeClient {
             }
         } catch (RuntimeException | LinkageError e) {
             System.err.println("Copperbrew: the client's guess at a click on " + state + " failed: " + e);
+        } finally {
+            quiet = false;
+        }
+    }
+
+    /** While the window's half of a click runs: the server side's half plays its sounds. shortcut: sounds of the window's half alone are lost, when one is missed */
+    private static boolean quiet;
+
+    /**
+     * The window's half of using the item in hand, which a Java client runs before the server's: mods open
+     * their books and other screens of their own only there. Placing a block has none (Horizon guesses it).
+     */
+    void useItem(String action, BridgePlayer using, net.minecraft.world.InteractionHand hand, net.minecraft.world.phys.BlockHitResult hit) {
+        if (using != serverPlayer || player == null) {
+            return;
+        }
+        var stack = using.getItemInHand(hand).copy();
+        if (!"use".equals(action) && stack.getItem() instanceof net.minecraft.world.item.BlockItem) {
+            return;
+        }
+        quiet = true;
+        try {
+            mirror();
+            player.setItemInHand(hand, stack);
+            switch (action) {
+                case "use_first" -> BridgeItems.useFirst(stack, new net.minecraft.world.item.context.UseOnContext(player, hand, hit));
+                case "use_on" -> stack.useOn(new net.minecraft.world.item.context.UseOnContext(player, hand, hit));
+                case "use" -> stack.use(clientLevel, player, hand);
+                default -> {
+                    return;
+                }
+            }
+            player.stopUsingItem(); // a use over time is Horizon's to count
+            runLater();
+            if (Bridge.DEBUG_USE) {
+                System.err.println("Copperbrew: window's side of " + action + " with " + stack + "; screen " + screen());
+            }
+        } catch (RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: the window's side of using " + stack + " failed: " + e);
+        } finally {
+            quiet = false;
+            player.setItemInHand(hand, using.getItemInHand(hand).copy());
         }
     }
 
@@ -989,7 +1032,7 @@ public final class BridgeClient {
 
         @Override
         public net.minecraft.client.sounds.SoundEngine.PlayResult play(net.minecraft.client.resources.sounds.SoundInstance sound) {
-            if (client.serverPlayer != null) {
+            if (client.serverPlayer != null && !quiet) {
                 client.bridge.toPlayer(client.serverPlayer, "ui_sound", o -> {
                     o.addProperty("sound", sound.getIdentifier().toString());
                     o.addProperty("volume", 0.25f);
@@ -1345,7 +1388,7 @@ public final class BridgeClient {
         @Override
         public void playLocalSound(double x, double y, double z, net.minecraft.sounds.SoundEvent sound, net.minecraft.sounds.SoundSource source,
                 float volume, float pitch, boolean delay) {
-            if (server() instanceof net.minecraft.server.level.ServerLevel server) {
+            if (!quiet && server() instanceof net.minecraft.server.level.ServerLevel server) {
                 server.playSound(null, x, y, z, sound, source, volume, pitch);
             }
         }
@@ -1420,9 +1463,9 @@ public final class BridgeClient {
             }
             var real = server.getBlockEntity(pos);
             synchronized (COPIES) {
-                if (real == null) {
+                if (real == null || real instanceof Storages.Far) {
                     COPIES.remove(pos);
-                    return null;
+                    return real;
                 }
                 var entry = COPIES.get(pos);
                 if (entry == null || entry[0] != real) {

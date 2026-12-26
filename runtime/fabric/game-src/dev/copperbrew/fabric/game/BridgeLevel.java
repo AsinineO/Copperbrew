@@ -57,6 +57,14 @@ public class BridgeLevel extends ServerLevel {
             return old;
         }
 
+        /** Something beside a block changed: another engine's storage may have come or gone there. */
+        private void around(BlockPos pos) {
+            for (var side : net.minecraft.core.Direction.values()) {
+                Storages.gone(pos.relative(side));
+                forget(pos.relative(side));
+            }
+        }
+
         private void forget(BlockPos pos) {
             for (var method : FORGET) {
                 try {
@@ -370,6 +378,7 @@ public class BridgeLevel extends ServerLevel {
      * beehive's bees, a chest's loot) goes to Horizon's copy, and Copperbrew's is dropped.
      */
     void sendVanillaBlockEntities(Bridge bridge) {
+        Storages.flush();
         if (touched == null || touched.isEmpty()) {
             return;
         }
@@ -536,6 +545,13 @@ public class BridgeLevel extends ServerLevel {
         return chunks;
     }
 
+    /** A block beside {@code pos} changed: what mods remember of the places around it is asked again. */
+    void changedBeside(BlockPos pos) {
+        if (blockEntities instanceof BlockEntities all) {
+            all.around(pos);
+        }
+    }
+
     void forgetSections() {
         alreadyState = null;
         chunks.forgetSections();
@@ -573,6 +589,9 @@ public class BridgeLevel extends ServerLevel {
             entity = null;
         }
         Block block = state.getBlock();
+        if (block == net.minecraft.world.level.block.Blocks.BEDROCK) {
+            return Storages.at(this, bridge, key, state); // another engine's block, perhaps
+        }
         if (block instanceof EntityBlock entityBlock) {
             net.minecraft.nbt.CompoundTag saved = savedBlockEntities.remove(key);
             if (saved != null) {

@@ -161,6 +161,7 @@ public final class Bridge {
                     server.openWorld(folder);
                     if (!HELPER) {
                         level.openWorld(folder);
+                        BridgeNetworking.get().offerStorages();
                     }
                     server.announceStarted();
                     notes.add("mods' data kept in " + folder);
@@ -190,6 +191,7 @@ public final class Bridge {
                     BlockState state = parse(request.get("state").getAsString());
                     net.minecraft.world.level.block.Block changed = BuiltInRegistries.BLOCK.getValue(
                             net.minecraft.resources.Identifier.parse(request.get("changed").getAsString()));
+                    level.changedBeside(pos);
                     state.handleNeighborChanged(level, pos, changed, null, request.get("moved").getAsBoolean());
                 }
                 case "rules" -> {
@@ -202,6 +204,7 @@ public final class Bridge {
                         }
                     }
                 }
+                case "storage" -> Storages.answer(level, request, done);
                 case "ping" -> done.addProperty("pong", true);
                 case "adopt" -> level.adoptBlockEntities(request.getAsJsonArray("block_entities"));
                 case "save" -> { }
@@ -284,7 +287,7 @@ public final class Bridge {
         notes.forEach(notesOut::add);
         done.add("notes", notesOut);
         lights.wanted(done);
-        done.add("players", toPlayers.deepCopy());
+        done.add("players", settled());
         // What the mods did to players' inventories (a menu took or gave items), for Horizon's.
         JsonObject inventories = new JsonObject();
         for (BridgePlayer p : blocksOnly ? List.<BridgePlayer>of() : players.values()) {
@@ -455,6 +458,9 @@ public final class Bridge {
         BridgeNeighbours.load(level, request.getAsJsonArray("entities"));
         try {
             BlockPos pos = request.has("pos") ? pos(request.getAsJsonArray("pos")) : player.blockPosition();
+            if (client != null) {
+                client.useItem(request.get("action").getAsString(), player, hand(request), hit(request, pos));
+            }
             BridgeItems.act(request, done, player, level, hand(request), hit(request, pos));
             done.add("entities", BridgeNeighbours.changes());
         } finally {
@@ -506,7 +512,7 @@ public final class Bridge {
     /** Requests about blocks alone, many a tick: what became of the players is told with the next other one. */
     private static final java.util.Set<String> BLOCKS_ONLY = java.util.Set.of("shape", "neighbor", "feature", "piece", "chunk", "structure");
 
-    private static final java.util.Set<String> PLAYER_BLOCK_OPS = java.util.Set.of("placed", "use", "use_item", "will_destroy", "click", "item");
+    private static final java.util.Set<String> PLAYER_BLOCK_OPS = java.util.Set.of("placed", "use", "use_item", "will_destroy", "click", "item", "storage");
 
     static final boolean DEBUG_USE = System.getenv("COPPERBREW_DEBUG_USE") != null;
 
@@ -845,7 +851,7 @@ public final class Bridge {
         JsonArray at = o.has("pos") && o.get("pos").isJsonArray() ? o.getAsJsonArray("pos") : null;
         net.minecraft.world.phys.Vec3 position = at == null ? net.minecraft.world.phys.Vec3.ZERO
                 : new net.minecraft.world.phys.Vec3(at.get(0).getAsDouble(), at.get(1).getAsDouble(), at.get(2).getAsDouble());
-        player.update(position, o.has("sneaking") && o.get("sneaking").getAsBoolean(),
+        player.update(level, position, o.has("sneaking") && o.get("sneaking").getAsBoolean(),
                 o.has("creative") && o.get("creative").getAsBoolean(), o.has("spectator") && o.get("spectator").getAsBoolean());
         player.body(o);
         if (o.has("inventory") && o.get("inventory").isJsonArray()) {
@@ -880,15 +886,48 @@ public final class Bridge {
      * Horizon spawns it with the stack's full data, its motion and pickup delay.
      */
     void spawnItem(net.minecraft.world.entity.item.ItemEntity entity) {
-        var stack = entity.getItem();
-        if (stack.isEmpty()) {
+        if (entity.getItem().isEmpty()) {
             return;
         }
+        JsonObject m = object("kind", "item");
+        if (item(m, entity)) {
+            m.addProperty("born", ++lastBorn);
+            born.put(lastBorn, entity);
+            toPlayers.add(m);
+        }
+    }
+
+    /**
+     * The items this request dropped, by the number Horizon is told of each under: mods break a block and pick
+     * up what fell in one go, so until the request ends they are in the world here too.
+     */
+    private static final java.util.Map<Integer, net.minecraft.world.entity.item.ItemEntity> born = new java.util.LinkedHashMap<>();
+    private int lastBorn;
+
+    static java.util.Collection<net.minecraft.world.entity.item.ItemEntity> born() {
+        return born.values();
+    }
+
+    /** What Horizon is told at a request's end: the items dropped as they are now, but for those taken again. */
+    private JsonArray settled() {
+        JsonArray out = new JsonArray();
+        for (JsonElement e : toPlayers.deepCopy()) {
+            JsonObject m = e.getAsJsonObject();
+            var item = m.has("born") ? born.remove(m.remove("born").getAsInt()) : null;
+            if (item == null || !item.isRemoved() && !item.getItem().isEmpty() && item(m, item)) {
+                out.add(m);
+            }
+        }
+        return out;
+    }
+
+    private boolean item(JsonObject m, net.minecraft.world.entity.item.ItemEntity entity) {
+        var stack = entity.getItem();
         var encoded = ItemStack.CODEC.encodeStart(
                 HorizonExport.registries().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE), stack);
         if (encoded.isError()) {
             note("dropped " + stack + " left out: " + encoded.error().get().message());
-            return;
+            return false;
         }
         int delay = 10;
         try {
@@ -899,7 +938,6 @@ public final class Bridge {
             // vanilla's default for a block's drop
         }
         var motion = entity.getDeltaMovement();
-        JsonObject m = object("kind", "item");
         JsonArray at = new JsonArray();
         at.add(entity.getX());
         at.add(entity.getY());
@@ -907,7 +945,7 @@ public final class Bridge {
         m.add("at", at);
         m.addProperty("nbt", "{Item:" + encoded.getOrThrow() + ",PickupDelay:" + delay + "s,Motion:["
                 + motion.x + "d," + motion.y + "d," + motion.z + "d]}");
-        toPlayers.add(m);
+        return true;
     }
 
     /**
@@ -1316,6 +1354,22 @@ public final class Bridge {
 
     /** The thread that talks to Horizon. */
     private Thread serving;
+
+    /** {@link Storages}: another engine's storage asked, through Horizon. */
+    JsonObject storage(net.minecraft.world.level.Level level, BlockPos pos, net.minecraft.core.Direction side, JsonArray moves, String fits) {
+        JsonObject question = object("q", "storage");
+        question.add("pos", pos(pos));
+        if (side != null) {
+            question.addProperty("side", side.getSerializedName());
+        }
+        if (moves != null) {
+            question.add("moves", moves);
+        }
+        if (fits != null) {
+            question.addProperty("fits", fits);
+        }
+        return askingIn(((BridgeLevel) level).elsewhere(), () -> ask(question));
+    }
 
     private JsonObject ask(JsonObject question) {
         if (serving != null && serving != Thread.currentThread()) {

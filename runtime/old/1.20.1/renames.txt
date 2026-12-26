@@ -164,6 +164,9 @@ createOfflinePlayerUUID\("Player"\) => createOfflinePlayerUUID("Player").toStrin
 \bModLoader\.hasErrors\(\) => !ModLoader.isLoadingStateValid()
 \bModLoader\.getLoadingIssues\(\) => ModLoader.get().getWarnings()
 "neoforge-2" => "forge-1"
+[Storages.java]
+ItemStack\.isSameItemSameComponents\(a, b\) => ItemStack.isSameItemSameTags(a, b)
+^        Face face\(Direction side\) \{ =>         @Override\n        public <T> net.minecraftforge.common.util.LazyOptional<T> getCapability(net.minecraftforge.common.capabilities.Capability<T> kind, Direction side) {\n            return kind == net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER\n                    ? net.minecraftforge.common.util.LazyOptional.of(() -> new net.minecraftforge.items.wrapper.InvWrapper(face(side))).cast() : super.getCapability(kind, side);\n        }\n\n\g<0>
 [BridgeItems.java]
 \bitem\.getUseDuration\(stack, null\) => item.getUseDuration(stack)
 method\.getName\(\) => Names.of(method)

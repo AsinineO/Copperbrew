@@ -309,6 +309,9 @@ public final class Client {
         @Override
         public TileEntity getTileEntity(BlockPos pos, EnumCreateEntityType how) {
             TileEntity real = there().getTileEntity(pos, EnumCreateEntityType.CHECK);
+            if (real instanceof Storages.Far) {
+                return real;
+            }
             TileEntity mine = tileEntities.get(pos);
             if (mine != null && (real == null || real.getClass() != mine.getClass())) {
                 mine.invalidate();
@@ -397,6 +400,34 @@ public final class Client {
                 return null;
             });
         }
+    }
+
+    private static boolean quiet;
+
+    /**
+     * The window's half of a click, which a Java client runs before the server's: mods open their books
+     * and other screens of their own only there. shortcut: sounds of that half alone are lost (the server's
+     * half plays them too), when one is missed
+     */
+    static void half(BridgePlayer real, net.minecraft.util.EnumHand hand, java.util.function.BiConsumer<World, net.minecraft.entity.player.EntityPlayer> what) {
+        var mine = minecraft.player;
+        if (mine == null || !mine.getUniqueID().equals(real.getUniqueID())) {
+            return;
+        }
+        Sides.onClient(() -> {
+            var held = mine.getHeldItem(hand).copy();
+            quiet = true;
+            try {
+                what.accept(minecraft.world, mine);
+                mine.resetActiveHand(); // a use over time is Horizon's to count
+            } catch (RuntimeException | LinkageError e) {
+                Bridge.problem(e);
+            } finally {
+                quiet = false;
+                mine.setHeldItem(hand, held);
+            }
+            return null;
+        });
     }
 
     /** The client's player is where the server's is: Horizon moves them. */
@@ -647,7 +678,7 @@ public final class Client {
     public void sound(PlaySoundEvent event) {
         var sound = event.getSound();
         event.setResultSound(null);
-        if (minecraft.player != null && sound != null) {
+        if (!quiet && minecraft.player != null && sound != null) {
             try {
                 sound.createAccessor(minecraft.getSoundHandler());
                 boolean near = sound.getAttenuationType() == net.minecraft.client.audio.ISound.AttenuationType.NONE;

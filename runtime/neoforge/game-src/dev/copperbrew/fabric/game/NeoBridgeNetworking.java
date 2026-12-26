@@ -10,6 +10,14 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.network.ConfigurationTask;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.capabilities.BlockCapability;
+import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.capabilities.IBlockCapabilityProvider;
+import net.neoforged.neoforge.transfer.ResourceHandler;
+import net.neoforged.neoforge.transfer.item.ItemResource;
+import net.neoforged.neoforge.transfer.item.VanillaContainerWrapper;
+import net.neoforged.neoforge.transfer.transaction.Transaction;
 import net.neoforged.neoforge.common.extensions.ICommonPacketListener;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.handling.IPayloadHandler;
@@ -53,6 +61,75 @@ final class NeoBridgeNetworking implements BridgeNetworking {
         }
         handler.handle(payload, context);
         return true;
+    }
+
+    @Override
+    public Storages.Items items(BridgeLevel level, net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state,
+            net.minecraft.world.level.block.entity.BlockEntity entity, net.minecraft.core.Direction side) {
+        var all = Capabilities.Item.BLOCK.getCapability(level, pos, state, entity, side);
+        return all == null ? null : new Handler(all);
+    }
+
+    @Override
+    public void offerStorages() {
+        offer(Capabilities.Item.BLOCK, (level, pos, state, entity, side) ->
+                level.getBlockEntity(pos) instanceof Storages.Far far ? VanillaContainerWrapper.of(far.face(side)) : null);
+    }
+
+    @Override
+    public void storageMoved(net.minecraft.server.level.ServerLevel level, net.minecraft.core.BlockPos pos) {
+        level.invalidateCapabilities(pos);
+    }
+
+    /** After the event mods register theirs in: put where that puts them. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static <T> void offer(BlockCapability<T, net.minecraft.core.Direction> kind, IBlockCapabilityProvider<T, net.minecraft.core.Direction> storage) {
+        try {
+            Field f = BlockCapability.class.getDeclaredField("providers");
+            f.setAccessible(true);
+            ((Map) f.get(kind)).put(net.minecraft.world.level.block.Blocks.BEDROCK, java.util.List.of(storage));
+        } catch (ReflectiveOperationException e) {
+            System.err.println("Copperbrew: other engines' storages are not offered: " + e);
+        }
+    }
+
+    private record Handler(ResourceHandler<ItemResource> all) implements Storages.Items {
+        @Override
+        public int size() {
+            return all.size();
+        }
+
+        @Override
+        public ItemStack get(int slot) {
+            return all.getResource(slot).toStack(all.getAmountAsInt(slot));
+        }
+
+        @Override
+        public int limit(int slot) {
+            return all.getCapacityAsInt(slot, all.getResource(slot));
+        }
+
+        @Override
+        public ItemStack insert(int slot, ItemStack stack, boolean simulate) {
+            try (var tx = Transaction.openRoot()) {
+                ItemStack rest = stack.copy();
+                rest.shrink(all.insert(slot, ItemResource.of(stack), stack.getCount(), tx));
+                if (!simulate) {
+                    tx.commit();
+                }
+                return rest;
+            }
+        }
+
+        @Override
+        public ItemStack extract(int slot, int count) {
+            try (var tx = Transaction.openRoot()) {
+                var what = all.getResource(slot);
+                int taken = what.isEmpty() ? 0 : all.extract(slot, what, count, tx);
+                tx.commit();
+                return what.toStack(taken);
+            }
+        }
     }
 
     /** NeoForge's payload context for one side of the local player's connection. */
