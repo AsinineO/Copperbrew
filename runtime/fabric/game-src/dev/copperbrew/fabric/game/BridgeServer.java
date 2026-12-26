@@ -94,6 +94,36 @@ public class BridgeServer extends DedicatedServer {
         return server;
     }
 
+    interface Work {
+        void run() throws ReflectiveOperationException;
+    }
+
+    /** Does this while a server with every registry and nothing else is the running one: Fabric API as a NeoForge mod asks that. */
+    static void withStandIn(Work work) throws ReflectiveOperationException {
+        BridgeServer server = Allocate.instance(BridgeServer.class);
+        server.registries = HorizonExport.withDimensions();
+        Field running = null;
+        for (String name : new String[] {"net.neoforged.neoforge.server.ServerLifecycleHooks", "net.minecraftforge.server.ServerLifecycleHooks"}) {
+            try {
+                running = Class.forName(name).getDeclaredField("currentServer");
+                running.setAccessible(true);
+            } catch (ClassNotFoundException absent) {
+                // Fabric, or the other loader's.
+            }
+        }
+        Object before = running == null ? null : running.get(null);
+        try {
+            if (running != null) {
+                running.set(null, server);
+            }
+            work.run();
+        } finally {
+            if (running != null) {
+                running.set(null, before);
+            }
+        }
+    }
+
     /** Makes what a world is started from: mods' mixins take its registries, data and settings as it is made. */
     private static void stem(BridgeServer server, Object resources) {
         try {

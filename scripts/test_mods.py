@@ -102,12 +102,29 @@ def say(text):
     print(text, flush=True)
 
 
+def once(ask):
+    """`ask` of a jar, remembered while the jar stays as it is: each is opened many times over."""
+    known = {}
+
+    def told(jar):
+        try:
+            key = (str(jar), os.stat(jar).st_mtime_ns, os.stat(jar).st_size)
+        except OSError:
+            return ask(jar)
+        if key not in known:
+            known[key] = ask(jar)
+        return known[key]
+    return told
+
+
+@once
 def for_forge_too(jar):
     """Whether a Fabric jar is a Forge or NeoForge mod as well."""
     with zipfile.ZipFile(jar) as z:
         return bool({"META-INF/neoforge.mods.toml", "META-INF/mods.toml"} & set(z.namelist()))
 
 
+@once
 def loader_of(jar):
     try:
         with zipfile.ZipFile(jar) as z:
@@ -136,6 +153,7 @@ class NotStarted(SystemExit):
         self.files = set(re.findall(r"Error transforming file (.+?\.jar)", log))
 
 
+@once
 def mod_ids(jar):
     with zipfile.ZipFile(jar) as z:
         if "fabric.mod.json" in z.namelist():
@@ -166,7 +184,8 @@ def by_engine(jars, notes):
         return {}
     old = {c["file"]: c["era"]["version"] for c in scan(jars)["checks"] if c["era"]["kind"] == "older"}
     left = [j for j in jars if j.name in old]
-    fits = {v: {c["file"] for c in scan(left, v)["checks"] if c["era"]["kind"] in ("native", "unknown")} for v in engines} if left else {}
+    fits = {v: {c["file"] for c in told["checks"] if c["era"]["kind"] in ("native", "unknown")}
+            for v, told in zip(engines, at_once(lambda v: scan(left, v), engines))} if left else {}
     found = {}
     for jar in left:
         # Forge and NeoForge parted ways after 1.20.1. Fabric's run where Connector does.
@@ -185,7 +204,13 @@ def by_engine(jars, notes):
                 notes[jar.name] = "Copperbrew brings its own copy for that Minecraft"
                 found[version].remove(jar)
             found[version] += connector(version)
-    return {version: usable(sorted(found[version], key=lambda j: j.name), notes, version) for version in newest}
+    return dict(zip(newest, at_once(lambda version: usable(sorted(found[version], key=lambda j: j.name), notes, version), newest)))
+
+
+def at_once(ask, of):
+    """`ask` of each, side by side: the analyser is a program of its own."""
+    with concurrent.futures.ThreadPoolExecutor() as many:
+        return list(many.map(ask, of))
 
 
 def connector(version):
@@ -209,9 +234,11 @@ def without_newer(engines, jars, notes):
     ids = lambda jar: set() if jar.parent.name == "connector" else {mod.lower() for mod in mod_ids(jar)}
     there = {mod for jar in jars for mod in ids(jar)}
     left, shown = {}, []
+    checks = dict(zip(engines, at_once(lambda version: scan(engines[version], version)["checks"] if engines[version] else [], engines)))
     for version, those in engines.items():
         while True:
-            needed = {d["id"].lower() for c in scan(those, version)["checks"] for d in c["deps"] if d["required"]} if those else set()
+            needed = {d["id"].lower() for c in checks[version] if c["file"] in {j.name for j in those}
+                      for d in c["deps"] if d["required"]}
             twice = [j for j in those if ids(j) and ids(j) <= there and not ids(j) & needed]
             if not twice:
                 break
@@ -295,7 +322,7 @@ def update_older(jars, loader, java, notes):
     for 26.3 too, that one is used."""
     if not jars or not SCAN.exists():
         return jars, None
-    new, was = ({c["file"]: c["era"] for c in scan(jars, v)["checks"]} for v in ("26.3", translate.OLD_GAME))
+    new, was = at_once(lambda v: {c["file"]: c["era"] for c in scan(jars, v)["checks"]}, ("26.3", translate.OLD_GAME))
     version = lambda eras, jar: str(eras.get(jar.name, {}).get("version"))
     native = [j for j in jars if was.get(j.name, {}).get("kind") == "newer" and version(was, j).startswith("26.3")]
     old = [j for j in jars if j not in native and (new.get(j.name, {}).get("kind") != "older" or re.match(r"26\.[12]\b", version(new, j)))]

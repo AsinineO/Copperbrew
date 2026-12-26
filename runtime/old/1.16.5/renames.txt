@@ -57,6 +57,8 @@ neo\("on(Pre|Post)LevelTick", .*, HAS_TIME\); => neo("on\1WorldTick", new Class<
 "net\.minecraftforge\.event\.ForgeEventFactory" => "net.minecraftforge.fml.hooks.BasicEventHooks"
 
 [HorizonExport.java]
+^ +root\.add\("biome_changes".*\n => 
+^    /\*\* Every registry and the dimensions, as a running(?:.*\n)*?    \}\n => 
 return java\.lang\.reflect\.InvocationHandler\.invokeDefault\(self, method, given\); => throw new UnsupportedOperationException();
 ^( +)root\.add\("item_ids", itemIds\); => \1root.add("item_ids", itemIds);\n\1OldBiomes.export(root);
 ^    private final RegistryOps<JsonElement> ops;.*\n => 
@@ -104,6 +106,7 @@ var id = entry\.getKey\(\); => var id = file;
 json\.getAsJsonObject\(\)\.asMap\(\) => BridgeResources.map(json.getAsJsonObject())
 
 [BridgeResources.java]
+drop serverData
 CloseableResourceManager => ResourceManager
 at\.removeLast\(\)\)\.packId\(\) => at.remove(at.size() - 1)).getName()
 case "packId", "toString" => case "getName", "toString"
@@ -143,6 +146,7 @@ getFluidTicks => getLiquidTicks
 ^    @Override\n    public int getSeaLevel =>     @Override\n    public int getCenterX() {\n        return center.x;\n    }\n\n    @Override\n    public int getCenterZ() {\n        return center.z;\n    }\n\n    @Override\n    public java.util.stream.Stream<? extends net.minecraft.world.level.levelgen.structure.StructureStart<?>> startsForFeature(\n            net.minecraft.core.SectionPos section, net.minecraft.world.level.levelgen.feature.StructureFeature<?> feature) {\n        return java.util.stream.Stream.empty();\n    }\n\n    @Override\n    public int getSeaLevel
 
 [Bridge.java]
+^ +BridgeBiomes\.apply\(\);\n => 
 private void feature\(JsonObject request, JsonObject done\) \{ => private void feature(JsonObject request, JsonObject done) throws ReflectiveOperationException {
 if \(feature == null && placed == null\) \{ => if (feature == null && placed == null && !id.getPath().startsWith("code/")) {
 net\.minecraft\.core\.Registry\.PLACED_FEATURE_REGISTRY => net.minecraft.core.Registry.CONFIGURED_FEATURE_REGISTRY
@@ -194,6 +198,7 @@ part\.getInitialPose\(\) => part
 return new TreeMap<>\(\(Map<String, ModelPart>\) f\.get\(part\)\); => Map<String, ModelPart> named = new TreeMap<>();\n            for (ModelPart child : (List<ModelPart>) f.get(part)) {\n                named.put(String.format("%04d", named.size()), child);\n            }\n            return named;
 
 [OldModels.java]
+net\.(?:neoforged\.neoforge|minecraftforge)\.client\.model\.data\.ModelData\.EMPTY => net.minecraftforge.client.model.data.EmptyModelData.INSTANCE
 ^import net\.minecraft\.client\.model\.HierarchicalModel;\n => 
 if \(model instanceof HierarchicalModel<\?> whole\) \{\n            return whole\.root\(\);\n        \} => ModelPart all = new ModelPart(64, 32, 0, 0);\n        if (model instanceof net.minecraft.client.model.ListModel<?> whole) {\n            whole.parts().forEach(all::addChild);\n            return all;\n        }
 ^        Map<String, ModelPart> parts = new TreeMap<>\(\);\n => 
@@ -208,6 +213,7 @@ getQuads\(state, side, (.*), data, null\) => getQuads(state, side, \1, data)
 put polygons => static void polygons(ModelPart.Cube cube, JsonArray polygons) {\n        try {\n            for (Object side : (Object[]) OldDraw.find(cube.getClass(), cube, "polygons")) {\n                JsonArray vertices = new JsonArray();\n                for (Object corner : (Object[]) OldDraw.find(side.getClass(), side, "vertices")) {\n                    JsonObject vertex = new JsonObject();\n                    vertex.add("pos", vector((com.mojang.math.Vector3f) OldDraw.find(corner.getClass(), corner, "pos"), 1));\n                    vertex.addProperty("u", (float) OldDraw.find(corner.getClass(), corner, "u"));\n                    vertex.addProperty("v", (float) OldDraw.find(corner.getClass(), corner, "v"));\n                    vertices.add(vertex);\n                }\n                JsonObject polygon = new JsonObject();\n                polygon.add("vertices", vertices);\n                polygon.add("normal", vector((com.mojang.math.Vector3f) OldDraw.find(side.getClass(), side, "normal"), 1));\n                polygons.add(polygon);\n            }\n        } catch (ReflectiveOperationException e) {\n            throw new IllegalStateException(e);\n        }\n    }\n\n    /** A way of showing an item, as model files name it. */\n    static String display(net.minecraft.client.renderer.block.model.ItemTransforms.TransformType type) {\n        return type.name().toLowerCase(java.util.Locale.ROOT).replace("person_", "person").replace("first_", "first").replace("third_", "third").replace("t_hand", "thand").replace("person", "person_");\n    }
 
 [OldDraw.java]
+Minecraft\.getInstance\(\)\.getTextureManager\(\)\.getTexture\(sprite\.atlasLocation\(\), null\) => sprite.atlas()
 ^( +)var read = Names\.declaredMethod\(Class\.forName\(.*\n.*\n.*read\.invoke\(find\(state, "textureState"\)\)\) => \1texture = (ResourceLocation) ((Optional<?>) find(find(state, "textureState"), "texture"))
 VertexFormat\.Mode mode = => int mode =
 VertexFormat\.Mode\.QUADS => 7
@@ -252,6 +258,7 @@ getDataVersion\(\)\.getVersion\(\) => getWorldVersion()
 p\.sendSystemMessage\(message, overlay\) => p.sendMessage(message, type, from)
 
 [BridgeServer.java]
+drop withStandIn
 drop stem
 drop addFields
 drop made
@@ -387,3 +394,6 @@ put layers => private static JsonArray layers(ArmorItem armor, ItemStack stack, 
 ^import net\.minecraft\.client\.model\.geom\.ModelLayers;\n => 
 return new HumanoidModel<>\(.*\); => return new HumanoidModel<>(1);
 armor\.getEquipmentSlot\(\) => armor.getSlot()
+[BridgeJoined.java]
+file\.isPresent\(\) => file != null
+file\.get\(\)\.open\(\) => file.getInputStream()

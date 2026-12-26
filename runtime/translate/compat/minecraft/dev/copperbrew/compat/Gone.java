@@ -93,6 +93,128 @@ public final class Gone {
     private Gone() {
     }
 
+    // --- item models ---
+
+    /** The list an item model of a mod adds its faces to: 26.3's layer is given all at once, so again with each. */
+    public static List<net.minecraft.client.resources.model.geometry.BakedQuad> prepareQuadList(
+            net.minecraft.client.renderer.item.ItemStackRenderState.LayerRenderState layer) {
+        return new java.util.AbstractList<>() {
+            private final List<net.minecraft.client.resources.model.geometry.BakedQuad> quads = new java.util.ArrayList<>();
+
+            @Override
+            public void add(int at, net.minecraft.client.resources.model.geometry.BakedQuad quad) {
+                quads.add(at, quad);
+                give();
+            }
+
+            @Override
+            public boolean addAll(java.util.Collection<? extends net.minecraft.client.resources.model.geometry.BakedQuad> more) {
+                boolean changed = quads.addAll(more);
+                give();
+                return changed;
+            }
+
+            @Override
+            public net.minecraft.client.resources.model.geometry.BakedQuad get(int at) {
+                return quads.get(at);
+            }
+
+            @Override
+            public int size() {
+                return quads.size();
+            }
+
+            private void give() {
+                layer.setQuads(net.minecraft.client.resources.model.geometry.ItemQuads.split(List.copyOf(quads)));
+            }
+        };
+    }
+
+    public static net.minecraft.client.gui.components.ChatComponent getChat(net.minecraft.client.gui.Gui gui) {
+        return gui.hud.getChat();
+    }
+
+    public static BlockPos new_BlockPos(net.minecraft.core.Vec3i at) {
+        return new BlockPos(at.getX(), at.getY(), at.getZ());
+    }
+
+    /** Its two names come from the entity now, or are one. */
+    public static net.minecraft.commands.CommandSourceStack new_CommandSourceStack(net.minecraft.commands.CommandSource source,
+            net.minecraft.world.phys.Vec3 at, net.minecraft.world.phys.Vec2 turn, net.minecraft.server.level.ServerLevel level,
+            net.minecraft.server.permissions.PermissionSet may, String name, net.minecraft.network.chat.Component shown,
+            net.minecraft.server.MinecraftServer server, net.minecraft.world.entity.Entity entity) {
+        return entity != null ? new net.minecraft.commands.CommandSourceStack(source, at, turn, level, may, server, entity)
+                : new net.minecraft.commands.CommandSourceStack(source, at, turn, level, may, shown, server);
+    }
+
+    // --- fuel ---
+
+    public static FuelValues fuelValues(net.minecraft.world.level.Level level) {
+        return new FuelValues(level);
+    }
+
+    public static int getBurnTime(net.minecraft.world.item.ItemStack stack, net.minecraft.world.item.crafting.RecipeType<?> kind, FuelValues fuels) {
+        return fuels.burnDuration(stack);
+    }
+
+    public static net.minecraft.world.item.ItemStackTemplate getCraftingRemainder(net.minecraft.world.item.ItemStack stack) {
+        return stack.getItem().getCraftingRemainder();
+    }
+
+    // --- an entity's movement between ticks ---
+
+    public static net.minecraft.world.entity.InterpolationHandler new_InterpolationHandler(net.minecraft.world.entity.Entity entity) {
+        return net.minecraft.world.entity.LinearInterpolationHandler.create(entity);
+    }
+
+    public static net.minecraft.world.entity.InterpolationHandler new_InterpolationHandler(net.minecraft.world.entity.Entity entity, int steps) {
+        return net.minecraft.world.entity.LinearInterpolationHandler.create(entity, steps);
+    }
+
+    public static net.minecraft.world.entity.InterpolationHandler new_InterpolationHandler(net.minecraft.world.entity.Entity entity,
+            java.util.function.Consumer<net.minecraft.world.entity.InterpolationHandler> started) {
+        return net.minecraft.world.entity.LinearInterpolationHandler.create(entity);
+    }
+
+    public static net.minecraft.world.entity.InterpolationHandler new_InterpolationHandler(net.minecraft.world.entity.Entity entity, int steps,
+            java.util.function.Consumer<net.minecraft.world.entity.InterpolationHandler> started) {
+        return net.minecraft.world.entity.LinearInterpolationHandler.create(entity, steps);
+    }
+
+    public static net.minecraft.world.phys.Vec3 position(net.minecraft.world.entity.InterpolationHandler moving) {
+        return moving.target().position();
+    }
+
+    public static float yRot(net.minecraft.world.entity.InterpolationHandler moving) {
+        return moving.target().yRot();
+    }
+
+    public static float xRot(net.minecraft.world.entity.InterpolationHandler moving) {
+        return moving.target().xRot();
+    }
+
+    public static void interpolateTo(net.minecraft.world.entity.InterpolationHandler moving, net.minecraft.world.phys.Vec3 to, float yRot, float xRot) {
+        moving.interpolateTo(net.minecraft.world.entity.PositionPath.of(to), yRot, xRot, true);
+    }
+
+    public static void setInterpolationLength(net.minecraft.world.entity.InterpolationHandler moving, int steps) {
+        if (moving instanceof net.minecraft.world.entity.LinearInterpolationHandler linear) {
+            linear.setInterpolationLength(steps);
+        }
+    }
+
+    // --- resources ---
+
+    public static Map<Identifier, net.minecraft.server.packs.resources.Resource> listResources(net.minecraft.server.packs.resources.ResourceManager from,
+            String folder, java.util.function.Predicate<Identifier> wanted) {
+        return from.listResources(folder, wanted::test);
+    }
+
+    public static Map<Identifier, List<net.minecraft.server.packs.resources.Resource>> listResourceStacks(
+            net.minecraft.server.packs.resources.ResourceManager from, String folder, java.util.function.Predicate<Identifier> wanted) {
+        return from.listResourceStacks(folder, wanted::test);
+    }
+
     // --- parameters that are new ---
 
     public static Prediction default_Prediction() {

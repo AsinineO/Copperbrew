@@ -386,7 +386,8 @@ public final class BridgeModels {
 
     private static float[] turned(net.minecraft.client.player.LocalPlayer player) throws ReflectiveOperationException {
         var renderer = (net.minecraft.client.renderer.entity.player.AvatarRenderer<net.minecraft.client.player.AbstractClientPlayer>) (Object)
-                net.minecraft.client.Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(player);
+                net.minecraft.client.Minecraft.getInstance().getEntityRenderDispatcher()
+                        .getRenderer(new net.minecraft.client.renderer.entity.state.AvatarRenderState()); // by its state: by the player it is a screen's preview
         var state = renderer.createRenderState(player, 1.0f);
         state.ageInTicks = 0; // the arms' slow sway
         var model = renderer.getModel();

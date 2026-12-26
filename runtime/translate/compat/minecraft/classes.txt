@@ -1,3 +1,4 @@
+net/minecraft/world/level/block/entity/FuelValues dev/copperbrew/compat/FuelValues
 net/minecraft/world/item/SignItem net/minecraft/world/item/StandingAndWallBlockItem
 net/minecraft/world/item/HangingSignItem net/minecraft/world/item/StandingAndWallBlockItem
 net/minecraft/world/level/levelgen/feature/ConfiguredFeature net/minecraft/world/level/levelgen/feature/Feature
@@ -11,3 +12,4 @@ net/minecraft/world/level/levelgen/feature/configurations/NoneFeatureConfigurati
 extends net/minecraft/world/level/levelgen/feature/Feature dev/copperbrew/compat/OldFeature
 extends net/minecraft/world/level/levelgen/placement/PlacementModifier dev/copperbrew/compat/OldPlacementModifier
 extends net/minecraft/world/level/levelgen/structure/templatesystem/StructureProcessor dev/copperbrew/compat/OldStructureProcessor
+extends net/minecraft/server/packs/repository/Pack$ResourcesSupplier dev/copperbrew/compat/OldPackSupplier

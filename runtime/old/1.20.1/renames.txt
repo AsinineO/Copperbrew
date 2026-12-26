@@ -72,7 +72,6 @@ encoded\.isError\(\) => encoded.error().isPresent()
 [BridgeTicks.java]
 onP(re|ost)PlayerTick" => onPlayerP\1Tick"
 [BridgeClicks.java]
-neo\("onInteractEntity", player, entity, hand, entity\.position\(\)\) => neo("onInteractEntityAt", player, entity, entity.position(), hand)
 canceled\(neo\("fireBlockBreak", (.*), player, pos, state\)\) => Integer.valueOf(-1).equals(neo("onBlockBreakEvent", \1, player, pos))
 [BridgeServer.java]
 "unloadConfigs", type\)\.invoke\(instance, server\) => "unloadConfigs", type, Path.class).invoke(instance, server, folder.resolve("serverconfig"))

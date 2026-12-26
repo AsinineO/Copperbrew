@@ -89,7 +89,7 @@ final class OldData {
     }
 
     private static ReloadableServerResources load(BridgeResources data, RegistryAccess.Frozen world) {
-        return Queued.run(later -> ReloadableServerResources.loadResources(data, layers(world),
+        return Queued.run(later -> ReloadableServerResources.loadResources(data.serverData(), layers(world),
                 net.minecraft.world.flag.FeatureFlags.REGISTRY.allFlags(),
                 net.minecraft.commands.Commands.CommandSelection.DEDICATED, 2, later, later));
     }

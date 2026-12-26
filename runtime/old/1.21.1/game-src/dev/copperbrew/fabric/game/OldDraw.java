@@ -233,8 +233,17 @@ final class OldDraw implements MultiBufferSource {
             uv[i * 2] = Float.intBitsToFloat(packed[i * stride + 4]);
             uv[i * 2 + 1] = Float.intBitsToFloat(packed[i * stride + 5]);
         }
-        within(quad.getSprite(), uv);
-        return new Quad(sprite(quad.getSprite().contents().name()), at, uv, -1, false);
+        TextureAtlasSprite sprite = quad.getSprite();
+        float u = (uv[0] + uv[2] + uv[4] + uv[6]) / 4;
+        float v = (uv[1] + uv[3] + uv[5] + uv[7]) / 4;
+        // Connected-texture code moves the coordinates to another picture and leaves the face its old sprite.
+        if ((u < sprite.getU0() || u > sprite.getU1() || v < sprite.getV0() || v > sprite.getV1())
+                && Minecraft.getInstance().getTextureManager().getTexture(sprite.atlasLocation(), null) instanceof TextureAtlas atlas) {
+            TextureAtlasSprite there = spriteAt(atlas, u, v);
+            sprite = there == null ? sprite : there;
+        }
+        within(sprite, uv);
+        return new Quad(sprite(sprite.contents().name()), at, uv, -1, false);
     }
 
     /** The faces as the ops Horizon draws a block entity or an entity by. */

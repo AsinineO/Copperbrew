@@ -23,6 +23,29 @@ import net.minecraft.server.packs.resources.ResourceManager;
 public final class BridgeResources implements net.minecraft.server.packs.resources.CloseableResourceManager {
     private final ClassLoader loader = BridgeResources.class.getClassLoader();
 
+    /** This, saying it holds a server's data where Fabric API asks: only to such a one does it add the mods' own data readers. */
+    net.minecraft.server.packs.resources.CloseableResourceManager serverData() {
+        for (String kind : new String[] {"net.fabricmc.fabric.impl.resource.FabricMultiPackResourceManager",
+            "net.fabricmc.fabric.impl.resource.loader.FabricLifecycledResourceManager"}) {
+            try {
+                return (net.minecraft.server.packs.resources.CloseableResourceManager) java.lang.reflect.Proxy.newProxyInstance(loader,
+                        new Class<?>[] {net.minecraft.server.packs.resources.CloseableResourceManager.class, Class.forName(kind)}, (self, method, args) -> {
+                            if (method.getReturnType() == net.minecraft.server.packs.PackType.class) {
+                                return net.minecraft.server.packs.PackType.SERVER_DATA;
+                            }
+                            try {
+                                return method.invoke(this, args);
+                            } catch (java.lang.reflect.InvocationTargetException e) {
+                                throw e.getCause();
+                            }
+                        });
+            } catch (ClassNotFoundException anotherLoader) {
+                // the next, or none
+            }
+        }
+        return this;
+    }
+
     /**
      * The jars and folders resources come from, lowest first, when the front end names them (FML's
      * class loader is no list of jars): Minecraft's, the loader's own, then the mods'. Null: the

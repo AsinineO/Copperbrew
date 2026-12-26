@@ -561,6 +561,13 @@ public final class HorizonExport {
         return dimensions.lookupOrThrow(net.minecraft.core.registries.Registries.LEVEL_STEM);
     }
 
+    /** Every registry and the dimensions, as a running server has them. */
+    static synchronized RegistryAccess.Frozen withDimensions() {
+        var stems = levelStems();
+        return new RegistryAccess.ImmutableRegistryAccess(java.util.stream.Stream.concat(registries().registries()
+                .map(r -> r.value()).filter(r -> !r.key().equals(stems.key())), java.util.stream.Stream.of(stems)).toList()).freeze();
+    }
+
     /** Every registry loaded from the data, built-in and data-defined, once bound. */
     static synchronized RegistryAccess.Frozen dataRegistries() {
         bindComponents(new ArrayList<>());
@@ -606,7 +613,7 @@ public final class HorizonExport {
                 }
                 BridgeResources data = new BridgeResources("data");
                 var under = layers;
-                var managers = patiently(data, new ArrayList<>(), () -> java.util.concurrent.CompletableFuture.completedFuture(Queued.run(later -> net.minecraft.server.ReloadableServerResources.loadResources(data, under, List.of(),
+                var managers = patiently(data, new ArrayList<>(), () -> java.util.concurrent.CompletableFuture.completedFuture(Queued.run(later -> net.minecraft.server.ReloadableServerResources.loadResources(data.serverData(), under, List.of(),
                         net.minecraft.world.flag.FeatureFlags.REGISTRY.allFlags(),
                         net.minecraft.commands.Commands.CommandSelection.DEDICATED,
                         net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER,
@@ -771,6 +778,7 @@ public final class HorizonExport {
         } catch (RuntimeException | LinkageError e) {
             warnings.add("the mods' dimensions not read: " + e);
         }
+        root.add("biome_changes", BridgeBiomes.describe(warnings));
         JsonArray mc = new JsonArray();
         modComponents.forEach(mc::add);
         root.add("mod_component_types_left_out", mc);

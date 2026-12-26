@@ -180,7 +180,8 @@ public final class Translator {
             public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
                 was = superName;
                 is = parents.getOrDefault(superName, superName);
-                super.visit(version, access, name, was == is ? signature : null, is, interfaces);
+                String[] own = interfaces == null ? null : java.util.Arrays.stream(interfaces).map(i -> parents.getOrDefault(i, i)).toArray(String[]::new);
+                super.visit(version, access, name, was == is && java.util.Arrays.equals(own, interfaces) ? signature : null, is, own);
             }
 
             @Override

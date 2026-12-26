@@ -43,6 +43,8 @@ final class BridgeBakedModels {
     private final JsonArray models = new JsonArray();
     private final Map<JsonObject, Integer> known = new HashMap<>();
     private final BridgeResources assets = new BridgeResources("assets");
+    private final BridgeJoined joined = new BridgeJoined(assets);
+    private final Map<Block, Boolean> joins = new HashMap<>();
     private final Map<Identifier, Boolean> modelsOwn = new HashMap<>();
 
     private BridgeBakedModels(List<String> warnings) {
@@ -93,7 +95,25 @@ final class BridgeBakedModels {
         out.add("models", self.models);
         out.add("blocks", blocks);
         out.add("items", items);
+        out.add("joined", self.joined.looks);
         return out;
+    }
+
+    /** Of a block that has not joined in any of the few states tried, the others are not asked. */
+    private void joined(BlockState state, Faces faces, BridgeJoined.Baker baker) {
+        Block block = state.getBlock();
+        try {
+            if (!joins.containsKey(block)) {
+                joins.put(block, BridgeJoined.joins(block.getStateDefinition().getPossibleStates(), baker));
+            }
+            if (joins.get(block)) {
+                joined.join(state, faces.textures, faces.quads, baker);
+            }
+        } catch (ReflectiveOperationException | java.io.IOException | RuntimeException | LinkageError e) {
+            joins.put(block, false);
+            warnings.add("block " + BuiltInRegistries.BLOCK.getKey(block) + ": how it joins its neighbours is left out: "
+                    + (e.getCause() == null ? e : e.getCause()));
+        }
     }
 
     private interface Work {
@@ -191,6 +211,10 @@ final class BridgeBakedModels {
             Faces faces = new Faces();
             boolean ambientOcclusion = collect(model, BlockAndTintGetter.EMPTY, BlockPos.ZERO, state,
                     (quad, side) -> faces.add(quad, side, quad.materialInfo().tintIndex(), null));
+            joined(state, faces, (which, around, textures, quads) -> {
+                Faces there = new Faces(textures, quads);
+                collect(which == state ? model : unbaked.get(which).bake(which, BridgeItemModels.baker()), around, BlockPos.ZERO, which, (quad, side) -> there.add(quad, side, quad.materialInfo().tintIndex(), null));
+            });
             out.addProperty(name(state), model(faces, model.particleMaterial().sprite().contents().name(), ambientOcclusion, null));
         }
         return out;
@@ -427,15 +451,30 @@ final class BridgeBakedModels {
 
     /** A model's faces: {@code [texture, side or null, tint, shaded, 12 corner coordinates, 8 texture coordinates]}. */
     private static final class Faces {
-        final JsonObject textures = new JsonObject();
-        final JsonArray quads = new JsonArray();
+        final JsonObject textures;
+        final JsonArray quads;
         private final Map<Identifier, String> keys = new HashMap<>();
         private float near = Float.MAX_VALUE;
         private float far = -Float.MAX_VALUE;
 
+        Faces() {
+            this(new JsonObject(), new JsonArray());
+        }
+
+        Faces(JsonObject textures, JsonArray quads) {
+            this.textures = textures;
+            this.quads = quads;
+        }
+
         void add(BakedQuad quad, Direction side, int tint, org.joml.Matrix4f moved) {
             var info = quad.materialInfo();
-            var sprite = info.sprite();
+            float middle = 0;
+            for (int i = 0; i < 4; i++) {
+                middle += net.minecraft.client.model.geom.builders.UVPair.unpackU(quad.packedUV(i)) / 4;
+            }
+            // Connected-texture code moves the coordinates to another picture and leaves the face its old sprite.
+            var there = middle < info.sprite().getU0() || middle > info.sprite().getU1() ? BridgeAtlas.spriteAt(middle) : null;
+            var sprite = there == null ? info.sprite() : there;
             String key = keys.computeIfAbsent(sprite.contents().name(), name -> {
                 String k = "t" + keys.size();
                 textures.addProperty(k, name.toString());

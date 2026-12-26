@@ -18,6 +18,7 @@ The mod folder is rewritten on every run. Keys starting with "java_" are Copperb
 the behaviour bridge, not Horizon's, and are left out.
 """
 import argparse
+import base64
 import concurrent.futures
 import hashlib
 import json
@@ -213,6 +214,40 @@ def code_features(export, mod):
         write_json(mod / "data" / ns / "neoforge" / "biome_modifier" / "code_spawns" / f"{n}.json",
                    {"type": "neoforge:add_spawns", "biomes": json.loads(biomes), "spawners": spawners})
     return len(export.get("code_features", []))
+
+
+STEPS = ("raw_generation", "lakes", "local_modifications", "underground_structures", "surface_structures", "strongholds",
+         "underground_ores", "underground_decoration", "fluid_springs", "vegetal_decoration", "top_layer_modification")
+
+
+def biome_modifiers(changes):
+    """NeoForge's modifiers for what the newer mods' code changes in biomes (the export's `biome_changes`): one for
+    each run of the same kind and biomes, as Horizon skips a whole modifier that names anything it does not know."""
+    out = []
+    last = None
+    for one in changes:
+        what, kind = one["what"], one["kind"]
+        if kind == "spawners":
+            what = {k: v for k, v in what.items() if k != "count"}
+            if "count" in one["what"]:
+                counts = spawn_count(one["what"]["count"])
+                if counts is None:
+                    continue
+                what["minCount"], what["maxCount"] = counts
+        told = {"type": f"neoforge:{'add' if one['add'] else 'remove'}_{'spawns' if kind == 'spawners' else kind}",
+                "biomes": one["biomes"]}
+        if kind == "features":
+            told["step" if one["add"] else "steps"] = STEPS[one["step"]]
+        name = "entity_types" if kind == "spawners" and not one["add"] else kind
+        if name == "entity_types":
+            what = what["type"]
+        if told != last:
+            last = dict(told)
+            told[name] = []
+            out.append(told)
+        if what not in out[-1][name]:
+            out[-1][name].append(what)
+    return out
 
 
 # Placed features of Minecraft's namespace a mod replaced with placement of its own, and the
@@ -1299,6 +1334,7 @@ def baked_models(exports, mod, faces):
     bridge's loader (horizon-bridge/src/baked.rs) saying where in the file `faces` its own are, the block
     state files and item definitions that lead to it rewritten to name it."""
     count, every = 0, bytearray()
+    pictures, place = {}, mod / "assets" / "copperbrew_bridge" / "optifine" / "ctm" / "joined"
     for i, baked in enumerate(export.get("baked_models", {}) for export in exports):
         def name(number):
             return f"copperbrew_bridge:baked/{i}/{number}"
@@ -1329,6 +1365,14 @@ def baked_models(exports, mod, faces):
                                    "tints": [{"type": "minecraft:constant", "value": tint} for tint in drawn["tints"]]}
             write_json(file, definition)
             count += 1
+        # The whole faces that look different beside their own kind, one picture for each way to join: Horizon draws
+        # OptiFine's connected textures.
+        for look, joined in baked.get("joined", {}).items():
+            numbers = [pictures.setdefault(tile, len(pictures)) for tile in joined["tiles"]]
+            (mod / "assets" / "copperbrew_bridge" / "textures" / "block" / "joined" / f"{look}.png").write_bytes(base64.b64decode(joined["tiles"][0]))
+            (place / f"{look}.properties").write_bytes(f"matchTiles=copperbrew_bridge:block/joined/{look}\nmethod=ctm\ntiles={' '.join(map(str, numbers))}\nconnect={joined['connect']}\n".encode())
+    for tile, n in pictures.items():
+        (place / f"{n}.png").write_bytes(base64.b64decode(tile))
     faces.write_bytes(every)
     return count
 
@@ -1521,6 +1565,8 @@ def main():
 
     if args.bridge:
         counts["java_features"] = code_features(export, mod)
+        for n, modifier in enumerate(biome_modifiers(export.get("biome_changes", []))):
+            write_json(mod / "data" / "copperbrew_bridge" / "neoforge" / "biome_modifier" / "code_changes" / f"{n:04}.json", modifier)
         for jar in args.jar:
             counts["java_features"] = counts.get("java_features", 0) + java_features(jar, mod, group_of(jar)["ids"], export.get("plants_asking", []))
 

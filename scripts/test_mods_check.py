@@ -113,4 +113,10 @@ face = ["still", "up", 2, False, *range(20)]
 assert horizon_pack.packed_faces([face, face, ["t0", None, 0, True, *[0] * 20]], ["t0", "a", "b", "still"]) == \
     b"".join(horizon_pack.struct.pack("<f", i) for i in range(20)) + bytes([2, 0, 0, 0, 3, 0, 2, 0])
 
+changed = [{"add": True, "kind": "features", "step": 9, "what": f, "biomes": ["m:x"]} for f in ("a:b", "a:c")] + [
+    {"add": False, "kind": "spawners", "step": 0, "what": {"type": "a:cow", "weight": 1, "count": 2}, "biomes": "#m:y"}]
+assert horizon_pack.biome_modifiers(changed) == [
+    {"type": "neoforge:add_features", "biomes": ["m:x"], "step": "vegetal_decoration", "features": ["a:b", "a:c"]},
+    {"type": "neoforge:remove_spawns", "biomes": "#m:y", "entity_types": ["a:cow"]}]
+
 print("ok")

@@ -547,6 +547,7 @@ public final class Bridge {
     private void feature(JsonObject request, JsonObject done) {
         var id = net.minecraft.resources.Identifier.parse(request.get("feature").getAsString());
         boolean placedFeature = request.has("placed") && request.get("placed").getAsBoolean();
+        BridgeBiomes.apply();
         var feature = placedFeature ? null : HorizonExport.registries()
                 .lookupOrThrow(net.minecraft.core.registries.Registries.FEATURE).getValue(id);
         var placed = placedFeature ? HorizonExport.registries()

@@ -106,7 +106,7 @@ final class BridgeClicks {
         }
     }
 
-    /** One of NeoForge's hooks, by its name and number of arguments; null on another loader. */
+    /** One of NeoForge's hooks, by its name and arguments; null on another loader. */
     private static Object neo(String name, Object... args) {
         Class<?> hooks;
         try {
@@ -115,12 +115,22 @@ final class BridgeClicks {
             return null;
         }
         for (Method m : hooks.getMethods()) {
-            if (m.getName().equals(name) && m.getParameterCount() == args.length) {
+            if (m.getName().equals(name) && m.getParameterCount() == args.length && takes(m, args)) {
                 return invoke(name, m, null, args);
             }
         }
         report(name, new NoSuchMethodException(name));
         return null;
+    }
+
+    private static boolean takes(Method method, Object[] args) {
+        for (int i = 0; i < args.length; i++) {
+            Class<?> type = method.getParameterTypes()[i];
+            if (args[i] != null && !type.isPrimitive() && !type.isInstance(args[i])) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** One of Fabric API's events, called with every mod's listener; null without Fabric API. */
