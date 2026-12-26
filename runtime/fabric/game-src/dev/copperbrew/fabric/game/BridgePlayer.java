@@ -485,9 +485,21 @@ public class BridgePlayer extends ServerPlayer {
             rot.add(tpitch);
             o.add("rotation", rot);
         });
+        if (level != level()) {
+            stopRiding();
+            bridgeLevel = (BridgeLevel) level; // where the mods' code finds them for the rest of this call
+        }
         setPosRaw(tx, ty, tz);
         blockPos = BlockPos.containing(tx, ty, tz);
         return true;
+    }
+
+    /** Mods' portals, rockets and beds send a player off this way; Horizon does the travelling. */
+    @Override
+    public ServerPlayer teleport(net.minecraft.world.level.portal.TeleportTransition to) {
+        teleportTo(to.newLevel(), to.position().x, to.position().y, to.position().z, to.relatives(), to.yRot(), to.xRot(), false);
+        to.postTeleportTransition().onTransition(this);
+        return this;
     }
 
     @Override

@@ -912,8 +912,8 @@ public final class HorizonExport {
         Map<String, JsonArray> outline = new LinkedHashMap<>();
         Map<String, JsonArray> collision = new LinkedHashMap<>();
         for (BlockState s : states) {
-            outline.put(key(s, props), boxes(s.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)));
-            collision.put(key(s, props), boxes(s.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)));
+            outline.put(key(s, props), boxes(shape(getter -> s.getShape(getter, BlockPos.ZERO))));
+            collision.put(key(s, props), boxes(shape(getter -> s.getCollisionShape(getter, BlockPos.ZERO))));
         }
         decl.add("shapes", table(states, props, outline, v -> v));
         if (!outline.equals(collision)) {
@@ -1159,6 +1159,27 @@ public final class HorizonExport {
 
     private static double volume(AABB box) {
         return box.getXsize() * box.getYsize() * box.getZsize();
+    }
+
+    /**
+     * A block's shape with no world around it. One that asks a block entity and then has none (the
+     * filler blocks of a large machine, whose shape is the machine's) is a full cube, not nothing:
+     * Horizon keeps one shape per state, and an empty one is walked through and never clicked.
+     */
+    private static net.minecraft.world.phys.shapes.VoxelShape shape(
+            java.util.function.Function<net.minecraft.world.level.BlockGetter, net.minecraft.world.phys.shapes.VoxelShape> of) {
+        boolean[] asked = {false};
+        var empty = (net.minecraft.world.level.BlockGetter) java.lang.reflect.Proxy.newProxyInstance(HorizonExport.class.getClassLoader(),
+                new Class<?>[] {net.minecraft.world.level.BlockGetter.class}, (proxy, method, args) -> {
+                    asked[0] |= method.getReturnType() == net.minecraft.world.level.block.entity.BlockEntity.class || method.getReturnType() == java.util.Optional.class;
+                    try {
+                        return method.invoke(EmptyBlockGetter.INSTANCE, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        var shape = of.apply(empty);
+        return asked[0] && shape.isEmpty() ? net.minecraft.world.phys.shapes.Shapes.block() : shape;
     }
 
     private static JsonArray boxes(VoxelShape shape) {

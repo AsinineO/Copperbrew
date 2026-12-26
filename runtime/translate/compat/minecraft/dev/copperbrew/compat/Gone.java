@@ -543,7 +543,7 @@ public final class Gone {
     }
 
     public static boolean InputConstants_static_isKeyDown(Window window, int key) {
-        return InputConstants.isKeyDown(key);
+        return InputConstants.isKeyDown(OldKeys.now(key));
     }
 
     public static RenderType RenderTypes_static_armorTranslucent(Identifier texture) {

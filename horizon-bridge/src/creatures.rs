@@ -57,6 +57,11 @@ struct State {
     block_ticks: HashMap<String, Vec<Value>>,
     /// Hits on bodies since the last tick: (entity, damage type, amount, causing entity).
     hurts: Vec<(u32, String, f32, i32)>,
+    /// Who got on or off a body by Horizon's own doing since the last tick: (rider, vehicle, on).
+    /// The last is "on", "off", or "inventory" (the rider wants the vehicle's own).
+    rides: Vec<(u32, u32, &'static str)>,
+    /// This game's player and the body they ride, if that has an inventory screen of its own.
+    holds: Option<(u32, u32)>,
     /// UUIDs of bodies that left the world, per dimension.
     gone: HashMap<String, Vec<String>>,
     /// Sections (x, y, z) whose blocks changed since the last tick, per dimension: Copperbrew keeps
@@ -140,12 +145,58 @@ pub(super) fn left(entity: u32) {
     super::models::forget(entity);
     with(|s| {
         s.dying.remove(&entity);
+        s.holds.take_if(|(_, body)| *body == entity);
         if let Some(body) = s.bodies.remove(&entity) {
             if let Some(uuid) = body.uuid {
                 s.gone.entry(body.dimension).or_default().push(uuid);
             }
         }
     });
+}
+
+/// Set while a rider gets on or off because its twin did.
+static SEATING: AtomicBool = AtomicBool::new(false);
+
+/// `rider` gets on or off `vehicle`: Horizon's own doing is told to the mods' side with the next tick.
+pub(super) fn mounted(rider: u32, vehicle: u32, on: bool) {
+    if !SEATING.load(Ordering::Relaxed) {
+        with(|s| {
+            if s.bodies.contains_key(&vehicle) {
+                s.rides.push((rider, vehicle, if on { "on" } else { "off" }));
+            }
+        });
+    }
+}
+
+/// The inventory key pressed by one who rides something with its own inventory: that opens instead.
+pub(super) fn vehicle_inventory() -> bool {
+    with(|s| s.holds.map(|(rider, vehicle)| s.rides.push((rider, vehicle, "inventory")))).flatten().is_some()
+}
+
+/// Whoever rides the twin rides its body. Creatures of the mods go where their own twins do.
+fn seat(host: &mut dyn ServerHost, vehicle: EntityRef, twin: &Value) {
+    let wanted: Vec<u32> = twin["riders"].as_array().into_iter().flatten().filter_map(|r| r.as_u64().map(|r| r as u32)).collect();
+    let now: Vec<u32> = vehicle.passengers(host).unwrap_or_default().iter().map(|p| p.id()).collect();
+    // One the mods' side has still to hear of, or a creature, is left alone.
+    let settled = |id: &u32| with(|s| !s.bodies.contains_key(id) && !s.rides.iter().any(|r| r.0 == *id)).unwrap_or(false);
+    with(|s| {
+        match twin["inventory"].as_u64() {
+            Some(rider) => s.holds = Some((rider as u32, vehicle.id())),
+            None => drop(s.holds.take_if(|(_, body)| *body == vehicle.id())),
+        }
+    });
+    SEATING.store(true, Ordering::Relaxed);
+    for id in wanted.iter().filter(|id| !now.contains(id) && settled(id)) {
+        if let Some(rider) = host.entity(*id) {
+            rider.start_riding(host, vehicle, true);
+        }
+    }
+    for id in now.iter().filter(|id| !wanted.contains(id) && settled(id)) {
+        if let Some(rider) = host.entity(*id) {
+            rider.stop_riding(host);
+        }
+    }
+    SEATING.store(false, Ordering::Relaxed);
 }
 
 /// Whether Horizon's own tick of the body is switched off (it is, but for a dying body's death);
@@ -252,14 +303,18 @@ pub(super) fn settle(host: &mut dyn ServerHost) {
 pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
     settle(host);
     let began = std::time::Instant::now();
-    let Some((ticked, hurts, gone, changed, unloaded)) = with(|s| {
-        let State { bodies, ticked, hurts, .. } = s;
+    let Some((ticked, hurts, rides, gone, changed, unloaded)) = with(|s| {
+        let State { bodies, ticked, hurts, rides, dying, .. } = s;
+        // One whose death `settle` just brought has no twin any more: asked for again, it would get a new one and live on.
+        ticked.retain(|id| !dying.contains(id));
         let here = |id: &u32| bodies.get(id).is_some_and(|b| b.dimension == dimension);
         let mine = ticked.extract_if(.., |id| here(id)).collect::<Vec<_>>();
         ticked.retain(|id| bodies.contains_key(id));
         let hit = hurts.extract_if(.., |h| here(&h.0)).collect::<Vec<_>>();
         hurts.retain(|h| bodies.contains_key(&h.0));
-        (mine, hit, s.gone.remove(dimension).unwrap_or_default(),
+        let rode = rides.extract_if(.., |r| here(&r.1)).collect::<Vec<_>>();
+        rides.retain(|r| bodies.contains_key(&r.1));
+        (mine, hit, rode, s.gone.remove(dimension).unwrap_or_default(),
          s.changed.remove(dimension).unwrap_or_default(), s.unloaded.remove(dimension).unwrap_or_default())
     }) else {
         return;
@@ -335,6 +390,7 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
         "clock_time": level.and_then(|l| l.clock_time(host)),
         "weather": level.and_then(|l| l.weather(host)).unwrap_or_default(),
         "block_ticks": block_ticks, "creatures": creatures, "hurts": hits, "gone": gone,
+        "rides": rides.iter().map(|(rider, vehicle, what)| json!({ "rider": rider, "vehicle": vehicle, "what": what })).collect::<Vec<_>>(),
         "changed": changed.into_iter().collect::<Vec<_>>(), "unloaded": unloaded,
         "world_seed": host.level(dimension).and_then(|l| l.seed(host)),
         "entities": entities,
@@ -377,6 +433,7 @@ fn answered(host: &mut dyn ServerHost, dimension: &str, answer: &Value, prepared
     super::drawn::learn(host, answer);
     super::drawn::learn_worn(host, answer);
     super::hud::learn(answer);
+    super::keys::turn(answer);
     for c in answer["creatures"].as_array().into_iter().flatten() {
         let Some(entity) = c["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
         follow(host, entity, c);
@@ -527,6 +584,7 @@ fn follow(host: &mut dyn ServerHost, entity: EntityRef, twin: &Value) {
         return;
     }
     entity.teleport_to(host, at, Some([yaw, pitch]));
+    seat(host, entity, twin);
     super::models::posed(host, entity.id(), twin);
     // The body shows the twin's health (health bars, other mods reading it).
     // A twin without any (a projectile) still has a body that can be killed.

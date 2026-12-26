@@ -199,6 +199,29 @@ public final class BridgeCreatures {
             DIMENSION.put(uuid, dim);
             ticking.add(twin);
         }
+        // Who got on or off a body by Horizon's own doing (sneaking off, a command).
+        for (JsonElement e : request.getAsJsonArray("rides")) {
+            JsonObject ride = e.getAsJsonObject();
+            Entity rider = byId(ride.get("rider").getAsInt());
+            Entity vehicle = twin(ride.get("vehicle").getAsInt());
+            if (rider == null || vehicle == null) {
+                continue;
+            }
+            try {
+                String what = ride.get("what").getAsString();
+                if (what.equals("inventory")) {
+                    if (me(vehicle) != null) {
+                        me(vehicle).sendOpenInventory();
+                    }
+                } else if (what.equals("on")) {
+                    rider.startRiding(vehicle, true, false);
+                } else if (rider.getVehicle() == vehicle) {
+                    rider.stopRiding();
+                }
+            } catch (RuntimeException | LinkageError ex) {
+                bridge.problem(ex);
+            }
+        }
         for (JsonElement h : request.getAsJsonArray("hurts")) {
             JsonObject hit = h.getAsJsonObject();
             Entity twin = TWINS.get(UUID.fromString(hit.get("uuid").getAsString()));
@@ -238,8 +261,17 @@ public final class BridgeCreatures {
                 bridge.problem("debug creature " + twin.getType().builtInRegistryHolder().key().identifier() + " target=" + mob.getTarget()
                         + " dist=" + twin.distanceTo(p) + " creative=" + p.isCreative() + " goals=" + goals);
             }
+            Entity shown = !twin.isRemoved() && Mirrors.rider(twin) != null ? Mirrors.tick(twin) : null;
             JsonObject r = new JsonObject();
             r.addProperty("id", BODIES.get(twin.getUUID()));
+            if (!twin.isRemoved() && twin.isVehicle()) {
+                JsonArray riders = new JsonArray();
+                twin.getPassengers().forEach(p -> riders.add(p.getId()));
+                r.add("riders", riders);
+                if (me(twin) != null && net.minecraft.client.Minecraft.getInstance().gameMode.isServerControlledInventory()) {
+                    r.addProperty("inventory", me(twin).getId());
+                }
+            }
             JsonArray at = new JsonArray();
             at.add(twin.getX());
             at.add(twin.getY());
@@ -253,8 +285,8 @@ public final class BridgeCreatures {
             }
             if (twin.isRemoved()) {
                 BridgeModels.pose(twin, r);
-            } else if (seen(twin)) {
-                BridgeModels.pose(Mirrors.tick(twin), r);
+            } else if (shown != null || seen(twin)) {
+                BridgeModels.pose(shown != null ? shown : Mirrors.tick(twin), r);
             }
             for (String note; (note = BridgeModels.NOTES.poll()) != null; ) {
                 bridge.problem(note);
@@ -280,6 +312,50 @@ public final class BridgeCreatures {
             out.add(r);
         }
         done.add("creatures", out);
+        if (Mirrors.turn[0] != 0 || Mirrors.turn[1] != 0) {
+            JsonArray turn = new JsonArray();
+            turn.add(Mirrors.turn[0]);
+            turn.add(Mirrors.turn[1]);
+            done.add("turn", turn);
+            Mirrors.turn[0] = Mirrors.turn[1] = 0;
+        }
+    }
+
+    /**
+     * Where the riders of a creature sit, from its feet as it faces south: its own code places test riders. An
+     * {@code EntityType}'s points alone miss what mods work out themselves.
+     */
+    private static JsonArray seats(EntityType<?> type) {
+        HorizonExport.serverResources(); // some mods write their seats in data files
+        JsonArray out = new JsonArray();
+        try {
+            BridgeLevel level = Allocate.instance(BridgeLevel.class);
+            Entity vehicle = type.create(level, EntitySpawnReason.LOAD);
+            vehicle.setPos(0, 0, 0);
+            vehicle.setYRot(0);
+            for (boolean more = true; more && out.size() < 8; ) {
+                Entity rider = net.minecraft.world.entity.EntityTypes.ITEM.create(level, EntitySpawnReason.LOAD);
+                more = rider.startRiding(vehicle, false, false);
+                if (more || out.isEmpty() && rider.startRiding(vehicle, true, false)) {
+                    vehicle.positionRider(rider);
+                    var at = rider.position().add(rider.getVehicleAttachmentPoint(vehicle));
+                    JsonArray seat = new JsonArray();
+                    seat.add(at.x);
+                    seat.add(at.y);
+                    seat.add(at.z);
+                    out.add(seat);
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError needsAWorld) {
+            // What its type says (vanilla's own mobs ask for a server when made).
+            var at = type.getDimensions().attachments().getClamped(net.minecraft.world.entity.EntityAttachment.PASSENGER, 0, 0);
+            JsonArray seat = new JsonArray();
+            seat.add(at.x);
+            seat.add(at.y);
+            seat.add(at.z);
+            out.add(seat);
+        }
+        return out;
     }
 
     /** When each twin was last drawn. */
@@ -355,6 +431,7 @@ public final class BridgeCreatures {
                 d.addProperty("fire_immune", type.fireImmune());
                 d.addProperty("summonable", type.canSummon());
                 d.addProperty("living", DefaultAttributes.hasSupplier(type));
+                d.add("seats", seats(type));
                 if (!DefaultAttributes.hasSupplier(type)) {
                     out.add(d);
                     continue;
@@ -377,5 +454,11 @@ public final class BridgeCreatures {
             }
         }
         return out;
+    }
+
+    /** The client's player, if it rides this. */
+    private static net.minecraft.client.player.LocalPlayer me(Entity vehicle) {
+        var me = net.minecraft.client.Minecraft.getInstance().player;
+        return me != null && me.getVehicle() != null && me.getVehicle().getId() == vehicle.getId() ? me : null;
     }
 }

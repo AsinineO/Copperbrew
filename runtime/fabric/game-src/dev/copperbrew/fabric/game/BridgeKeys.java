@@ -55,9 +55,26 @@ final class BridgeKeys {
         return keys;
     }
 
+    /** The keyboard's keys held at the last update. */
+    static Set<String> held = Set.of();
+
     /** What Horizon says of the keys: {@code {"down": [names], "clicks": {name: times}}}. */
     static void update(JsonObject keys) {
         try {
+            // As the keyboard has it: some mods listen to the game being told of a key.
+            Set<String> now = new HashSet<>();
+            keys.getAsJsonArray("raw").forEach(name -> now.add(name.getAsString()));
+            for (String key : held) {
+                if (!now.contains(key)) {
+                    press(com.mojang.blaze3d.platform.InputConstants.getKey(key), false);
+                }
+            }
+            for (String key : now) {
+                if (!held.contains(key)) {
+                    press(com.mojang.blaze3d.platform.InputConstants.getKey(key), true);
+                }
+            }
+            held = now;
             Set<String> down = new HashSet<>();
             keys.getAsJsonArray("down").forEach(name -> down.add(name.getAsString()));
             JsonObject clicks = keys.getAsJsonObject("clicks");
@@ -69,6 +86,14 @@ final class BridgeKeys {
             }
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** Tells the game of a key; what asks the keyboard itself (shift held in a menu) reads SDL's list, which no window of ours fills. */
+    private static void press(com.mojang.blaze3d.platform.InputConstants.Key key, boolean down) {
+        KeyMapping.set(key, down);
+        if (key.getType() == com.mojang.blaze3d.platform.InputConstants.Type.KEYBOARD) {
+            org.lwjgl.sdl.SDLKeyboard.SDL_GetKeyboardState().put(key.getValue(), (byte) (down ? 1 : 0));
         }
     }
 

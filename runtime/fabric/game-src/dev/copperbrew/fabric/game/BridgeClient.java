@@ -108,6 +108,8 @@ public final class BridgeClient {
             // NeoForge's, for screens laid over screens.
         }
         com.mojang.blaze3d.platform.Window window = Allocate.instance(com.mojang.blaze3d.platform.Window.class);
+        set(com.mojang.blaze3d.platform.Window.class, window, "focused", true); // else some mods' controls wait for it
+        set(Minecraft.class, minecraft, "gameLoadFinished", true);
         set(Minecraft.class, minecraft, "window", window);
         set(Minecraft.class, minecraft, "gameDirectory", new java.io.File(System.getProperty("copperbrew.gameDir", ".")));
         // For mods that add packs of their own: nobody asks it for them yet.
@@ -359,6 +361,7 @@ public final class BridgeClient {
             return;
         }
         player.setPosRaw(serverPlayer.getX(), serverPlayer.getY(), serverPlayer.getZ());
+        player.setId(serverPlayer.getId());
         player.tickCount = serverPlayer.tickCount;
         player.setYRot(serverPlayer.getYRot());
         player.setXRot(serverPlayer.getXRot());
@@ -495,6 +498,11 @@ public final class BridgeClient {
                         serverPlayer.doCloseContainer();
                     } else if (Boolean.getBoolean("copperbrew.debug.use")) {
                         System.err.println("Copperbrew close: old menu " + close.getContainerId() + ", open " + serverPlayer.containerMenu.containerId);
+                    }
+                } else if (packet instanceof net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket command
+                        && command.getAction() == net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket.Action.OPEN_INVENTORY) {
+                    if (serverPlayer.getVehicle() instanceof net.minecraft.world.entity.HasCustomInventoryScreen holds) {
+                        holds.openCustomInventoryScreen(serverPlayer);
                     }
                 } else {
                     bridge.note("packet to the server not handled: " + packet.type());
@@ -1571,11 +1579,6 @@ public final class BridgeClient {
             return server != null && server.isSpectator() ? net.minecraft.world.level.GameType.SPECTATOR
                     : server != null && server.isCreative() ? net.minecraft.world.level.GameType.CREATIVE
                     : net.minecraft.world.level.GameType.SURVIVAL;
-        }
-
-        @Override
-        public boolean isServerControlledInventory() {
-            return false;
         }
     }
 

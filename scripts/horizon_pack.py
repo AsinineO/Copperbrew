@@ -539,6 +539,8 @@ def java_dimensions(export, jars, mod):
                                ("minecraft:visual/cloud_height", "cloud_height")):
             if attribute in attributes:
                 shape[key] = attributes[attribute]
+        if d.get("cloudless"):
+            shape["cloud_height"] = 1e6  # Horizon has no switch: out of sight
         bed = attributes.get("minecraft:gameplay/bed_rule", {})
         for field, key in (("can_sleep", "bed_can_sleep"), ("can_set_spawn", "bed_can_set_spawn")):
             if isinstance(bed.get(field), str):
@@ -670,6 +672,9 @@ def creature_bodies(export, mod):
             attributes["minecraft:spawn_reinforcements"] = 0.0
         if attributes:
             body["attributes"] = attributes
+        seats = [s for s in c.get("seats", []) if all(abs(v) < 64 for v in s)]
+        if seats:
+            body["passenger_attachments"] = seats
         if not c.get("living", True):
             body["shadow_radius"] = 0
         write_json(mod / "data" / ns / "horizon" / "entity_type" / f"{path}.json", body)

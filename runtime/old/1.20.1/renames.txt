@@ -48,6 +48,7 @@ super\(null, null, null, null\); => super(null, null, null);
 new net\.minecraft\.network\.Connection\(net\.minecraft\.network\.protocol\.PacketFlow\.SERVERBOUND\) => new Payload.Wire(net.minecraft.network.protocol.PacketFlow.SERVERBOUND, listener)
 ServerCommonPacketListenerImpl => ServerGamePacketListenerImpl
 [BridgePlayer.java]
+put changeDimension => public net.minecraft.world.entity.Entity changeDimension(ServerLevel to, net.minecraftforge.common.util.ITeleporter how) {\n        ServerLevel from = serverLevel();\n        var arrival = how.getPortalInfo(this, to, this::findDimensionEntryPoint);\n        if (arrival == null) {\n            return null;\n        }\n        return how.placeEntity(this, from, to, arrival.yRot, portal -> {\n            teleportTo(to, arrival.pos.x, arrival.pos.y, arrival.pos.z, java.util.Set.of(), arrival.yRot, arrival.xRot);\n            return this;\n        });\n    }
 , net\.minecraft\.server\.level\.ClientInformation\.createDefault\(\) =>
 stack\.get\(net\.minecraft\.core\.component\.DataComponents\.CUSTOM_DATA\) => stack.getTag()
 data\.copyTag\(\) => data
@@ -84,6 +85,8 @@ var step = [\s\S]*?ChunkStatus\.FEATURES\); => var step = net.minecraft.world.le
 r\.value\(\) instanceof => r instanceof
 state\.useWithoutItem\(level, player, hit\) => state.use(level, player, hand, hit)
 [BridgeCreatures.java]
+            // What its type says[^\n]*\n[^\n]*getClamped(?:[^\n]*\n){6} =>             // Horizon's own: the top of its box.\n
+rider\.getVehicleAttachmentPoint\(vehicle\) => new net.minecraft.world.phys.Vec3(0, 0.25 - rider.getMyRidingOffset(), 0)
 (MobSpawnType\.NATURAL, null)\) => \1, null)
 attribute\.unwrapKey\(\)\.orElseThrow\(\)\.location\(\)\.toString\(\) => OldItems.attribute(attribute)
 [BridgeDimensions.java]

@@ -33,7 +33,7 @@ final class Mirrors {
     private Mirrors() {
     }
 
-    private static final Map<Integer, EntityLivingBase> HERE = new LinkedHashMap<>();
+    private static final Map<Integer, Entity> HERE = new LinkedHashMap<>();
     /** What was last said to be drawn on each. */
     private static final Map<Integer, String> WORN = new HashMap<>();
 
@@ -52,45 +52,84 @@ final class Mirrors {
     static void follow(Minecraft minecraft, List<Entity> reals) {
         Set<Integer> gone = new HashSet<>(HERE.keySet());
         for (Entity e : reals) {
-            if (!(e instanceof EntityLivingBase real) || e instanceof EntityPlayer) {
+            boolean ridden = e.riddenByEntity != null && e.riddenByEntity.getUniqueID().equals(minecraft.thePlayer.getUniqueID());
+            if (!(e instanceof EntityLivingBase) && !ridden || e instanceof EntityPlayer) {
                 continue;
             }
+            Entity real = e;
             int id = real.getEntityId();
-            EntityLivingBase mine = HERE.get(id);
+            Entity mine = HERE.get(id);
             if (mine == null || mine.worldObj != minecraft.theWorld || mine.getClass() != real.getClass()) {
                 Entity made = EntityList.createEntityByName(EntityList.getEntityString(real), minecraft.theWorld);
-                if (!(made instanceof EntityLivingBase living) || made.getClass() != real.getClass()) {
+                if (made == null || made.getClass() != real.getClass()) {
                     continue;
                 }
-                mine = living;
+                mine = made;
                 mine.setPositionAndRotation(real.posX, real.posY, real.posZ, real.rotationYaw, real.rotationPitch);
-                mine.renderYawOffset = mine.prevRenderYawOffset = real.renderYawOffset;
+                if (mine instanceof EntityLivingBase body) {
+                    body.renderYawOffset = body.prevRenderYawOffset = ((EntityLivingBase) real).renderYawOffset;
+                }
                 minecraft.theWorld.addEntityToWorld(id, mine);
                 HERE.put(id, mine);
             }
             gone.remove(id);
             mine.getDataWatcher().updateWatchedObjectsFromList(real.getDataWatcher().getAllWatched());
-            for (int slot = 0; slot < 5; slot++) {
-                ItemStack has = real.getEquipmentInSlot(slot);
-                if (!ItemStack.areItemStacksEqual(has, mine.getEquipmentInSlot(slot))) {
-                    mine.setCurrentItemOrArmor(slot, has == null ? null : has.copy());
+            if (mine instanceof EntityLivingBase to && real instanceof EntityLivingBase from) {
+                for (int slot = 0; slot < 5; slot++) {
+                    ItemStack has = from.getEquipmentInSlot(slot);
+                    if (!ItemStack.areItemStacksEqual(has, to.getEquipmentInSlot(slot))) {
+                        to.setCurrentItemOrArmor(slot, has == null ? null : has.copy());
+                    }
                 }
+                to.hurtTime = from.hurtTime;
+                to.deathTime = from.deathTime;
+            }
+            if (ridden && minecraft.thePlayer.ridingEntity != mine) {
+                minecraft.thePlayer.mountEntity(mine);
+            } else if (!ridden && minecraft.thePlayer.ridingEntity == mine) {
+                minecraft.thePlayer.mountEntity(null);
             }
             mine.setPositionAndRotation2(real.posX, real.posY, real.posZ, real.rotationYaw, real.rotationPitch, 1);
-            mine.setRotationYawHead(real.getRotationYawHead());
-            mine.hurtTime = real.hurtTime;
-            mine.deathTime = real.deathTime;
+            if (mine instanceof EntityLivingBase) {
+                mine.setRotationYawHead(real.getRotationYawHead());
+            }
         }
         for (int id : gone) {
-            HERE.remove(id);
+            if (HERE.remove(id) == minecraft.thePlayer.ridingEntity) {
+                minecraft.thePlayer.mountEntity(null);
+            }
             minecraft.theWorld.removeEntityFromWorld(id);
+        }
+    }
+
+    /** After the client's tick: the server hears of the keys, what the player steers goes where their client moved it, and a vehicle may turn their view. */
+    static void ridden(Minecraft minecraft, BridgePlayer real, JsonObject done) {
+        var player = minecraft.thePlayer;
+        Entity mine = player.ridingEntity;
+        Entity twin = real.ridingEntity;
+        boolean rides = mine != null && twin != null;
+        real.moveStrafing = rides ? player.moveStrafing : 0;
+        real.moveForward = rides ? player.moveForward : 0;
+        real.setJumping(rides && player.movementInput.jump);
+        if (!rides) {
+            return;
+        }
+        float yaw = player.rotationYaw - real.rotationYaw;
+        float pitch = player.rotationPitch - real.rotationPitch;
+        if (yaw != 0 || pitch != 0) {
+            done.add("turn", Bridge.array(yaw, pitch));
         }
     }
 
     /** After the client's tick: what the mods draw on Horizon's own living things and the player, where it has changed. */
     static JsonArray worn(Minecraft minecraft, Set<Integer> horizons, int player) {
         JsonArray out = new JsonArray();
-        Map<Integer, EntityLivingBase> hosts = new LinkedHashMap<>(HERE);
+        Map<Integer, EntityLivingBase> hosts = new LinkedHashMap<>();
+        HERE.forEach((id, e) -> {
+            if (e instanceof EntityLivingBase living) {
+                hosts.put(id, living);
+            }
+        });
         hosts.keySet().retainAll(horizons);
         hosts.put(minecraft.thePlayer.getEntityId(), minecraft.thePlayer);
         Map<EntityLivingBase, List<Entity>> with = new HashMap<>();

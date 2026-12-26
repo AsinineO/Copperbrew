@@ -42,7 +42,8 @@ final class Input {
         down.put(Keyboard.KEY_LSHIFT, (byte) ((mods & 3) != 0 ? 1 : 0));
         down.put(Keyboard.KEY_LCONTROL, (byte) ((mods & 192) != 0 ? 1 : 0));
         down.put(Keyboard.KEY_LMENU, (byte) ((mods & 768) != 0 ? 1 : 0));
-        int button = (int) number(request, "button");
+        int button = (int) number(request, "button"); // 26.3 counts left 1, middle 2, right 3; here left 0, right 1, middle 2
+        button = button == 3 ? 1 : button == 2 ? 2 : button - 1;
         switch (kind) {
             case "press":
                 mouse(minecraft, screen, request, button, true, 0);

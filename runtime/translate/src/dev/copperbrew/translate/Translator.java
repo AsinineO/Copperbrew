@@ -539,7 +539,7 @@ public final class Translator {
         boolean changed = false;
         for (AbstractInsnNode at : method.instructions.toArray()) {
             if (at instanceof MethodInsnNode call) {
-                changed |= call(method.instructions, call);
+                changed |= keys(method.instructions, call) | call(method.instructions, call);
             } else if (at instanceof FieldInsnNode field) {
                 changed |= field(method.instructions, field);
             } else if (at instanceof InvokeDynamicInsnNode dynamic) {
@@ -686,6 +686,72 @@ public final class Translator {
             return m;
         }
         return null;
+    }
+
+    private static final String KEYS = "dev/copperbrew/compat/OldKeys";
+    /** What gives the mod a key's number (or a mouse button's, or modifiers), and what makes that the old one. */
+    private static final Map<String, String> KEY_NUMBERS = Map.ofEntries(
+            Map.entry("net/minecraft/client/input/KeyEvent.key", "key"), Map.entry("net/minecraft/client/input/KeyEvent.input", "key"),
+            Map.entry("net/minecraft/client/input/KeyEvent.modifiers", "modifiers"),
+            Map.entry("net/minecraft/client/input/MouseButtonEvent.button", "mouse"), Map.entry("net/minecraft/client/input/MouseButtonEvent.input", "mouse"),
+            Map.entry("net/minecraft/client/input/MouseButtonEvent.modifiers", "modifiers"),
+            Map.entry("net/minecraft/client/input/MouseButtonInfo.button", "mouse"), Map.entry("net/minecraft/client/input/MouseButtonInfo.input", "mouse"),
+            Map.entry("net/minecraft/client/input/MouseButtonInfo.modifiers", "modifiers"),
+            Map.entry("net/neoforged/neoforge/client/event/InputEvent$Key.getKey", "key"),
+            Map.entry("net/neoforged/neoforge/client/event/InputEvent$Key.getModifiers", "modifiers"),
+            Map.entry("net/neoforged/neoforge/client/event/InputEvent$MouseButton.getButton", "mouse"),
+            Map.entry("net/neoforged/neoforge/client/event/InputEvent$MouseButton.getModifiers", "modifiers"));
+
+    /** Key numbers changed with 26.3 while the methods that take and give them stayed: they are changed on the way (compat's OldKeys). */
+    private static boolean keys(InsnList code, MethodInsnNode call) {
+        String gives = call.desc.equals("()I") ? KEY_NUMBERS.get(call.owner + "." + call.name) : null;
+        if (gives != null) {
+            code.insert(call, number(gives));
+            return true;
+        }
+        if (call.owner.equals("com/mojang/blaze3d/platform/InputConstants$Key") && call.name.equals("getValue")) {
+            call.setOpcode(Opcodes.INVOKESTATIC);
+            call.owner = KEYS;
+            call.name = "value";
+            call.desc = "(Lcom/mojang/blaze3d/platform/InputConstants$Key;)I";
+            return true;
+        }
+        if (call.owner.equals("com/mojang/blaze3d/platform/InputConstants$Type") && call.name.equals("getOrCreate")) {
+            code.insertBefore(call, number("now"));
+            return true;
+        }
+        if (!call.name.equals("<init>")) {
+            return false;
+        }
+        boolean mouse = call.owner.equals("net/minecraft/client/input/MouseButtonInfo") && call.desc.equals("(II)V");
+        boolean mapping = call.owner.equals("net/minecraft/client/KeyMapping");
+        if (mouse || mapping && call.desc.endsWith("ILnet/minecraft/client/KeyMapping$Category;)V")) {
+            if (mouse) {
+                code.insertBefore(call, number("modifiersNow"));
+            }
+            code.insertBefore(call, new InsnNode(Opcodes.SWAP));
+            code.insertBefore(call, number("now"));
+            code.insertBefore(call, new InsnNode(Opcodes.SWAP));
+            return true;
+        }
+        boolean event = call.owner.equals("net/minecraft/client/input/KeyEvent") && call.desc.equals("(III)V");
+        if (event || mapping && call.desc.endsWith("ILnet/minecraft/client/KeyMapping$Category;I)V")) {
+            if (event) {
+                code.insertBefore(call, number("modifiersNow"));
+            }
+            // key, a, b -> a, b, key -> key, a, b
+            code.insertBefore(call, new InsnNode(Opcodes.DUP2_X1));
+            code.insertBefore(call, new InsnNode(Opcodes.POP2));
+            code.insertBefore(call, number("now"));
+            code.insertBefore(call, new InsnNode(Opcodes.DUP_X2));
+            code.insertBefore(call, new InsnNode(Opcodes.POP));
+            return true;
+        }
+        return false;
+    }
+
+    private static MethodInsnNode number(String what) {
+        return new MethodInsnNode(Opcodes.INVOKESTATIC, KEYS, what, "(I)I", false);
     }
 
     private boolean call(InsnList code, MethodInsnNode call) {

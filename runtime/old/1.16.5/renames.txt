@@ -49,7 +49,7 @@ net\.minecraft\.world\.item\.ItemTransforms\.TransformType => net.minecraft.clie
 vanillaDisplay\(display\)\.getSerializedName\(\) => OldModels.display(display)
 \.getModel\((\w+(?:\.\w+\(\))?), null, null, 0\) => .getModel(\1, null, null)
 net\.minecraft\.world\.item\.crafting\.SmithingRecipe => net.minecraft.world.item.crafting.UpgradeRecipe
-\.isRemoved\(\)(?= \|\|| && !dying|\) \{) => .removed
+\.isRemoved\(\)(?= \|\|| && twin| && Mirrors| && !dying|\) \{) => .removed
 
 [BridgeTicks.java]
 neo\("on(Pre|Post)ServerTick", .*, server\); => neo("on\1ServerTick", new Class<?>[0]);
@@ -290,6 +290,8 @@ public void sendSystemMessage\(Component message, boolean overlay\) \{ => public
 ^(    public boolean addEffect\(net\.minecraft\.world\.effect\.MobEffectInstance effect), Entity source\) => \1)
 ^        var key = source\.typeHolder\(\)\.unwrapKey\(\);\n => 
 key\.map\(k -> k\.location\(\)\.toString\(\)\)\.orElse\("minecraft:generic"\) => OldDamage.type(source)
+ServerLevel from = serverLevel\(\); => ServerLevel from = getLevel();
+teleportTo\((.*), java\.util\.Set\.of\(\), => teleportTo(\1,
 public boolean teleportTo\((.*)\n.*float yaw, float pitch\) \{\n => public void teleportTo(\1 float yaw, float pitch) {\n
 ^        double t([xyz]) = .*\n =>         double t\1 = \1;\n
 ^        float t(yaw|pitch) = .*\n =>         float t\1 = \1;\n
@@ -332,6 +334,9 @@ return dimensionTypeRegistration\(\)\.value\(\) => return typeNow()
 ^    @Override\n    public net\.minecraft\.world\.entity\.Entity getEntity\(java\.util\.UUID uuid\) =>     @Override\n    public java.util.List<net.minecraft.world.entity.Entity> getEntities(net.minecraft.world.entity.Entity but, net.minecraft.world.phys.AABB box,\n            java.util.function.Predicate<? super net.minecraft.world.entity.Entity> test) {\n        return found(net.minecraft.world.entity.Entity.class, box, e -> e != but && (test == null || test.test(e)));\n    }\n\n    @Override\n    @SuppressWarnings("unchecked")\n    public <T extends net.minecraft.world.entity.Entity> java.util.List<T> getEntities(net.minecraft.world.entity.EntityType<T> type,\n            net.minecraft.world.phys.AABB box, java.util.function.Predicate<? super T> test) {\n        return (java.util.List<T>) found(net.minecraft.world.entity.Entity.class, box, e -> (type == null || e.getType() == type) && test.test((T) e));\n    }\n\n    @Override\n    public <T extends net.minecraft.world.entity.Entity> java.util.List<T> getEntitiesOfClass(Class<? extends T> type,\n            net.minecraft.world.phys.AABB box, java.util.function.Predicate<? super T> test) {\n        return found(type, box, test);\n    }\n\n    @Override\n    public <T extends net.minecraft.world.entity.Entity> java.util.List<T> getLoadedEntitiesOfClass(Class<? extends T> type,\n            net.minecraft.world.phys.AABB box, java.util.function.Predicate<? super T> test) {\n        return found(type, box, test);\n    }\n\n    @Override\n    public java.util.List<net.minecraft.world.entity.Entity> getEntities(net.minecraft.world.entity.EntityType<?> type,\n            java.util.function.Predicate<? super net.minecraft.world.entity.Entity> test) {\n        return found(net.minecraft.world.entity.Entity.class, null, e -> (type == null || e.getType() == type) && test.test(e));\n    }\n\n    @Override\n    public Iterable<net.minecraft.world.entity.Entity> getAllEntities() {\n        return BridgeCreatures.all();\n    }\n\n    private static <T extends net.minecraft.world.entity.Entity> java.util.List<T> found(Class<? extends T> type,\n            net.minecraft.world.phys.AABB box, java.util.function.Predicate<? super T> test) {\n        java.util.List<T> out = new java.util.ArrayList<>();\n        for (var e : BridgeCreatures.all()) {\n            if (type.isInstance(e) && (box == null || e.getBoundingBox().intersects(box)) && (test == null || test.test(type.cast(e)))) {\n                out.add(type.cast(e));\n            }\n        }\n        return out;\n    }\n\n    private BridgeTickList<Block> blocksLater;\n    private BridgeTickList<net.minecraft.world.level.material.Fluid> fluidsLater;\n\n    @Override\n    public net.minecraft.world.level.ServerTickList<Block> getBlockTicks() {\n        return blocksLater != null ? blocksLater : (blocksLater = new BridgeTickList<>(this, "block", net.minecraft.core.Registry.BLOCK::getKey));\n    }\n\n    @Override\n    public net.minecraft.world.level.ServerTickList<net.minecraft.world.level.material.Fluid> getLiquidTicks() {\n        return fluidsLater != null ? fluidsLater : (fluidsLater = new BridgeTickList<>(this, "fluid", net.minecraft.core.Registry.FLUID::getKey));\n    }\n\n    @Override\n    public net.minecraft.world.entity.Entity getEntity(java.util.UUID uuid)
 
 [BridgeClient.java]
+HasCustomInventoryScreen => AbstractHorse
+net\.minecraft\.world\.entity\.AbstractHorse => net.minecraft.world.entity.animal.horse.AbstractHorse
+openCustomInventoryScreen => openInventory
 for \(int most = 1000; most > 0 && minecraft\.pollTask\(\); most--\) \{(.*)\n +\} => minecraft.managedBlock(() -> minecraft.getPendingTasksCount() == 0);\1
 public void sendSystemMessage\(Component message\) \{\n\s*client\.serverPlayer\.sendSystemMessage\(message\); => public void sendMessage(Component message, java.util.UUID from) {\n            client.serverPlayer.sendMessage(message, from);
 ^        @Override\n        public net\.minecraft\.world\.damagesource\.DamageSources damageSources\(\) \{\n.*\n.*\n        \}\n =>
@@ -377,6 +382,8 @@ import net\.minecraftforge\.common\.crafting\.conditions\.ICondition;\n =>
 name -> name\.getPath\(\)\.endsWith\("\.json"\)\)\.keySet\(\) => name -> name.endsWith(".json"))
 data\.getResource\(id\)\.get\(\)\.open\(\) => data.getResource(id).getInputStream()
 [Mirrors.java]
+tick\(false, 0\.3f\) => tick(false)
+mirror\.onGround\(\) => mirror.isOnGround()
 server\.onGround\(\) => server.isOnGround()
 getNonDefaultValues\(\) => getAll()
 DataValue<\?> => DataItem<?>

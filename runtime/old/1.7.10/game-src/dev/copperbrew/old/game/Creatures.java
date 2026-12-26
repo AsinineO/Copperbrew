@@ -82,11 +82,27 @@ final class Creatures {
                     }
                     d.add("attributes", values);
                 }
+                d.add("seats", seats(one, world));
                 out.add(d);
                 export.name("entity." + d.get("id").getAsString().replace(':', '.').replace('/', '.'), one.getCommandSenderName(), "entity." + type + ".name");
             } catch (RuntimeException | LinkageError e) {
                 export.warn("creature " + type + " left out", e);
             }
+        }
+        return out;
+    }
+
+    /** Where riders sit, from its feet as it faces south: its own code places test riders. A player sits a little lower than those, and Horizon's a little lower than what it is told. */
+    private static JsonArray seats(Entity one, BridgeWorld world) {
+        JsonArray out = new JsonArray();
+        try {
+            one.setLocationAndAngles(0, 0, 0, 0, 0);
+            Entity rider = new net.minecraft.entity.passive.EntityPig(world);
+            rider.mountEntity(one);
+            one.updateRiderPosition();
+            out.add(Bridge.array(rider.posX, rider.posY + 0.1, rider.posZ));
+        } catch (RuntimeException | LinkageError needsMore) {
+            // Horizon's own: the top of its box.
         }
         return out;
     }
@@ -132,6 +148,28 @@ final class Creatures {
             }
             BODIES.put(uuid, c.get("id").getAsInt());
             ticking.add(twin);
+        }
+        // Who got on or off a body by Horizon's own doing (sneaking off, a command).
+        for (JsonElement e : list(request, "rides")) {
+            JsonObject ride = e.getAsJsonObject();
+            int id = ride.get("rider").getAsInt();
+            Entity vehicle = twin(ride.get("vehicle").getAsInt());
+            Entity rider = twin(id);
+            for (Object p : world.playerEntities) {
+                rider = p instanceof BridgePlayer player && player.horizon == id ? player : rider;
+            }
+            if (rider == null || vehicle == null) {
+                continue;
+            }
+            try {
+                if (ride.get("what").getAsString().equals("on")) {
+                    rider.mountEntity(vehicle);
+                } else if (rider.ridingEntity == vehicle) {
+                    rider.mountEntity(null);
+                }
+            } catch (RuntimeException | LinkageError ex) {
+                Bridge.problem(ex);
+            }
         }
         for (JsonElement h : list(request, "hurts")) {
             JsonObject hit = h.getAsJsonObject();
@@ -211,6 +249,11 @@ final class Creatures {
         }
         JsonObject r = new JsonObject();
         r.addProperty("id", BODIES.get(twin.getUniqueID()));
+        if (twin.riddenByEntity != null) {
+            JsonArray riders = new JsonArray();
+            riders.add(new com.google.gson.JsonPrimitive(twin.riddenByEntity instanceof BridgePlayer player ? player.horizon : twin.riddenByEntity.getEntityId()));
+            r.add("riders", riders);
+        }
         r.add("pos", Bridge.array(twin.posX, twin.posY, twin.posZ));
         r.addProperty("yaw", twin.rotationYaw);
         r.addProperty("pitch", twin.rotationPitch);

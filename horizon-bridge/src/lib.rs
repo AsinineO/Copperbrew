@@ -3101,6 +3101,9 @@ fn entity_json(host: &mut dyn ServerHost, id: i32) -> Option<Value> {
     Some(json!({ "id": id, "type": kind, "nbt": creatures::json_of(&mod_api::Tag::Compound(nbt)) }))
 }
 
+/// An entity took this tick's click. Horizon's client cannot ask it, and goes on to use the item in hand, which Java's would not.
+static ENTITY_CLICKED: AtomicBool = AtomicBool::new(false);
+
 #[derive(Default)]
 struct Mod;
 
@@ -3182,6 +3185,7 @@ impl Hooks for Mod {
             IDLE_CHECK.store(now_s(), Ordering::Relaxed);
             stop_idle_helpers();
         }
+        ENTITY_CLICKED.store(false, Ordering::Relaxed);
         mods_folder::server_tick(host);
         creatures::server_tick(host);
         portals::server_tick(host);
@@ -3266,6 +3270,11 @@ impl Hooks for Mod {
         if creatures::any() {
             event.listened = true;
         }
+    }
+
+    fn entity_mount(&self, _host: &mut dyn ServerHost, event: &mut mod_api::EntityMountEvent<'_>) -> Flow {
+        creatures::mounted(event.entity, event.vehicle, event.mounting);
+        Flow::Continue
     }
 
     /// A creature's body does not tick by its template's code: its twin ticks in Copperbrew.
@@ -3387,6 +3396,13 @@ impl Hooks for Mod {
             None => LAST_FRAME.lock().map(|l| l.clone()).unwrap_or_default(),
         };
         replay(host, &mut *event.draw, &ops);
+    }
+
+    fn screen_opening(&self, _host: &dyn ClientHost, event: &mut mod_api::ScreenOpeningEvent<'_>) -> Option<mod_api::ScreenOpening> {
+        (matches!(&*event.new.id, "inventory" | "creative")
+            && event.current.id == "playing"
+            && creatures::vehicle_inventory())
+        .then_some(mod_api::ScreenOpening::Cancel)
     }
 
     fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
@@ -3628,6 +3644,9 @@ impl Hooks for Mod {
     /// A player uses an item: the mods' listeners hear it before the item does anything.
     fn right_click_item(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::RightClickItemEvent<'_>) -> Flow {
         let mod_api::HostSide::Server(host) = host else { return Flow::Continue };
+        if ENTITY_CLICKED.load(Ordering::Relaxed) {
+            return Flow::Cancel;
+        }
         let Some(player) = host.player(event.click.player) else { return Flow::Continue };
         match clicked(host, player, json!({ "kind": "use_item", "hand": off_hand(event.click.hand) })) {
             Some(result) => {
@@ -3678,7 +3697,9 @@ impl Hooks for Mod {
         let mod_api::HostSide::Server(host) = host else { return None };
         let player = host.players().acting_player()?;
         let off = matches!(event.hand, mod_api::client::first_person::Hand::Off);
-        clicked_entity(host, player, event.entity, json!({ "kind": "use_entity", "hand": if off { "off" } else { "main" } }))
+        let result = clicked_entity(host, player, event.entity, json!({ "kind": "use_entity", "hand": if off { "off" } else { "main" } }));
+        ENTITY_CLICKED.store(result.is_some_and(|r| !matches!(r, InteractionResult::Pass | InteractionResult::Fail)), Ordering::Relaxed);
+        result
     }
 
     /// A player starts breaking a block: the mods' listeners may keep it. Then a mod's block's own `playerWillDestroy` (a double block

@@ -689,6 +689,12 @@ public final class Bridge {
                 BridgeItems.carried(p, level);
             }
             blockTicks(request);
+            if (client != null && here.contains(client.serverPlayer()) && request.has("keys")) {
+                BridgeKeys.update(request.getAsJsonObject("keys"));
+            }
+            if (client != null && here.contains(client.serverPlayer())) {
+                client.deliverToServer(); // Horizon's ask for it ("tick") waits as long as ticks run beside its own
+            }
             BridgeCreatures.tick(this, level, request, done, here);
             var made = request.getAsJsonArray("made_block_entities");
             if (made != null) {
@@ -705,9 +711,6 @@ public final class Bridge {
             }
             BridgeTicks.levelEnd(level);
             if (client != null && here.contains(client.serverPlayer())) {
-                if (request.has("keys")) {
-                    BridgeKeys.update(request.getAsJsonObject("keys"));
-                }
                 boolean hud = request.has("hud") && request.get("hud").isJsonObject();
                 if (hud) {
                     client.aim(request.getAsJsonObject("hud"));
@@ -819,12 +822,12 @@ public final class Bridge {
             BridgePlayer made = BridgePlayer.create(this, server, level, u,
                     o.has("name") ? o.get("name").getAsString() : "Player");
             server.getPlayerList().add(made);
-            made.setId(level.getNextEntityId());
             if (!HELPER) {
                 made.loadData(level.dataFolder());
             }
             return made;
         });
+        player.setId(o.has("id") ? o.get("id").getAsInt() : player.getId() == 0 ? level.getNextEntityId() : player.getId()); // Horizon's, which riders and hits name
         if (withClient && (client == null || client.serverPlayer() == null)) {
             try {
                 if (client == null) {

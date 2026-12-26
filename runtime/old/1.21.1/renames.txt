@@ -122,6 +122,9 @@ EntitySpawnReason\.NATURAL => net.minecraft.world.entity.MobSpawnType.NATURAL
 twin\.hurtServer\(level, => twin.hurt(
 [BridgeDimensions.java]
 ^        final BiomeResolver biomes; =>         final BiomeManager.NoiseBiomeSource biomes;
+# Whether a dimension has the usual clouds is in the mod's client code here, in its data from 1.21.11 on.
+^(                d\.addProperty\("generator", .*)\n => \1\n                if (!hasClouds(type, id)) {\n                    d.addProperty("cloudless", true);\n                }\n
+^    private static List<Holder<Biome>> possible\( =>     private static boolean hasClouds(DimensionType type, ResourceLocation id) {\n        var look = net.minecraft.client.renderer.DimensionSpecialEffects.forType(type);\n        for (var method : look.getClass().getMethods()) {\n            if (method.getName().equals("renderClouds") && !method.getDeclaringClass().isInterface() && method.getDeclaringClass() != net.minecraft.client.renderer.DimensionSpecialEffects.class) {\n                return false; // the mod's own drawing in their place\n            }\n        }\n        try {\n            var key = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, id);\n            if (Class.forName("net.fabricmc.fabric.api.client.rendering.v1.DimensionRenderingRegistry").getMethod("getCloudRenderer", net.minecraft.resources.ResourceKey.class).invoke(null, key) != null) {\n                return false;\n            }\n        } catch (ReflectiveOperationException noFabric) {\n            // Forge's way is asked above\n        }\n        return !Float.isNaN(look.getCloudHeight());\n    }\n\n    private static List<Holder<Biome>> possible(
 stem\.generator\(\)\.getBiomeSource\(\)\.createCachingResolver\(random\) => (x, y, z) -> stem.generator().getBiomeSource().getNoiseBiome(x, y, z, random.sampler())
 getStructureManager\(\),\n.*ResourceLocation\.parse\(level\.id\)\)\); => getStructureManager());
 startsForStructure\(int x, int z, => startsForStructure(ChunkPos pos,
@@ -132,6 +135,7 @@ RandomState\.create\(registries\.lookupOrThrow\(Registries\.NOISE\), seed, setti
 generator\.buildTerrain\([^;]*; => Then.terrain(generator, chunk, level.random, level.manager, biomes, height);
 [BridgePlayer.java]
 foreign\.getString\("id"\)\.isPresent\(\) => foreign.contains("id")
+put teleport => public net.minecraft.world.entity.Entity changeDimension(net.minecraft.world.level.portal.DimensionTransition to) {\n        teleportTo(to.newLevel(), to.pos().x, to.pos().y, to.pos().z, java.util.Set.of(), to.yRot(), to.xRot());\n        to.postDimensionTransition().onTransition(this);\n        return this;\n    }
 foreign\.getString\("id"\)\.get\(\) => foreign.getString("id")
 public ServerLevel level\(\) \{\n.*\n => public net.minecraft.world.level.Level level() {\n        return bridgeLevel != null ? bridgeLevel : super.level();\n    }\n\n    @Override\n    public ServerLevel serverLevel() {\n        return bridgeLevel != null ? bridgeLevel : super.serverLevel();\n
 ^    @Override\n(    public void sendOverlayMessage) => \1
@@ -139,6 +143,8 @@ MOB_EFFECT\.get\((net\.minecraft\.resources\.ResourceLocation\.parse\(.*\))\)$ =
 public boolean hurtServer\(ServerLevel level, => public boolean hurt(
 , float yaw, float pitch, boolean setCamera\) => , float yaw, float pitch)
 [BridgeCreatures.java]
+EntityTypes\.ITEM => EntityType.PIG
+startRiding\((\w+), (\w+), false\) => startRiding(\1, \2)
 twin\.kill\(level\) => twin.kill()
 entity\.level\(\)\.getNextEntityId\(\) => ((BridgeLevel) entity.level()).getNextEntityId()
 [BridgeRegion.java]
@@ -181,6 +187,7 @@ CompletableFuture<Void> reload\(SharedState state, Executor prepare, Preparation
 [BridgeConnection.java]
 io\.netty\.channel\.ChannelFutureListener listener => net.minecraft.network.PacketSendListener listener
 [BridgeKeys.java]
+        if \(key\.getType\(\) == [^{]*\{\n.*\n        \}\n => 
 ^.*getCategory\(\)\.label\(\)(?:.*\n){2}.*\} =>                 o.addProperty("category", key.getCategory());
 [NeoBridgeNetworking.java]
 # This NeoForge keeps one table of what mods registered, for both ways; a two-way one's handler asks the context.
@@ -357,6 +364,8 @@ screen\.resize\(width, height\) => screen.resize(minecraft, width, height)
 gui\.hud\.tick\(false\) => minecraft.gui.tick(false)
 gui\.hud\.extractRenderState\(graphics, minecraft\.getDeltaTracker\(\)\) => minecraft.gui.render(graphics, minecraft.getTimer())
 extractRenderStateWithTooltipAndSubtitles => renderWithTooltip
+int button = \(int\) number\(request, "button"\); => int button = switch ((int) number(request, "button")) { // 26.3 counts left 1, right 3; here left 0, right 1\n            case 1 -> 0;\n            case 3 -> 1;\n            case 2 -> 2;\n            default -> (int) number(request, "button") - 1;\n        };
+int mods = \(int\) number\(request, "mods"\); => int now = (int) number(request, "mods");\n        int mods = ((now & 3) != 0 ? 1 : 0) | ((now & 192) != 0 ? 2 : 0) | ((now & 768) != 0 ? 4 : 0) | ((now & 3072) != 0 ? 8 : 0);
 screen\.mouseClicked\(new MouseButtonEvent\(x, y, new MouseButtonInfo\(button, mods\)\), twice\) => screen.mouseClicked(x, y, button)
 ^                (?:long now|boolean twice|lastPressButton|lastPressTime) .*\n =>
 drop lastPressButton
@@ -434,8 +443,15 @@ cooldown\.cooldownGroup\(\) => net.minecraft.core.registries.BuiltInRegistries.I
 [BridgeClient.java]
 ^        this\.listener = .*;$ => \g<0>\n        set(net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl.class, listener, "connection", new net.minecraft.network.Connection(net.minecraft.network.protocol.PacketFlow.CLIENTBOUND));
 [Mirrors.java]
+me\.input\.keyPresses \+ => me.input.jumping +
+vehicle\.boat\.AbstractBoat => vehicle.Boat
+var pressed = me\.input\.keyPresses; => var pressed = me.input;
+pressed\.left\(\), pressed\.right\(\), pressed\.forward\(\), pressed\.backward\(\) => pressed.left, pressed.right, pressed.up, pressed.down
+        rider\.setLastClientInput\(me\.input\.keyPresses\);\n => 
+me\.input\.tick\(\) => me.input.tick(false, 0.3f)
+me\.input\.keyPresses\.jump\(\) => me.input.jumping
 if \(server\.isSwinging\(\) && !mirror\.isSwinging\(\)\) \{\n[^\n]*\n        \} => mirror.swinging = server.swinging;\n        mirror.swingTime = server.swingTime;\n        mirror.attackAnim = server.attackAnim;\n        mirror.oAttackAnim = server.oAttackAnim;
-startRiding\(carrier, true, false\) => startRiding(carrier, true)
+startRiding\((\w+), (\w+), false\) => startRiding(\1, \2)
 [BridgeFluids.java]
 put look => static Look look(FluidState fluid) {\n        var look = net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtensions.of(fluid);\n        return look.getStillTexture() == null ? null : new Look(look.getStillTexture(), look.getFlowingTexture() == null ? look.getStillTexture() : look.getFlowingTexture(), look.getTintColor());\n    }
 [BridgeBiomes.java]

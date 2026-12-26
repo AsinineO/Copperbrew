@@ -400,11 +400,13 @@ public final class Client {
             try {
                 Mirrors.follow(minecraft, near);
                 minecraft.renderEngine.listTickables.clear(); // moving textures: Horizon shows them, nobody sees these
+                minecraft.inGameHasFocus = minecraft.currentScreen == null; // else some mods' controls wait for it
                 minecraft.runTick();
                 cpw.mods.fml.common.FMLCommonHandler.instance().onRenderTickStart(1);
             } catch (RuntimeException | LinkageError e) {
                 Bridge.once("the client's tick", e);
             }
+            Mirrors.ridden(minecraft, real, done);
             mirror(real);
             JsonArray drawn = tiles(world, real);
             if (drawn.size() > 0) {

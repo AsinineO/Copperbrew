@@ -494,6 +494,37 @@ All general, found by adding Terralith and its library Lithostitched:
   its file follows at once, others at the next start. Texts and lists are not shown: edit the file for those.
 - **Open:** old dimensions' own sky, clouds and time (the moon has clouds).
 
+## Riding mods' vehicles and creatures (26 December 2026)
+
+- **Riding works for every version's mods** where they seat a player themselves: the twin's passengers
+  are the body's (`creatures.rs` `seat`), Horizon's own mounting and sneaking off go back, and seats
+  are measured at the export. The rider's keys reach the client's copy of the vehicle, whose steering
+  the twin and body follow. Tested: Immersive Aircraft's biplane (26.2), Ad Astra's rover and rocket
+  (seats, 1.20.1), Abnormals Core's boat (1.16.5), Witchery's broom and boat (26.1), IC2's boat (1.12.2),
+  Mythic Metals' minecart and Create's seat (1.21.1).
+- **Fixed: keys of mods made for 26.1 and 26.2 were others than on Java.** 26.3 numbers keys, mouse
+  buttons and modifiers as SDL does, those before as GLFW did, and the numbers are in the mods' code:
+  space became 3. The translator changes them on the way in and out (`OldKeys`).
+- **Fixed: E on a vehicle with its own inventory** opened the player's. The client's own question
+  (`isServerControlledInventory`) decides, so mods that answer it with a mixin count too.
+- **Fixed: what mods' client side sends the server side** waited for an op that no longer came once
+  creatures ticked beside Horizon; the creature tick delivers it now.
+- **Fixed: an item in hand was used too** when a mod's creature or vehicle took the right click.
+- **Fixed: left clicks were right clicks on every screen of 1.7.10 to 1.21.1 mods**: the bridge sends
+  26.3's button numbers (left 1), and those versions count left 0. Each engine changes them on the way in.
+- **Fixed: Fabric 1.20.1 mods under Connector got no messages**: Fabric API's mixins ask a connection
+  made its own way, so the bridge asks its list of receivers itself (`NeoBridgeNetworking`).
+- **Fixed: `/kill` left mods' creatures standing**: the body asked for its dead twin again and got a new one.
+- **Fixed: mods sending a player to another dimension** (`changeDimension`, `teleport` with a transition)
+  failed; Horizon does the travelling now. Ad Astra's rocket flies, its planet menu opens, and its
+  lander comes down on the Moon with the player in it.
+- **Fixed: filler blocks of large machines had no shape** (Mekanism's Digital Miner could not be
+  clicked, and was walked through): a shape that asks a block entity and gets none is a full cube.
+- **Fixed: clouds over dimensions whose mod draws none** (1.16.5 to 1.21.1).
+- **Open:** mods sending a creature, not a player, to another dimension themselves;
+  only the player whose game it is steers (guests ride along); 1.7.10 and 1.12.2 vehicles'
+  own inventory on E; mods calling GLFW itself (`glfwGetMouseButton`, monitors) find no GLFW in 26.3.
+
 ## The launcher's Play button starts plain Horizon (24 December 2026)
 
 - Launcher 0.2.111 starts the plain nightly for an instance set to a Copperbrew build when its only
