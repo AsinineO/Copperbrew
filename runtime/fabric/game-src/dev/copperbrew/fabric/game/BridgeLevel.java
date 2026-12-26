@@ -812,7 +812,7 @@ public class BridgeLevel extends ServerLevel {
         if (ops == null) {
             return;
         }
-        String text = ops.toString();
+        String text = Faces.pack(ops).toString();
         if (text.equals(lastDrawn.get(pos))) {
             return;
         }

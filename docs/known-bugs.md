@@ -477,6 +477,23 @@ All general, found by adding Terralith and its library Lithostitched:
 - **Immersive Portals (1.21.1) loads and its portals tick in the engine, but nothing can be seen through one**: Java's
   renderer draws the other side, and Horizon offers mods no way to draw a second view.
 
+## Every version in one game: memory, ticks and settings (26 December 2026)
+
+- **Fixed (general): every request saved every mod's data.** The front ends wrote the mods' saved data after each
+  request, each question of world generation included; a mod whose data always counts as changed (Ad Astra) wrote its
+  files hundreds of times a second and world generation waited. Saved every 5 seconds and when Horizon saves.
+- **Fixed (general): the engines took most of the memory.** After starting, block states share their neighbour
+  tables, baked models go to a file, and the pictures only a screen would draw are let go (`Lean.java`); Java's
+  collector gives memory back (`JAVA_MEMORY` in `lib.rs`), and a rested process leaves main memory.
+- **Fixed (general): plants hung in the air.** Horizon scatters plants without asking the plant; each mod plant's own
+  `canSurvive` is asked for every kind of ground at export (`plant_grounds`) and kept to (`Rooted`).
+- **Fixed (general): dimensions with their surface rules written inline did not open** (Ad Astra's planets):
+  `whole_terrain` in `horizon_pack.py` gives them files of their own.
+- **New: the mods' settings** are on Copperbrew's page in Options > Mods (Config), under each mod's name
+  (`settings.rs`): on/off, numbers and choices of `.toml`, `.cfg`, `.json` and `.properties` files. A mod that watches
+  its file follows at once, others at the next start. Texts and lists are not shown: edit the file for those.
+- **Open:** old dimensions' own sky, clouds and time (the moon has clouds).
+
 ## The launcher's Play button starts plain Horizon (24 December 2026)
 
 - Launcher 0.2.111 starts the plain nightly for an instance set to a Copperbrew build when its only

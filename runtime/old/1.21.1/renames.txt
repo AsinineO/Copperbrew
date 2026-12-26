@@ -198,6 +198,7 @@ drop addTicketWithRadius
 drop removeTicketWithRadius
 drop addTicket
 [HorizonExport.java]
+\bVegetationBlock\b => BushBlock
 ^        RegistryAccess.Frozen builtIn = RegistryAccess(?:.*\n)*?        bound = lookup;\n        return lookup; =>         BridgeResources data = new BridgeResources("data");\n        worldRegistries = OldData.world(data);\n        registries = OldData.all(data, worldRegistries);\n        dataLookups = OldData.lookups(registries);\n        bound = registries;\n        return bound;
 drop load
 drop worldRegistryList

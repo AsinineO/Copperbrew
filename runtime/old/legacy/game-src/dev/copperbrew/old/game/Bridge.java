@@ -46,10 +46,23 @@ final class Bridge {
     private static long saved;
 
     /** Serves Horizon until it closes the bridge. */
+    /** The game's class loader keeps the file of every class it read, hundreds of megabytes; one asked for again is read again. */
+    private static void forgetClassFiles() {
+        ClassLoader loader = Bridge.class.getClassLoader();
+        try {
+            java.lang.reflect.Field files = loader.getClass().getDeclaredField("resourceCache");
+            files.setAccessible(true);
+            ((java.util.Map<?, ?>) files.get(loader)).clear();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            System.err.println("Copperbrew: class files kept in memory: " + e);
+        }
+    }
+
     static void serve() throws IOException {
         in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         JsonObject ready = new JsonObject();
         ready.addProperty("ready", true);
+        forgetClassFiles();
         System.gc(); // starting leaves gigabytes nothing uses, and Java 8 gives them back only after this
         send(ready);
         String line;

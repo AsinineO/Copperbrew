@@ -196,8 +196,11 @@ public final class BridgeModels {
 
     /** {@code draw}: the faces and items the twin's renderer drew, when they changed since the last tick. */
     private static void drawn(net.minecraft.world.entity.Entity twin, JsonArray ops, JsonObject out) {
-        if (ops != null && !ops.toString().equals(DRAWN.put(twin, ops.toString()))) {
-            out.add("draw", ops);
+        if (ops != null) {
+            String now = Faces.pack(ops).toString();
+            if (!now.equals(DRAWN.put(twin, now))) {
+                out.add("draw", ops);
+            }
         }
     }
 

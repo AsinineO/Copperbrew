@@ -89,5 +89,11 @@ with tempfile.TemporaryDirectory() as folder:
     item = {"id": "a:b", "components": {"minecraft:unbreakable": {}, "minecraft:max_damage": 5, "minecraft:tool": {}}}
     assert list(horizon_pack.declaration(item, None, {"minecraft:tool"})["components"]) == ["minecraft:tool", "!minecraft:max_damage", "!minecraft:damage"]
     assert old_data.noise({"firstOctave": -3, "amplitudes": [-1.0, 2.0]}, None)["amplitude_modifiers"] == [1.0, 2.0]
+    files = {"data/a/worldgen/noise_settings/b.json": b'{"default_block": "minecraft:air", "noise": {"height": 128}}',
+             "data/a/dimension_type/b.json": b'{"infiniburn": "a:b", "logical_height": 128}'}
+    horizon_pack.whole_terrain(files, {"noise_router": {"depth": "x:y"}, "material_rule": "c:d"})
+    settings = json.loads(files["data/a/worldgen/noise_settings/b.json"])
+    assert (settings["material_rule"], settings["noise_router"], settings["noise"]["height"]) == ("a:b_surface", {"depth": 0.0}, 128)
+    assert "data/a/worldgen/material_rule/b_surface.json" in files and b'"#a:b"' in files["data/a/dimension_type/b.json"]
 
 print("ok")

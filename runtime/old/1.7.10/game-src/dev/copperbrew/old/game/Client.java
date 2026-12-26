@@ -498,7 +498,7 @@ public final class Client {
             }
             if (ops != null && ops.size() > 0) {
                 gone.remove(pos);
-                String now = ops.toString();
+                String now = Faces.pack(ops).toString();
                 if (!now.equals(DRAWN.put(pos, now))) {
                     out.add(drawn(pos, ops));
                 }
@@ -559,7 +559,7 @@ public final class Client {
                 RenderManager.renderPosZ = entity.posZ;
                 Look.reset();
                 JsonArray ops = Drawing.world(() -> all.renderEntityWithPosYaw(entity, 0, 0, 0, entity.rotationYaw, 1));
-                return ops.size() == 0 ? null : ops;
+                return ops.size() == 0 ? null : Faces.pack(ops);
             } catch (RuntimeException | LinkageError e) {
                 Bridge.once("drawing " + entity.getClass().getName(), e);
                 return null;

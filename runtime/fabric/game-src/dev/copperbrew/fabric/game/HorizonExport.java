@@ -741,6 +741,7 @@ public final class HorizonExport {
         }
         root.add("block_properties", properties);
         root.add("block_tints", blockTints());
+        root.add("plant_grounds", plantGrounds());
         root.add("keys", BridgeKeys.describe(warnings));
         // The loader's shared tags and the mods' own ingredient kinds, which Horizon has no loader for.
         try {
@@ -1003,7 +1004,65 @@ public final class HorizonExport {
                 }
             }
         }
-        return Blocks.STONE;
+        // A plant of a class of its own: any plant that asks what it stands on will do.
+        return block instanceof net.minecraft.world.level.block.VegetationBlock && props.isEmpty() ? Blocks.DANDELION : Blocks.STONE;
+    }
+
+    /**
+     * What each of the mods' plants may stand on, by its own rule, asked about every block: world
+     * generation scatters plants on many threads, which can't each ask the mods' code.
+     * shortcut: blocks of other engines are not known here (the bridge lets those tagged as dirt pass).
+     */
+    private JsonObject plantGrounds() {
+        JsonObject all = new JsonObject();
+        BlockPos at = new BlockPos(0, 64, 0);
+        java.lang.reflect.Method may = null;
+        for (var method : net.minecraft.world.level.block.VegetationBlock.class.getDeclaredMethods()) {
+            if (method.getReturnType() == boolean.class && java.util.Arrays.equals(method.getParameterTypes(),
+                    new Class<?>[] {BlockState.class, net.minecraft.world.level.BlockGetter.class, BlockPos.class})) {
+                method.setAccessible(true);
+                may = method;
+            }
+        }
+        BlockState[] ground = new BlockState[1];
+        var world = (net.minecraft.world.level.LevelReader) java.lang.reflect.Proxy.newProxyInstance(
+                HorizonExport.class.getClassLoader(), new Class<?>[] {net.minecraft.world.level.LevelReader.class}, (self, method, given) -> {
+                    if (method.getReturnType() == BlockState.class) {
+                        return given[0].equals(at.below()) ? ground[0] : Blocks.AIR.defaultBlockState();
+                    }
+                    if (method.getReturnType() == net.minecraft.world.level.material.FluidState.class) {
+                        return (given[0].equals(at.below()) ? ground[0] : Blocks.AIR.defaultBlockState()).getFluidState();
+                    }
+                    if (method.isDefault()) {
+                        return java.lang.reflect.InvocationHandler.invokeDefault(self, method, given);
+                    }
+                    return method.getReturnType() == int.class ? (Object) 15 : null; // light, or a height nobody asks
+                });
+        for (Block plant : BuiltInRegistries.BLOCK) {
+            Identifier id = BuiltInRegistries.BLOCK.getKey(plant);
+            if (id.getNamespace().equals("minecraft") || !(plant instanceof net.minecraft.world.level.block.VegetationBlock)) {
+                continue;
+            }
+            JsonArray on = new JsonArray();
+            for (Block block : BuiltInRegistries.BLOCK) {
+                ground[0] = block.defaultBlockState();
+                boolean stands = false;
+                try {
+                    stands = plant.defaultBlockState().canSurvive(world, at);
+                } catch (Throwable e) { // it wants more of the world than one block
+                    try {
+                        stands = may != null && (boolean) may.invoke(plant, ground[0], net.minecraft.world.level.EmptyBlockGetter.INSTANCE, at.below());
+                    } catch (ReflectiveOperationException | RuntimeException f) {
+                        // Not on this one.
+                    }
+                }
+                if (stands) {
+                    on.add(BuiltInRegistries.BLOCK.getKey(block).toString());
+                }
+            }
+            all.add(id.toString(), on);
+        }
+        return all;
     }
 
     private static Map<String, List<String>> signature(List<Property<?>> props) {

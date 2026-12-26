@@ -57,6 +57,7 @@ neo\("on(Pre|Post)LevelTick", .*, HAS_TIME\); => neo("on\1WorldTick", new Class<
 "net\.minecraftforge\.event\.ForgeEventFactory" => "net.minecraftforge.fml.hooks.BasicEventHooks"
 
 [HorizonExport.java]
+return java\.lang\.reflect\.InvocationHandler\.invokeDefault\(self, method, given\); => throw new UnsupportedOperationException();
 ^( +)root\.add\("item_ids", itemIds\); => \1root.add("item_ids", itemIds);\n\1OldBiomes.export(root);
 ^    private final RegistryOps<JsonElement> ops;.*\n => 
 ^import net\.minecraft\.resources\.RegistryOps;\n => 
@@ -182,7 +183,6 @@ super\(null, null, null, null, null, null, 0, 0, false, null, null, null\) => su
 put injectContext => private static void injectContext(PreparableReloadListener listener) {\n    }
 
 [BridgeCreatures.java]
-twin\.isRemoved\(\) => twin.removed
 \(\(BridgeLevel\) entity\.level\(\)\) => ((BridgeLevel) entity.level)
 twin\.getType\(\)\.builtInRegistryHolder\(\)\.key\(\)\.location\(\) => net.minecraft.core.Registry.ENTITY_TYPE.getKey(twin.getType())
 put damage => static net.minecraft.world.damagesource.DamageSource damage(BridgeLevel level, String type, Entity attacker) {\n        return OldDamage.of(type, attacker);\n    }
@@ -375,3 +375,7 @@ DataValue<\?> => DataItem<?>
 entity\.level\(\) != level => entity.level != level
 [BridgeFluids.java]
 put look => static Look look(FluidState fluid) {\n        var look = fluid.getType().getAttributes();\n        return look.getStillTexture() == null ? null : new Look(look.getStillTexture(), look.getFlowingTexture() == null ? look.getStillTexture() : look.getFlowingTexture(), look.getColor());\n    }
+
+[Lean.java]
+net\.minecraft\.util\.random\.WeightedEntry => net.minecraft.util.WeighedRandom.WeighedRandomItem
+, q\.hasAmbientOcclusion\(\) => 

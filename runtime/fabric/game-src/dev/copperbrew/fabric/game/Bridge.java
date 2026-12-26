@@ -79,6 +79,10 @@ public final class Bridge {
     public static java.util.function.Consumer<net.minecraft.server.MinecraftServer> serverCreated;
 
     /** Serves Horizon until stdin closes. */
+    /** Run once the game has started, before the first request: what else an engine can let go of. */
+    public static Runnable settled = () -> {
+    };
+
     public static void serve(InputStream in, PrintStream out) throws Exception {
         Bridge bridge = new Bridge(in, out);
         // The assets' index (mods' screens measure their sprites from it) is built in the
@@ -93,6 +97,7 @@ public final class Bridge {
         if (bridge.server != null) {
             BridgeServer.runs(bridge.server);
         }
+        settled.run();
         System.gc(); // starting leaves gigabytes nothing uses, and Java gives them back only after this
         bridge.send(object("ready", true));
         String line;
@@ -262,8 +267,8 @@ public final class Bridge {
             }
         }
         try {
-            if (!windowCall) server.save();
-            if (System.nanoTime() - lastBlockEntitySave > 5_000_000_000L || "save".equals(request.get("op").getAsString())) {
+            if (!windowCall && (System.nanoTime() - lastBlockEntitySave > 5_000_000_000L || "save".equals(request.get("op").getAsString()))) {
+                server.save(); // some mods' data always counts as changed
                 level.saveBlockEntities();
                 if (!HELPER) {
                     for (BridgePlayer player : players.values()) {

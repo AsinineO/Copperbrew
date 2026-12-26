@@ -206,7 +206,7 @@ final class Creatures {
         } else if (twin.isDead) {
             r.addProperty("gone", true);
         } else {
-            JsonArray draw = Client.drawn(twin);
+            JsonArray draw = Pace.due(twin, world.playerEntities) ? Client.drawn(twin) : null;
             if (draw != null) {
                 r.add("draw", draw);
             }

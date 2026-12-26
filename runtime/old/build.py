@@ -429,6 +429,9 @@ def main(minecraft):
         renamed(client, written, game, names, False, *patched)
         game.replace(written)
         numbered_as(int(RELEASE), written, game)
+    copied = base / "game" / "mods" / "copperbrew-game.jar"  # made by test_mods.py: engines that load it as a mod
+    if copied.exists():
+        shutil.copy2(game, copied)
     java, beside = tool("java"), []
     if minecraft in JAVA_8:
         beside = [f"-Dcopperbrew.game={game}", f"-Dcopperbrew.later.java={java}"]

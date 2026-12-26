@@ -140,4 +140,20 @@ final class Faces {
             out.add(Math.round(t * 160000f) / 10000f);
         }
     }
+
+    /** The faces' numbers as text of their bytes, for sending: written out as numbers they took most of a creature's tick. */
+    static JsonArray pack(JsonArray ops) {
+        for (com.google.gson.JsonElement op : ops) {
+            JsonObject faces = op.getAsJsonObject();
+            if (faces.has("v") && faces.get("v").isJsonArray()) {
+                JsonArray v = faces.getAsJsonArray("v");
+                java.nio.ByteBuffer bytes = java.nio.ByteBuffer.allocate(v.size() * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                for (com.google.gson.JsonElement one : v) {
+                    bytes.putFloat(one.getAsFloat());
+                }
+                faces.addProperty("v", java.util.Base64.getEncoder().encodeToString(bytes.array()));
+            }
+        }
+        return ops;
+    }
 }

@@ -52,7 +52,11 @@ fn parse(host: &dyn ServerHost, op: &Value) -> Option<Op> {
         "quads" => Some(Op::Quads {
             sprite: op["sprite"].as_str()?.to_owned(),
             tint: op["tint"].as_u64().unwrap_or(0xFF_FFFF) as u32,
-            v: op["v"].as_array()?.iter().map(f).collect(),
+            // The numbers' bytes (Java's `Faces.pack`), or for a screen the numbers.
+            v: match &op["v"] {
+                Value::String(bytes) => super::dimensions::base64(bytes).chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
+                numbers => numbers.as_array()?.iter().map(f).collect(),
+            },
         }),
         "item" => {
             let item = op["item"].as_str()?;

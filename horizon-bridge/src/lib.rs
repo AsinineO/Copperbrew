@@ -35,10 +35,12 @@ static CONFIG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 mod baked;
 mod crafting;
 mod creatures;
+mod declared;
 mod keys;
 mod mods_folder;
 mod models;
 mod recipes;
+mod settings;
 mod portals;
 mod dimensions;
 mod drawn;
@@ -46,7 +48,7 @@ mod hud;
 mod items;
 
 struct Link {
-    _child: Child,
+    child: Child,
     to: ChildStdin,
     from: BufReader<ChildStdout>,
     ready: bool,
@@ -131,8 +133,8 @@ fn helper_idle_limit() -> u64 {
 impl Link {
     /// Ends the process: a helper keeps nothing of its own (the main process keeps the world's data).
     fn stop(mut self) {
-        let _ = self._child.kill();
-        let _ = self._child.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -479,8 +481,11 @@ const JAVA_MEMORY: &[&str] = &[
     "-XX:+UseCompactObjectHeaders",
     "-XX:+UseG1GC",
     "-XX:G1PeriodicGCInterval=15000",
-    "-XX:MinHeapFreeRatio=10",
-    "-XX:MaxHeapFreeRatio=25",
+    "-XX:MinHeapFreeRatio=5",
+    "-XX:MaxHeapFreeRatio=10",
+    "-XX:GCTimeRatio=4", // collect more often before taking more memory: as quick to start, 0.4 GB less at its highest
+    "-XX:ParallelGCThreads=4", // Java would make one for each core in each process, with memory of its own
+    "-XX:ConcGCThreads=2",
     "-XX:+UseStringDeduplication",
     "-Xms64m",
     "-Xmx3g",
@@ -569,7 +574,7 @@ fn start(command: &Value, dir: Option<&str>, group: usize) -> Option<Link> {
             let to = child.stdin.take()?;
             let from = BufReader::new(child.stdout.take()?);
             log(&format!("started {program} ({} arguments)", args.len()));
-            Some(Link { _child: child, to, from, ready: false, group, owed: None, parked: None })
+            Some(Link { child, to, from, ready: false, group, owed: None, parked: None })
         }
         Err(e) => {
             log(&format!("could not start {}: {e}", command.join(" ")));
@@ -615,10 +620,27 @@ impl Link {
         self.owed.is_some_and(|thread| thread != std::thread::current().id())
     }
 
+    /// Lets Windows take back the memory only the start needed; what is used again comes straight back.
+    fn rest(&self) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn K32EmptyWorkingSet(process: *mut std::ffi::c_void) -> i32;
+            }
+            // SAFETY: the handle is this link's own child process, open as long as `child` lives.
+            unsafe { K32EmptyWorkingSet(self.child.as_raw_handle()) };
+        }
+    }
+
     fn wait_ready(&mut self) -> Option<()> {
         while !self.ready {
             let message = self.receive()?;
             self.ready = message["ready"].as_bool() == Some(true);
+            if self.ready {
+                self.rest();
+            }
         }
         Some(())
     }
@@ -640,8 +662,14 @@ fn call_in(host: &mut dyn ServerHost, dimension: &str, request: Value) -> Option
             let ahead: Vec<bool> = requests.iter().enumerate().map(|(g, r)| send_ahead(g, r)).collect();
             let mut merged: Option<Value> = None;
             for (g, request) in requests.iter().enumerate() {
+                let waited = std::time::Instant::now();
                 let answer = if ahead[g] { collect(host, dimension, g, request) } else { call_group(host, dimension, g, request) };
                 let Some(answer) = answer else { continue };
+                if *creatures::DEBUG {
+                    let name = group(g).map_or("", |group| &group.name);
+                    let own = answer["java_us"].as_u64().unwrap_or_default() / 1000;
+                    ASKED.with(|a| a.borrow_mut().insert(format!("[{name} {own} own]"), (1, waited.elapsed())));
+                }
                 merged = Some(match merged {
                     None => answer,
                     Some(mut all) => {
@@ -1957,6 +1985,21 @@ struct Clicked;
 /// and settings): its scheduled ticks, random ticks and shape updates run its own code.
 struct Behaving;
 
+/// A mod's plant, where world generation scatters it: on what its own rule allowed when it was exported.
+struct Rooted {
+    on: std::collections::HashSet<mod_api::BlockKey>,
+    /// Whether dirt is among it: then what is tagged as dirt will do, for the soil of other engines' mods.
+    dirt: bool,
+}
+
+#[mod_api::horizon_part]
+impl BlockPart for Rooted {
+    fn may_place_on_v2(&self, context: &dyn mod_api::WorldgenHost, event: &mut mod_api::MayPlaceOnV2Event) -> Option<bool> {
+        let ground = event.ground.block();
+        Some(self.on.contains(&ground) || self.dirt && context.block_in_tag(ground, "minecraft:dirt") == Some(true))
+    }
+}
+
 /// Block writes the mods' code made inside a hook whose level is read only, made at the end of
 /// the server tick.
 static DEFERRED: std::sync::Mutex<Vec<([i32; 3], String, mod_api::BlockUpdateFlags)>> = std::sync::Mutex::new(Vec::new());
@@ -2180,22 +2223,95 @@ fn main_hand_used(player: u128, pos: [i32; 3]) -> bool {
     hit
 }
 
+/// The settings in the mods' own files, by the key each has on Copperbrew's page in Options > Mods.
+static SETTINGS: OnceLock<std::collections::HashMap<String, (settings::Setting, mod_api::SettingSpec)>> = OnceLock::new();
+
+/// A row for each setting in the mods' files, under a heading for each mod.
+fn register_settings(r: &mut dyn Registrar, config: &Value) {
+    let mut all = std::collections::HashMap::new();
+    let mut mods = 0;
+    // Each engine's game folder, and the instance's own for the first.
+    let mut folders = vec![("", std::path::Path::new(config["dir"].as_str().unwrap_or(".")).join("config"))];
+    for group in config["groups"].as_array().into_iter().flatten() {
+        for arg in group["command"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if let Some(game) = arg.strip_prefix("-Dcopperbrew.gameDir=").or_else(|| arg.strip_prefix("-Dcopperbrew.neoforge.game=")) {
+                folders.push((group["name"].as_str().unwrap_or_default(), std::path::Path::new(game).join("config")));
+            }
+        }
+    }
+    for (group, folder) in &folders {
+        let mut files = Vec::new();
+        settings::files(folder, &mut files);
+        for file in files {
+            let Some(name) = file.strip_prefix(folder).ok().and_then(|p| p.iter().next()).map(|n| std::path::Path::new(n).file_stem().unwrap_or(n)) else { continue };
+            let name = name.to_string_lossy();
+            let name = settings::words(name.trim_end_matches("-common").trim_end_matches("-client").trim_end_matches("-server"));
+            let heading = if group.starts_with("1.") { format!("{name} ({group})") } else { name };
+            mods += 1;
+            for setting in settings::read(&file) {
+                // FNV-1a of where it is kept: the key must be short, and the same at every start.
+                let place = format!("{group}/{}/{}", file.strip_prefix(folder).unwrap_or(&file).display(), setting.path);
+                let key = format!("s{:016x}", place.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)));
+                let label = setting.label.as_str();
+                let mut spec = match &setting.kind {
+                    settings::Kind::Toggle(on) => mod_api::SettingSpec::toggle(&key, label, *on),
+                    settings::Kind::Choice(options, at) => mod_api::SettingSpec::choice(&key, label, options.clone(), *at),
+                    settings::Kind::Range(min, max, step, now) => mod_api::SettingSpec::range(&key, label, *min, *max, *step, *now),
+                };
+                if !setting.tooltip.is_empty() {
+                    spec = spec.tooltip(&setting.tooltip);
+                }
+                if r.register_setting(spec.clone()).is_ok() && r.categorize_setting(&key, &heading).is_ok() {
+                    all.insert(key, (setting, spec));
+                }
+            }
+        }
+    }
+    log(&format!("{} settings from {mods} of the mods' files", all.len()));
+    let _ = SETTINGS.set(all);
+}
+
+/// Horizon remembers what each row was last set to; the mods' files are what counts.
+fn settle_settings(host: &dyn mod_api::ClientHost) {
+    for (key, (_, spec)) in SETTINGS.get().into_iter().flatten() {
+        let now = spec.store(spec.default_value());
+        if let (Some(kept), Some(now)) = (host.setting(SCREEN, key), now) {
+            if kept != now {
+                host.set_setting(SCREEN, key, &now);
+            }
+        }
+    }
+}
+
+/// The player changed a row: the mod's file says so from now on. Mods that watch their file follow at once.
+fn save_setting(host: &mut dyn mod_api::ClientHost, key: &str) {
+    let Some((setting, _)) = SETTINGS.get().and_then(|all| all.get(key)) else { return };
+    let value = match &setting.kind {
+        settings::Kind::Toggle(_) => host.setting_bool(key).map(|on| on.to_string()),
+        settings::Kind::Choice(options, _) => host.setting_choice(key).and_then(|at| options.get(at as usize).cloned()),
+        settings::Kind::Range(_, _, step, _) => host.setting_f64(key).map(|n| if *step >= 1.0 { format!("{n:.0}") } else { format!("{:?}", (n * 1e6).round() / 1e6) }),
+    };
+    let Some(value) = value else { return };
+    match settings::write(setting, &value) {
+        Ok(()) => log(&format!("{} set to {value} in {}", setting.path, setting.file.display())),
+        Err(e) => log(&format!("{} not saved: {e}", setting.path)),
+    }
+}
+
+/// One of the export's larger tables, in the file beside the config that `config[what]` names.
+fn listed(config: &Value, what: &str) -> Option<Value> {
+    let file = std::path::Path::new(config["dir"].as_str()?).join(config[what].as_str()?);
+    std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+        .map_err(|e| log(&format!("{what} not read: {e}")))
+        .ok()
+}
+
 /// The mods' biome regions (TerraBlender's, as the export collected them), declared to Horizon:
 /// each region's climate points put its biomes among vanilla's in the Overworld or the Nether.
 fn declare_biome_regions(r: &mut dyn Registrar, config: &Value) {
-    let (Some(dir), Some(file)) = (config["dir"].as_str(), config["biome_regions"].as_str()) else {
-        return;
-    };
-    let regions: Value = match std::fs::read_to_string(std::path::Path::new(dir).join(file))
-        .map_err(|e| e.to_string())
-        .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
-    {
-        Ok(regions) => regions,
-        Err(e) => {
-            log(&format!("biome regions not read: {e}"));
-            return;
-        }
-    };
+    let Some(regions) = listed(config, "biome_regions") else { return };
     let pair = |v: &Value| (num(&v[0]), num(&v[1]));
     for region in regions.as_array().into_iter().flatten() {
         let id = region["id"].as_str().unwrap_or_default();
@@ -2233,19 +2349,7 @@ fn declare_biome_regions(r: &mut dyn Registrar, config: &Value) {
 /// Reads every block's property names (the export's `block_properties`) and asks Horizon for each
 /// block's key.
 fn learn_block_names(r: &mut dyn Registrar, config: &Value) {
-    let (Some(dir), Some(file)) = (config["dir"].as_str(), config["block_properties"].as_str()) else {
-        return;
-    };
-    let properties: Value = match std::fs::read_to_string(std::path::Path::new(dir).join(file))
-        .map_err(|e| e.to_string())
-        .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
-    {
-        Ok(properties) => properties,
-        Err(e) => {
-            log(&format!("block properties not read: {e}"));
-            return;
-        }
-    };
+    let Some(properties) = listed(config, "block_properties") else { return };
     let mut names = std::collections::HashMap::new();
     for (name, props) in properties.as_object().into_iter().flatten() {
         let props = props.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -2819,6 +2923,14 @@ struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
+    fn blocks(&self, _: &RegistrationContext, event: &mut mod_api::BlocksEvent<'_>) {
+        event.blocks.extend(declared::all("block", declared::block));
+    }
+
+    fn items(&self, _: &RegistrationContext, event: &mut mod_api::ItemsEvent<'_>) {
+        event.items.extend(declared::all("item", declared::item));
+    }
+
     /// The mods' versions of vanilla's own data files, as horizon_pack.py collected them.
     fn add_pack_finders(&self, _host: mod_api::HostSide<'_>, event: &mut mod_api::AddPackFindersEvent<'_>) {
         let Ok(location) = mod_api::Identifier::parse("copperbrew_bridge:data/copperbrew_bridge/datapacks/vanilla_changes") else {
@@ -2983,7 +3095,13 @@ impl Hooks for Mod {
         call(host, json!({ "op": "rules", "rules": { event.rule: value } }));
     }
 
+    fn setting_changed(&self, host: &mut dyn ClientHost, event: &mut mod_api::SettingChangedEvent<'_>) {
+        save_setting(host, event.key);
+    }
+
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
+        static SETTLED: std::sync::Once = std::sync::Once::new();
+        SETTLED.call_once(|| settle_settings(host));
         if host.mod_screen() == Some(SCREEN) {
             SCREEN_TICKS.fetch_add(1, Ordering::Relaxed);
         }
@@ -3365,6 +3483,16 @@ impl Hooks for Mod {
             r.block_part(key, Behaving);
             behaving += 1;
         }
+        for (plant, on) in listed(&config, "plant_grounds").as_ref().and_then(Value::as_object).into_iter().flatten() {
+            let on: std::collections::HashSet<mod_api::BlockKey> =
+                on.as_array().into_iter().flatten().filter_map(Value::as_str).map(|id| r.block_key(id)).collect();
+            if on.is_empty() {
+                continue; // it hangs, or floats: not a matter of the ground
+            }
+            let dirt = on.contains(&r.block_key("minecraft:dirt"));
+            let key = r.block_key(plant);
+            r.block_part(key, Rooted { on, dirt });
+        }
         let portal_blocks = portals::blocks(&config);
         for block in &portal_blocks {
             let key = r.block_key(block);
@@ -3376,6 +3504,7 @@ impl Hooks for Mod {
         dimensions::register(r, &config);
         drawn::register(r, &config);
         keys::register(r, &config);
+        register_settings(r, &config);
         creatures::register(&config);
         r.register_feature_type(
             "java",

@@ -133,7 +133,7 @@ final class Mirrors {
         one.addProperty("id", id);
         one.addProperty("by", Pictures.VERSION);
         one.addProperty("body", body);
-        one.add("ops", ops == null ? JsonNull.INSTANCE : ops);
+        one.add("ops", ops == null ? JsonNull.INSTANCE : Faces.pack(ops));
         return one;
     }
 

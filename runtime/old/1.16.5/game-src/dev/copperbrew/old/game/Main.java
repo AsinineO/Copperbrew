@@ -66,6 +66,7 @@ public final class Main {
                 System.err.println("Copperbrew: the running server not recorded for Forge's mods: " + e);
             }
         };
+        Bridge.settled = dev.copperbrew.fabric.game.Lean::now;
         Bridge.serve(in, out);
     }
 

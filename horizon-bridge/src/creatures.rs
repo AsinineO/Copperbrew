@@ -79,6 +79,11 @@ static DIMENSIONS: OnceLock<Vec<String>> = OnceLock::new();
 /// dimension's creature tick goes.
 pub(super) static DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("COPPERBREW_DEBUG_CREATURES").is_some());
 
+/// A tick is told as slow over this many milliseconds: the number `COPPERBREW_DEBUG_CREATURES` is set to, or 150.
+static SLOW: std::sync::LazyLock<u128> = std::sync::LazyLock::new(|| {
+    std::env::var("COPPERBREW_DEBUG_CREATURES").ok().and_then(|v| v.parse().ok()).filter(|v| *v > 1).unwrap_or(150)
+});
+
 /// Every dimension, vanilla's and the mods'.
 pub(crate) fn dimensions() -> &'static [String] {
     DIMENSIONS.get().map(Vec::as_slice).unwrap_or(&[])
@@ -302,7 +307,7 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
     let Some(answer) = call_in(host, dimension, request) else { return };
     let took = started.elapsed();
     report(&answer, took);
-    if *DEBUG && took.as_millis() + prepared.as_millis() > 150 {
+    if *DEBUG && took.as_millis() + prepared.as_millis() > *SLOW {
         let asked = super::ASKED.with(|a| a.borrow().iter().map(|(q, (n, t))| format!("{q} {n} in {} ms", t.as_millis())).collect::<Vec<_>>().join(", "));
         log(&format!("debug: slow creature tick: {dimension}: prepared {} ms, called {} ms ({} us in Java), asked: {asked}",
             prepared.as_millis(), took.as_millis(), answer["java_us"]));

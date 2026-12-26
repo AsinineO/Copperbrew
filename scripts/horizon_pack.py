@@ -692,17 +692,22 @@ OWN_FOLDERS = {"gui", "item", "block", "font", "environment", "misc", "painting"
 
 def gathered(made, mod, out):
     """Puts the files made here into the jar `out`, whose names it answers: the launcher copies loose files one
-    by one at every start. What Horizon looks for in the mod itself (its declarations) goes there."""
-    names, loose = set(), {}
+    by one at every start. What Horizon looks for in the mod itself (its declarations) goes there, but the
+    blocks and items, thousands of files, go in one file the bridge declares them from (declared.rs)."""
+    names, loose, declared = set(), {}, {"block": {}, "item": {}}
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
             z.writestr("META-INF/neoforge.mods.toml", '[[mods]]\nmodId = "copperbrew_made"\nversion = "1"\n')
             for name, data in sorted(made.files.items()):
                 side, ns, kind = name.split("/")[:3]
-                if side == "assets" or ns != "copperbrew_bridge" and kind != "horizon":
+                if found := re.fullmatch(r"data/([^/]+)/horizon/(block|item)/(.+)\.json", name):
+                    names.add(name)
+                    declared[found[2]][f"{found[1]}:{found[3]}"] = json.loads(data)
+                elif side == "assets" or ns != "copperbrew_bridge" and kind != "horizon":
                     names.add(name)
                     z.writestr(name, data)
+        write_json(out.with_name("declared.json"), declared)
     for name, data in made.files.items():
         if name not in names:
             loose.setdefault((mod / name).parent, []).append((name, data))
@@ -1070,6 +1075,36 @@ def layouts_beside_regions(export, mod):
                 r["weight"] = min(1000, r["weight"] * 20)
 
 
+def whole_terrain(files, overworld):
+    """Dimension files as 26.3 has them where the old ones say less or say it elsewhere: the rule for the surface
+    in a file of its own, heights, and terrain settings from before noise routers (1.17 and older), which take
+    the shape of `overworld` (vanilla's settings), or of nothing where the mod's ground is air."""
+    for name in list(files):
+        if m := re.match(r"data/([^/]+)/dimension_type/", name):
+            kind = json.loads(files[name])
+            if "height" not in kind:
+                kind.update(min_y=0, height=kind.get("logical_height", 256))
+            kind.setdefault("monster_spawn_block_light_limit", 0)
+            kind.setdefault("monster_spawn_light_level", {"type": "minecraft:uniform", "min_inclusive": 0, "max_inclusive": 7})
+            if not kind.get("infiniburn", "#minecraft:infiniburn_overworld").startswith("#"):
+                kind["infiniburn"] = "#" + kind["infiniburn"]
+            files[name] = json.dumps(kind).encode()
+        elif m := re.match(r"data/([^/]+)/worldgen/noise_settings/(.+)\.json$", name):
+            settings = json.loads(files[name])
+            rule = settings.get("material_rule", settings.pop("surface_rule", None))
+            if "noise_router" not in settings:
+                empty = settings.get("default_block") == "minecraft:air"
+                router = {k: 0.0 for k in overworld["noise_router"]} if empty else overworld["noise_router"]
+                settings = {**overworld, "noise_router": router, "spawn_target": [],
+                            "noise": {"min_y": 0, "height": settings.get("noise", {}).get("height", 256)},
+                            **{k: settings[k] for k in ("sea_level", "disable_mob_generation", "default_block", "default_fluid") if k in settings}}
+                rule = rule or {"type": "minecraft:block", "result_state": settings["default_block"]}
+            if isinstance(rule, dict):
+                settings["material_rule"] = f"{m[1]}:{m[2]}_surface"
+                files[f"data/{m[1]}/worldgen/material_rule/{m[2]}_surface.json"] = json.dumps(rule).encode()
+            files[name] = json.dumps(settings).encode()
+
+
 def vanilla_changes(export, jars, mod, minecraft=None):
     """The mods' own versions of vanilla's data files (biomes, terrain, loot, recipes) and what their terrain
     is made of. Horizon reads those from data packs only, so they become one the bridge supplies, always
@@ -1115,6 +1150,8 @@ def vanilla_changes(export, jars, mod, minecraft=None):
             kns, kpath = kind.split(":", 1)
             if of := data.read(f"data/{kns}/dimension_type/{kpath}.json"):
                 files[f"data/{kns}/dimension_type/{kpath}.json"] = json.dumps(of).encode()
+    if vanilla:
+        whole_terrain(files, json.loads(vanilla.read("data/minecraft/worldgen/noise_settings/overworld.json")))
     files, unknown = without_unknown_kinds(files)
     for name in [n for n in files if re.match(r"data/[^/]+/dimension/", n)]:  # over terrain just left out
         settings = json.loads(files[name]).get("generator", {}).get("settings")
@@ -1179,6 +1216,8 @@ def install_bridge(home, target, export, groups):  # noqa: C901
     (work / "block_properties.json").write_text(json.dumps(export.get("block_properties", {})), encoding="utf-8")
     # The mods' blocks' tint sources (grass, foliage, a fixed colour...), as the mods registered them.
     (work / "block_tints.json").write_text(json.dumps(export.get("block_tints", {})), encoding="utf-8")
+    # What each of the mods' plants may stand on, for world generation.
+    (work / "plant_grounds.json").write_text(json.dumps(export.get("plant_grounds", {})), encoding="utf-8")
     # The mods' creatures' models (their own renderers' baked parts), drawn by the bridge.
     (work / "creature_models.json").write_text(json.dumps(export.get("creature_models", {})), encoding="utf-8")
     # The mods' own ingredient kinds, with the items each matches (Horizon asks the bridge).
@@ -1201,7 +1240,7 @@ def install_bridge(home, target, export, groups):  # noqa: C901
                          "keys": export.get("keys", []),
                          "crafting_kinds": sorted(set(export.get("crafting_recipes", {}).values())),
                          "biome_regions": "biome_regions.json", "block_properties": "block_properties.json",
-                         "block_tints": "block_tints.json",
+                         "block_tints": "block_tints.json", "plant_grounds": "plant_grounds.json",
                          "creature_models": "creature_models.json",
                          "custom_ingredients": "custom_ingredients.json",
                          "item_ids": "item_ids.json",
@@ -1288,7 +1327,11 @@ def main():
         ap.error("several exports need one --bridge and one --loader each, in the same order")
     types = set(exports[0].get("vanilla_component_types", []))
     everywhere(exports)
+    vanilla = {name for name in exports[0].get("block_properties", {}) if namespace(name) == "minecraft"}
     export = merge_exports(exports)
+    # Only blocks 26.3 has: Horizon stops at an id it does not know, and older versions had others.
+    there = vanilla | {b["id"] for b in export.get("blocks", [])}
+    export["plant_grounds"] = {plant: [b for b in on if b in there] for plant, on in export.get("plant_grounds", {}).items() if plant in there}
     # Each process's group: the loader, its command, the namespaces its mods own, and the vanilla
     # ids its mods replaced (filled as the jars are read).
     groups = [{"name": (args.loader[i] if i < len(args.loader) else "java"),
@@ -1389,6 +1432,8 @@ def main():
             replaced = {n for n in z.namelist() if n.startswith(("data/", "assets/")) and
                         (jar not in ours and n in made or n in mod.files and n not in made or packed + n in mod.files)}
             replaced |= {n for n in z.namelist() if n.startswith("data/") and n.endswith(".json") and not readable(z.read(n))}
+            # The mods' title screens, never shown here: huge pictures the game would hold in memory all along.
+            replaced |= {n for n in z.namelist() if re.fullmatch(r"assets/[^/]+/textures/(.*/)?panorama[^/]*(/.*)?\.png", n)}
         if replaced:
             staging = store / "staging.jar"
             with zipfile.ZipFile(jar) as z, zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED) as out:

@@ -250,7 +250,11 @@ public final class BridgeCreatures {
             if (twin instanceof LivingEntity living) {
                 r.addProperty("health", living.getHealth());
             }
-            BridgeModels.pose(twin.isRemoved() ? twin : Mirrors.tick(twin), r);
+            if (twin.isRemoved()) {
+                BridgeModels.pose(twin, r);
+            } else if (seen(twin)) {
+                BridgeModels.pose(Mirrors.tick(twin), r);
+            }
             for (String note; (note = BridgeModels.NOTES.poll()) != null; ) {
                 bridge.problem(note);
             }
@@ -275,6 +279,21 @@ public final class BridgeCreatures {
             out.add(r);
         }
         done.add("creatures", out);
+    }
+
+    /** When each twin was last drawn. */
+    private static final Map<Entity, Long> SEEN = new java.util.WeakHashMap<>();
+
+    /** Whether to draw it now: at a client's pace however fast the world ticks, less often from afar. */
+    private static boolean seen(Entity twin) {
+        double nearest = players.stream().mapToDouble(p -> p.distanceToSqr(twin)).min().orElse(0);
+        long now = System.nanoTime();
+        Long last = SEEN.get(twin);
+        if (last != null && now - last < (nearest < 48 * 48 ? 40_000_000L : 140_000_000L)) {
+            return false;
+        }
+        SEEN.put(twin, now);
+        return true;
     }
 
     private static boolean dying(Entity twin) {
