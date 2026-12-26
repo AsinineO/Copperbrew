@@ -23,6 +23,7 @@ itself, so the first start after a change is slower.
 import argparse
 import concurrent.futures
 import filecmp
+import hashlib
 import json
 import msvcrt
 import os
@@ -226,7 +227,10 @@ def place(jars, mods_dir):
     """Makes a loader's mods folder hold copies of exactly these jars (and the front end's own); the others are moved out."""
     mods_dir.mkdir(parents=True, exist_ok=True)
     wanted = {j.name for j in jars}
-    # Old mods fetch their libraries into a folder in there: those are asked for anew.
+    # Old mods fetch their libraries into a folder in there: those are asked for anew when the mods change.
+    if {j.name for j in mods_dir.glob("*.jar") if not j.name.startswith("copperbrew-")} == wanted and all(
+            filecmp.cmp(j, mods_dir / j.name) for j in jars):  # size and time, then what is in it
+        return
     for old in [*mods_dir.glob("*.jar"), *mods_dir.glob("*/*.jar")]:
         if old.parent.name == ".connector":
             continue  # Connector's rewritten copies of the Fabric mods, which it checks itself
@@ -236,7 +240,7 @@ def place(jars, mods_dir):
             say(f"  moved {old.name} out of {mods_dir} (to {OLD})")
     for jar in jars:
         dest = mods_dir / jar.name
-        if not (dest.exists() and filecmp.cmp(jar, dest, shallow=False)):
+        if not (dest.exists() and filecmp.cmp(jar, dest)):
             shutil.copy2(jar, dest)
 
 
@@ -381,13 +385,14 @@ def game_running():
     return "horizon-client" in out
 
 
-def play():
+def play(world=None):
     """Starts the test instance on its Copperbrew build, named outright: the launcher's Play ignores it."""
     version = pinned_version()
     if not version:
         say('There is no Copperbrew build to play yet. Run "Build test game.bat" first.'); sys.exit(1)
     say(f"Starting {version} (the first start after a build takes a minute or two)")
-    sys.exit(subprocess.run([str(LAUNCHER), "play", "--instance", INSTANCE.name, "--version", version]).returncode)
+    sys.exit(subprocess.run([str(LAUNCHER), "play", "--instance", INSTANCE.name, "--version", version,
+                             *(["--world", world] if world else [])]).returncode)
 
 
 def jar_list(folder):
@@ -425,9 +430,23 @@ def wait_for_exit(pid):
         time.sleep(0.5)
 
 
+def made_from(command, cwd):
+    """What an export depends on: the command, and every file it names or that is in the game's mods folder."""
+    files = {f for a in command for part in a.split("=", 1)[-1].split(os.pathsep) if (f := Path(part)).is_absolute() and f.exists()}
+    files |= {f for f in (cwd / "mods").glob("*.jar")}
+    about = sorted((str(f), f.stat().st_size, int(f.stat().st_mtime)) for f in files if f.is_file() and f.suffix != ".txt")
+    lists = [f.read_text(encoding="utf-8", errors="replace") for f in sorted(files) if f.suffix == ".txt"]
+    return hashlib.sha256(json.dumps([command, about, lists]).encode()).hexdigest()
+
+
 def run_export(command, cwd, export, label):
-    """Starts one loader's front end once, exporting instead of serving the game."""
-    command = [a for a in command if a != "-Dcopperbrew.bridge=true"]
+    """Starts one loader's front end once, exporting instead of serving the game; not if nothing changed since it last did.
+    shortcut: a mod's own settings that change what it registers do not count, until someone changes one of those."""
+    now, stamp = made_from(command, cwd), export.with_suffix(".from")
+    if export.exists() and stamp.exists() and stamp.read_text(encoding="utf-8") == now:
+        say(f"- {label}: the same mods as last time")
+        return
+    command_as_given, command = command, [a for a in command if a != "-Dcopperbrew.bridge=true"]
     command.insert(1, f"-Dcopperbrew.horizon.export={export}")
     if export.exists():
         export.unlink()  # our own file from the last run
@@ -449,6 +468,9 @@ def run_export(command, cwd, export, label):
         for l in lines[max(at - 10, 0):at + 15]:
             say(f"    {l[:220]}")
         raise NotStarted("\n".join(lines))
+    if (OLD_ENGINES / label).is_dir():
+        export.write_text(json.dumps(older_data.exported(json.loads(export.read_text(encoding="utf-8")))), encoding="utf-8")
+    stamp.write_text(made_from(command_as_given, cwd), encoding="utf-8")
 
 
 def those_that_start(new, good, starts):
@@ -538,6 +560,7 @@ def main():
     ap.add_argument("--play", action="store_true", help="start the test game on its Copperbrew build")
     ap.add_argument("--from-game", type=int, metavar="PID", help="the game found the folder changed: prepare it, "
                     "once that game has closed, and start the game again")
+    ap.add_argument("--world", help="with --from-game: the world to open again")
     args = ap.parse_args()
     # The launcher told the game that starts this script where its instance is; the launcher itself must not hear it.
     for name in [name for name in os.environ if name.startswith("HORIZON_")]:
@@ -547,7 +570,7 @@ def main():
         wait_for_exit(args.from_game)
         try:
             prepare(args)
-            play()
+            play(args.world)
         except BaseException as e:  # the window must stay to be read
             if isinstance(e, SystemExit) and not e.code:
                 raise
@@ -715,11 +738,6 @@ def prepare_jars(args, notes):
         assets += translate.layers([j for j in those if j in shown], engine / "client" / "versions" / version / f"{version}.jar",
                                    MC_CLASSPATH.read_text(encoding="utf-8").split(os.pathsep)[0], WORK / "layers" / version)
 
-    for version in engines:
-        export = WORK / f"export-{version}.json"
-        if export in exports:
-            export.write_text(json.dumps(older_data.exported(json.loads(export.read_text(encoding="utf-8")))), encoding="utf-8")
-
     for version, those in layered.items():
         (WORK / "layers" / version).mkdir(parents=True, exist_ok=True)
         assets.append(legacy_layer.layer(WORK / f"export-{version}.json", version, those, shown, WORK / "layers" / version / f"mods-{version}.jar",
@@ -732,13 +750,17 @@ def prepare_jars(args, notes):
         pack += ["--loader", loader, "--bridge", bridge]
     for jar in assets:
         pack += ["--jar", str(jar)]
+    # Newest last: its files are the ones kept.
+    for jar in [*OLD_ENGINES.glob("1.[12][0-9].*/client/libraries/net/*forge*/*/*/*-universal.jar"),
+                *NEO_GAME.parent.glob("client/libraries/net/neoforged/neoforge/*/*-universal.jar")]:
+        pack += ["--loader-jar", str(jar)]
     pack += ["--id", "copperbrew_mixed", "--disable", "copperbrew_fabric", "--disable", "copperbrew_neoforge",
              "--instance", str(INSTANCE), "--minecraft", MC_CLASSPATH.read_text(encoding="utf-8").split(os.pathsep)[0]]
     listed = WORK / "pack-arguments.txt"
     listed.write_text("\n".join(pack), encoding="utf-8")
     r = subprocess.run([sys.executable, str(REPO / "scripts" / "horizon_pack.py"), f"@{listed}"], capture_output=True, text=True)
     for l in (r.stdout + r.stderr).splitlines():
-        if "blocks," in l or "rror" in l or "Traceback" in l:
+        if "blocks," in l or "no picture" in l or "rror" in l or "Traceback" in l:
             say(f"    {l[:400]}")
     if r.returncode:
         say("  packing failed:"); say((r.stdout + r.stderr)[-3000:]); sys.exit(1)

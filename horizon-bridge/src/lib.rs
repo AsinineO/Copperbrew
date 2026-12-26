@@ -33,15 +33,18 @@ static CONFIG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     })
 });
 mod baked;
+mod browser;
 mod crafting;
 mod creatures;
 mod declared;
 mod keys;
+mod kinds;
 mod mods_folder;
 mod models;
 mod recipes;
 mod settings;
 mod portals;
+mod worn;
 mod dimensions;
 mod drawn;
 mod hud;
@@ -56,6 +59,9 @@ struct Link {
     group: usize,
     /// A request sent and not collected yet ([`send_ahead`]), and the thread that will.
     owed: Option<std::thread::ThreadId>,
+    /// The owed request is a tick's, collected with the next one ([`creatures::level_tick`]): the
+    /// link serves others meanwhile, inside or after it.
+    ahead: bool,
     /// The owed request's next message (its answer, or a question), read by another request that
     /// came between: Java serves that one inside its question.
     parked: Option<Value>,
@@ -369,8 +375,10 @@ fn for_group(g: usize, request: &Value) -> Value {
             }
         }
         "creatures" => {
-            if let Some(list) = request["creatures"].as_array_mut() {
-                list.retain(|c| c["type"].as_str().and_then(owner).unwrap_or(0) == g);
+            for (list, by) in [("creatures", "type"), ("block_ticks", "state")] {
+                if let Some(list) = request[list].as_array_mut() {
+                    list.retain(|c| c[by].as_str().and_then(owner).unwrap_or(0) == g);
+                }
             }
         }
         _ => {}
@@ -487,6 +495,8 @@ const JAVA_MEMORY: &[&str] = &[
     "-XX:ParallelGCThreads=4", // Java would make one for each core in each process, with memory of its own
     "-XX:ConcGCThreads=2",
     "-XX:+UseStringDeduplication",
+    "-XX:+UnlockExperimentalVMOptions",
+    "-XX:G1MaxNewSizePercent=8", // new objects: Java 8 never gives back what they once took (0.7 GB seen)
     "-Xms64m",
     "-Xmx3g",
     "-XX:ReservedCodeCacheSize=160m",
@@ -574,7 +584,7 @@ fn start(command: &Value, dir: Option<&str>, group: usize) -> Option<Link> {
             let to = child.stdin.take()?;
             let from = BufReader::new(child.stdout.take()?);
             log(&format!("started {program} ({} arguments)", args.len()));
-            Some(Link { child, to, from, ready: false, group, owed: None, parked: None })
+            Some(Link { child, to, from, ready: false, group, owed: None, ahead: false, parked: None })
         }
         Err(e) => {
             log(&format!("could not start {}: {e}", command.join(" ")));
@@ -586,9 +596,45 @@ fn start(command: &Value, dir: Option<&str>, group: usize) -> Option<Link> {
 impl Link {
     /// The next message from Copperbrew, passing its other output to the game's log.
     fn receive(&mut self) -> Option<Value> {
+        self.next_message(false)
+    }
+
+    /// Whether another request can go to Java at once: none is owed, or its next message has come.
+    fn free(&mut self) -> bool {
+        if self.owed.is_some() && self.parked.is_none() {
+            self.parked = self.next_message(true);
+        }
+        self.owed.is_none() || self.parked.is_some()
+    }
+
+    /// Whether Java has written something not read yet.
+    #[cfg(windows)]
+    fn written(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn PeekNamedPipe(pipe: *mut std::ffi::c_void, buffer: *mut u8, size: u32, read: *mut u32, there: *mut u32, left: *mut u32) -> i32;
+        }
+        let mut there = 0;
+        let null = std::ptr::null_mut();
+        // SAFETY: the handle is the child's open pipe; nothing is read into a buffer.
+        let ok = unsafe { PeekNamedPipe(self.from.get_ref().as_raw_handle().cast(), null, 0, null.cast(), &mut there, null.cast()) };
+        !self.from.buffer().is_empty() || ok == 0 || there > 0
+    }
+
+    #[cfg(not(windows))]
+    fn written(&self) -> bool {
+        true
+    }
+
+    /// The next message; with `only_written`, none where Java has not written one yet.
+    fn next_message(&mut self, only_written: bool) -> Option<Value> {
         let mut line = String::new();
         loop {
             line.clear();
+            if only_written && !self.written() {
+                return None;
+            }
             if self.from.read_line(&mut line).ok()? == 0 {
                 log("Copperbrew stopped");
                 return None;
@@ -617,7 +663,7 @@ impl Link {
 
     /// Whether another thread's request is on its way here.
     fn taken(&self) -> bool {
-        self.owed.is_some_and(|thread| thread != std::thread::current().id())
+        !self.ahead && self.owed.is_some_and(|thread| thread != std::thread::current().id())
     }
 
     /// Lets Windows take back the memory only the start needed; what is used again comes straight back.
@@ -658,44 +704,61 @@ fn call_in(host: &mut dyn ServerHost, dimension: &str, request: Value) -> Option
         Route::All => {
             // Every group, answers merged: their lists (creatures, entities...) side by side. All
             // get the request first and work at once; their questions are answered in turn.
-            let requests: Vec<Value> = (0..group_count()).map(|g| for_group(g, &request)).collect();
-            let ahead: Vec<bool> = requests.iter().enumerate().map(|(g, r)| send_ahead(g, r)).collect();
-            let mut merged: Option<Value> = None;
-            for (g, request) in requests.iter().enumerate() {
-                let waited = std::time::Instant::now();
-                let answer = if ahead[g] { collect(host, dimension, g, request) } else { call_group(host, dimension, g, request) };
-                let Some(answer) = answer else { continue };
-                if *creatures::DEBUG {
-                    let name = group(g).map_or("", |group| &group.name);
-                    let own = answer["java_us"].as_u64().unwrap_or_default() / 1000;
-                    ASKED.with(|a| a.borrow_mut().insert(format!("[{name} {own} own]"), (1, waited.elapsed())));
-                }
-                merged = Some(match merged {
-                    None => answer,
-                    Some(mut all) => {
-                        if let (Some(all), Some(more)) = (all.as_object_mut(), answer.as_object()) {
-                            for (key, value) in more {
-                                match (all.get_mut(key), value) {
-                                    (Some(Value::Array(list)), Value::Array(extra)) => list.extend(extra.iter().cloned()),
-                                    (None, _) => {
-                                        all.insert(key.clone(), value.clone());
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                        all
-                    }
-                });
-            }
-            merged
+            collect_all(host, dimension, send_all(&request, false))
         }
     }
 }
 
+/// A request sent to every group, as each got it, and whether it is on its way there.
+type Sent = Vec<(Value, bool)>;
+
+/// Sends every group its part of `request`; `ahead`: collected with the next tick.
+fn send_all(request: &Value, ahead: bool) -> Sent {
+    (0..group_count())
+        .map(|g| {
+            let request = for_group(g, request);
+            let sent = send_ahead(g, &request, ahead);
+            (request, sent)
+        })
+        .collect()
+}
+
+/// The groups' answers to what [`send_all`] sent, merged.
+fn collect_all(host: &mut dyn ServerHost, dimension: &str, sent: Sent) -> Option<Value> {
+    let mut merged: Option<Value> = None;
+    for (g, (request, ahead)) in sent.iter().enumerate() {
+        let waited = std::time::Instant::now();
+        let answer = if *ahead { collect(host, dimension, g, request) } else { call_group(host, dimension, g, request) };
+        let Some(answer) = answer else { continue };
+        if *creatures::DEBUG {
+            let name = group(g).map_or("", |group| &group.name);
+            let own = answer["java_us"].as_u64().unwrap_or_default() / 1000;
+            ASKED.with(|a| a.borrow_mut().insert(format!("[{name} {own} own]"), (1, waited.elapsed())));
+        }
+        merged = Some(match merged {
+            None => answer,
+            Some(mut all) => {
+                if let (Some(all), Some(more)) = (all.as_object_mut(), answer.as_object()) {
+                    for (key, value) in more {
+                        match (all.get_mut(key), value) {
+                            (Some(Value::Array(list)), Value::Array(extra)) => list.extend(extra.iter().cloned()),
+                            (None, _) => {
+                                all.insert(key.clone(), value.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                all
+            }
+        });
+    }
+    merged
+}
+
 /// Sends `request` to group `g` without waiting for its answer, which [`collect`] gets; false when
 /// the group is in the middle of another request of this thread.
-fn send_ahead(g: usize, request: &Value) -> bool {
+fn send_ahead(g: usize, request: &Value, ahead: bool) -> bool {
     if nested_link(g).is_some() {
         return false;
     }
@@ -710,6 +773,7 @@ fn send_ahead(g: usize, request: &Value) -> bool {
         return false;
     }
     link.owed = Some(std::thread::current().id());
+    link.ahead = ahead;
     true
 }
 
@@ -719,7 +783,12 @@ fn collect(host: &mut dyn ServerHost, dimension: &str, g: usize, request: &Value
         let mut guard = group(g)?.first()?;
         let link = guard.as_mut()?;
         link.owed = None;
-        serve(link, Some(&mut ServerBlocks(&mut *host, dimension)), request)?
+        let late = std::mem::replace(&mut link.ahead, false);
+        let mut answer = serve(link, Some(&mut ServerBlocks(&mut *host, dimension)), request)?;
+        if late {
+            keep_unmoved(host, request, &mut answer);
+        }
+        answer
     };
     delivered(host, answer)
 }
@@ -809,10 +878,14 @@ fn call_client_waiting(g: usize, request: Value, wait: std::time::Duration) -> O
     let link = &group(g)?.link;
     let mut guard = loop {
         match link.try_lock() {
-            Ok(guard) if !guard.as_ref().is_some_and(Link::taken) => break guard,
-            Ok(_) if started.elapsed() >= wait => return None,
-            Ok(guard) => {
+            Ok(mut guard) => {
+                if guard.as_mut().is_none_or(|link| !link.taken() && link.free()) {
+                    break guard;
+                }
                 drop(guard);
+                if started.elapsed() >= wait {
+                    return None;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
             Err(_) if started.elapsed() < wait => std::thread::sleep(std::time::Duration::from_millis(2)),
@@ -861,10 +934,20 @@ fn exchange(link: &mut Link, host: Option<&mut dyn Blocks>, request: &Value) -> 
     if link.owed.is_some() && link.parked.is_none() {
         link.parked = Some(link.receive()?);
     }
+    let asked = std::time::Instant::now();
     link.send(request)?;
-    let parked = link.parked.take(); // the owed request's, not this one's
+    // The owed request's message, not this one's. A call nested in this one must not wait for it.
+    let (owed, parked) = (link.owed.take(), link.parked.take());
     let answer = serve(link, host, request);
-    link.parked = parked;
+    if *creatures::DEBUG {
+        ASKED.with(|a| {
+            let what = request["state"].as_str().map_or("", |s| s.split('[').next().unwrap_or(s));
+            let mut a = a.borrow_mut();
+            let kind = a.entry(format!("({} {what})", request["op"].as_str().unwrap_or("?"))).or_default();
+            *kind = (kind.0 + 1, kind.1 + asked.elapsed());
+        });
+    }
+    (link.owed, link.parked) = (owed, parked);
     answer
 }
 
@@ -1023,6 +1106,10 @@ trait Blocks {
     fn remove_block_entity(&mut self, _pos: [i32; 3]) -> bool {
         false
     }
+    /// The dimension, where this is the server's level of one.
+    fn dimension(&self) -> Option<&str> {
+        None
+    }
     /// The server, where this call has it: questions about other dimensions are answered there.
     fn server(&mut self) -> Option<&mut dyn ServerHost> {
         None
@@ -1033,6 +1120,10 @@ trait Blocks {
 struct ServerBlocks<'a>(&'a mut dyn ServerHost, &'a str);
 
 impl Blocks for ServerBlocks<'_> {
+    fn dimension(&self) -> Option<&str> {
+        Some(self.1)
+    }
+
     fn server(&mut self) -> Option<&mut dyn ServerHost> {
         Some(&mut *self.0)
     }
@@ -1086,6 +1177,19 @@ impl Blocks for ServerBlocks<'_> {
         self.0.block_state_string(state)
     }
 
+    fn schedule(&mut self, pos: [i32; 3], fluid: bool, id: &str, delay: i32) -> bool {
+        for at in [pos, TICKED.get()] {
+            let ticks = self.get(at).is_some_and(|s| TICKING_BLOCKS.get().is_some_and(|t| t.contains(s.split('[').next().unwrap_or(&s))));
+            let Some(level) = self.0.level(self.1).filter(|_| ticks) else { continue };
+            SCHEDULING.set(Some((pos, fluid, id.to_owned(), delay)));
+            level.block_tick(&mut *self.0, at);
+            if SCHEDULING.take().is_none() {
+                return true;
+            }
+        }
+        false
+    }
+
     fn light(&mut self, pos: [i32; 3]) -> Option<(i32, i32)> {
         let host = &mut *self.0;
         let level = host.level(self.1)?;
@@ -1119,6 +1223,14 @@ impl Blocks for ServerBlocks<'_> {
             }
         }
     }
+}
+
+thread_local! {
+    /// A tick `ServerBlocks::schedule` wants in Horizon's queue: only a block hook is handed the
+    /// queue, so a mod's block is told to tick and `tick_block` queues this instead.
+    static SCHEDULING: std::cell::Cell<Option<([i32; 3], bool, String, i32)>> = const { std::cell::Cell::new(None) };
+    /// A mod's block that ticked last, for a tick wanted where no mod's block stands.
+    static TICKED: std::cell::Cell<[i32; 3]> = const { std::cell::Cell::new([0; 3]) };
 }
 
 /// A level a block hook was handed, writable.
@@ -1287,13 +1399,37 @@ fn load_wanted(host: &mut dyn ServerHost) {
     }
 }
 
+/// The light of a box of 8 blocks, one character each (block light * 16 + sky light), x fastest, then z.
+fn light_box(blocks: &mut dyn Blocks, [x, y, z]: [i32; 3]) -> Option<String> {
+    (0..512).map(|i| blocks.light([x + (i & 7), y + (i >> 6), z + (i >> 3 & 7)]).and_then(|(block, sky)| char::from_u32(0x100 + (block * 16 + sky) as u32))).collect()
+}
+
+/// The boxes of light the front ends want refreshed (`light_wanted`), as they are now.
+fn lights(host: &mut dyn ServerHost, wanted: Vec<Value>) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for mut one in wanted {
+        let (Some(dimension), [Some(x), Some(y), Some(z)]) = (one[0].as_str().map(str::to_owned), [1, 2, 3].map(|i| one[i].as_i64())) else { continue };
+        let [x, y, z] = [x as i32, y as i32, z as i32];
+        if !seen.insert((dimension.clone(), x, y, z)) {
+            continue;
+        }
+        let light = light_box(&mut ServerBlocks(&mut *host, &dimension), [x * 8, y * 8, z * 8]).unwrap_or_default();
+        if let Some(one) = one.as_array_mut() {
+            one.push(json!(light));
+        }
+        out.push(one);
+    }
+    out
+}
+
 fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
     if message["q"].as_str() == Some("section") {
         return section(blocks, &message["at"]);
     }
     if message["q"].as_str() == Some("light") {
-        let light = position(&message["pos"]).and_then(|pos| blocks.light(pos));
-        return json!({ "block": light.map(|l| l.0), "sky": light.map(|l| l.1) });
+        let light = position(&message["box"]).and_then(|corner| light_box(blocks, corner));
+        return light.map_or_else(|| json!({}), |light| json!({ "light": light }));
     }
     if message["q"].as_str() == Some("height") {
         let (x, z) = (message["x"].as_i64().unwrap_or(0) as i32, message["z"].as_i64().unwrap_or(0) as i32);
@@ -1329,53 +1465,84 @@ fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
     }
 }
 
+/// Sections of the server's levels as answered, by dimension and place: seven front ends ask for
+/// the same ones. One is dropped when a block in it changes (`forget_section`).
+static SECTIONS: Mutex<std::collections::BTreeMap<(String, i32, i32, i32), Value>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// Horizon changed the section (x, y, z) of `dimension`, or, without a y, unloaded its chunk.
+fn forget_section(dimension: &str, x: i32, y: Option<i32>, z: i32) {
+    let Ok(mut sections) = SECTIONS.lock() else { return };
+    match y {
+        Some(y) => {
+            sections.remove(&(dimension.to_owned(), x, z, y));
+        }
+        None => {
+            let (first, last) = ((dimension.to_owned(), x, z, i32::MIN), (dimension.to_owned(), x, z, i32::MAX));
+            let gone: Vec<_> = sections.range(first..=last).map(|(key, _)| key.clone()).collect();
+            for key in gone {
+                sections.remove(&key);
+            }
+        }
+    }
+}
+
 /// A 16x16x16 section of the world (section coordinates `at`): a palette of state names and 4096
-/// indices into it, x fastest, then z, then y. An unloaded block reads as air (null).
+/// indices into it, x fastest, then z, then y, each a character from U+0100 on (none when the
+/// palette has one state). An unloaded block reads as air (null).
 fn section(blocks: &mut dyn Blocks, at: &Value) -> Value {
     let Some([sx, sy, sz]) = position(at) else {
         return json!({});
     };
-    if blocks.state([sx * 16, sy * 16, sz * 16]).is_some() {
-        // Horizon's state values: each distinct state named once.
-        let mut seen: std::collections::HashMap<Option<mod_api::BlockState>, usize> = std::collections::HashMap::new();
-        let mut palette: Vec<Option<String>> = Vec::new();
-        let mut data = Vec::with_capacity(4096);
-        for y in 0..16 {
-            for z in 0..16 {
-                for x in 0..16 {
-                    let state = blocks.state([sx * 16 + x, sy * 16 + y, sz * 16 + z]);
-                    let index = match seen.get(&state) {
-                        Some(&i) => i,
-                        None => {
-                            palette.push(state.and_then(|s| blocks.name(s)));
-                            seen.insert(state, palette.len() - 1);
-                            palette.len() - 1
-                        }
-                    };
-                    data.push(index);
-                }
-            }
-        }
-        return json!({ "palette": palette, "data": data });
+    let key = blocks.dimension().map(|d| (d.to_owned(), sx, sz, sy));
+    if let Some(known) = key.as_ref().and_then(|key| SECTIONS.lock().ok()?.get(key).cloned()) {
+        return known;
     }
     let mut palette: Vec<Option<String>> = Vec::new();
-    let mut data = Vec::with_capacity(4096);
+    let mut data = String::with_capacity(8192);
+    // Horizon's state values where it gives them: each distinct state named once.
+    let valued = blocks.state([sx * 16, sy * 16, sz * 16]).is_some();
+    let mut seen: std::collections::HashMap<Option<mod_api::BlockState>, usize> = std::collections::HashMap::new();
+    let mut last = None;
     for y in 0..16 {
         for z in 0..16 {
             for x in 0..16 {
-                let state = blocks.get([sx * 16 + x, sy * 16 + y, sz * 16 + z]);
-                let index = match palette.iter().position(|p| *p == state) {
-                    Some(i) => i,
-                    None => {
+                let pos = [sx * 16 + x, sy * 16 + y, sz * 16 + z];
+                let index = if valued {
+                    let state = blocks.state(pos);
+                    match last {
+                        Some((before, index)) if before == state => index,
+                        _ => {
+                            let index = *seen.entry(state).or_insert_with(|| {
+                                palette.push(state.and_then(|s| blocks.name(s)));
+                                palette.len() - 1
+                            });
+                            last = Some((state, index));
+                            index
+                        }
+                    }
+                } else {
+                    let state = blocks.get(pos);
+                    palette.iter().position(|p| *p == state).unwrap_or_else(|| {
                         palette.push(state);
                         palette.len() - 1
-                    }
+                    })
                 };
-                data.push(index);
+                data.push(char::from_u32(0x100 + index as u32).unwrap_or('\u{100}'));
             }
         }
     }
-    json!({ "palette": palette, "data": data })
+    if palette.len() == 1 {
+        data.clear();
+    }
+    let answer = json!({ "palette": palette, "data": data });
+    if let (Some(key), true, Ok(mut sections)) = (key, valued, SECTIONS.lock()) {
+        // Only a bound: a player's view holds a few thousand.
+        if sections.len() > 4096 {
+            sections.clear();
+        }
+        sections.insert(key, answer.clone());
+    }
+    answer
 }
 
 fn position(value: &Value) -> Option<[i32; 3]> {
@@ -1442,6 +1609,7 @@ fn player_json(host: &dyn ServerHost, player: PlayerRef) -> Value {
         "pos": player.entity().position(host),
         "sneaking": player.entity().is_shift_key_down(host).unwrap_or(false),
         "creative": player.is_creative(host).unwrap_or(false),
+        "spectator": player.is_spectator(host).unwrap_or(false),
         "selected": player.selected_slot(host),
         "look": player.entity().rotation(host),
         "health": mod_api::LivingRef::new(player.entity()).health(host),
@@ -1519,6 +1687,20 @@ fn queue_inventory_writes(answer: &Value) {
             let Some(slot) = change[0].as_u64() else { continue };
             writes.push((uuid.clone(), slot as u32, change[1].as_str().map(str::to_owned)));
         }
+    }
+}
+
+/// Leaves out of a late `answer` the changes to inventory slots that hold something else by now
+/// than when `request` was sent (the player moved the item): the mods get the inventory anew.
+fn keep_unmoved(host: &mut dyn ServerHost, request: &Value, answer: &mut Value) {
+    let Some(changed) = answer["inventories"].as_object_mut() else { return };
+    for (uuid, changes) in changed {
+        let sent = request["players"].as_array().into_iter().flatten().find(|p| p["uuid"].as_str() == Some(uuid));
+        let now = online_player(host, uuid).and_then(|player| inventory(host, player, uuid));
+        let (Some(sent), Some((now, _)), Some(changes)) = (sent, now, changes.as_array_mut()) else { continue };
+        let Some(sent) = sent["inventory"].as_array() else { continue };
+        let holds = |slots: &[Value], slot: &Value| slots.iter().find(|s| s[0] == *slot).map(|s| s[1].clone());
+        changes.retain(|change| holds(sent, &change[0]) == now.as_array().and_then(|now| holds(now, &change[0])));
     }
 }
 
@@ -1985,6 +2167,9 @@ struct Clicked;
 /// and settings): its scheduled ticks, random ticks and shape updates run its own code.
 struct Behaving;
 
+/// The blocks `Behaving` is on.
+static TICKING_BLOCKS: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+
 /// A mod's plant, where world generation scatters it: on what its own rule allowed when it was exported.
 struct Rooted {
     on: std::collections::HashSet<mod_api::BlockKey>,
@@ -2052,22 +2237,20 @@ impl BlockPart for Behaving {
         let Some(state) = level.state_string(event.state) else {
             return Flow::Continue;
         };
-        let request = json!({ "op": "block_tick", "pos": [event.pos.x, event.pos.y, event.pos.z], "state": state });
-        match call_level(&mut LevelBlocks(level), request) {
-            Some(_) => Flow::Cancel,
-            None => Flow::Continue,
+        if let Some((pos, fluid, id, delay)) = SCHEDULING.take() {
+            LevelBlocks(level).schedule(pos, fluid, &id, delay);
+            return Flow::Cancel;
         }
+        creatures::block_tick(&event.dimension.key().to_string(), [event.pos.x, event.pos.y, event.pos.z], state, false);
+        Flow::Cancel
     }
 
     fn random_tick(&self, level: &mut dyn mod_api::LevelWriteHost, event: &mut mod_api::RandomTickEvent) -> Flow {
         let Some(state) = level.state_string(event.state) else {
             return Flow::Continue;
         };
-        let request = json!({ "op": "random_tick", "pos": [event.pos.x, event.pos.y, event.pos.z], "state": state });
-        match call_level(&mut LevelBlocks(level), request) {
-            Some(_) => Flow::Cancel,
-            None => Flow::Continue,
-        }
+        creatures::block_tick(&event.dimension.key().to_string(), [event.pos.x, event.pos.y, event.pos.z], state, true);
+        Flow::Cancel
     }
 
     /// A neighbour changed: the block's own `neighborChanged` runs (a waystone's half, a mod's
@@ -2976,6 +3159,14 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
+    fn get_arm_pose(&self, host: &dyn ClientHost, event: &mut mod_api::GetArmPoseEvent<'_>) -> Option<mod_api::ArmPose> {
+        items::pose(host, event)
+    }
+
+    fn arm_pose_transform(&self, host: &dyn ClientHost, event: &mut mod_api::ArmPoseTransformEvent<'_>) {
+        items::turn(host, event);
+    }
+
     fn ingredient(&self, _context: &dyn mod_api::DataLoadContext, event: &mut mod_api::IngredientEvent<'_>) {
         if let Some(items) = recipes::items(event.kind, event.data) {
             event.items.extend(items.iter().cloned());
@@ -2991,6 +3182,7 @@ impl Hooks for Mod {
             IDLE_CHECK.store(now_s(), Ordering::Relaxed);
             stop_idle_helpers();
         }
+        mods_folder::server_tick(host);
         creatures::server_tick(host);
         portals::server_tick(host);
         crafting::server_tick(host);
@@ -3008,7 +3200,8 @@ impl Hooks for Mod {
         for (pos, name, flags) in writes {
             ServerBlocks(host, "minecraft:overworld").set(pos, &name, flags);
         }
-        if PENDING.swap(false, Ordering::Relaxed) {
+        // A tick still in Java tells of it with its answer.
+        if !creatures::ahead() && PENDING.swap(false, Ordering::Relaxed) {
             call(host, json!({ "op": "tick" }));
         } else {
             // What waits for its chunk (world generation's entities and block data).
@@ -3027,7 +3220,24 @@ impl Hooks for Mod {
         }
     }
 
-    fn entity_join_level(&self, _host: &mut dyn ServerHost, event: &mut mod_api::EntityJoinLevelEvent<'_>) -> Flow {
+    fn register_commands(&self, _: &mut dyn ServerHost, event: &mut mod_api::RegisterCommandsEvent<'_>) {
+        event.commands.extend(mods_folder::COMMANDS.map(mod_api::Command::new));
+    }
+
+    fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut mod_api::RunModCommandEvent<'_>) -> Flow {
+        mods_folder::command(host, event)
+    }
+
+    fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerLoggedInEvent) {
+        if let Some(player) = online_player(host, &uuid_string(event.player)) {
+            kinds::mark(host, player.entity(), "minecraft:player");
+        }
+    }
+
+    fn entity_join_level(&self, host: &mut dyn ServerHost, event: &mut mod_api::EntityJoinLevelEvent<'_>) -> Flow {
+        if let Some(entity) = host.entity(event.entity) {
+            kinds::mark(host, entity, event.kind);
+        }
         creatures::joined(event.dimension, event.entity, event.kind, event.loaded_from_disk);
         Flow::Continue
     }
@@ -3040,7 +3250,12 @@ impl Hooks for Mod {
         creatures::chunk_unloaded(event.dimension, event.chunk);
     }
 
+    fn living_equipment_change(&self, host: &mut dyn ServerHost, event: &mut mod_api::LivingEquipmentChangeEvent<'_>) {
+        worn::changed(event.entity as u32, event.slot, event.to.map(|stack| stack.item().id(host).to_string()));
+    }
+
     fn entity_leave_level(&self, _host: &mut dyn ServerHost, event: &mut mod_api::EntityLeaveLevelEvent<'_>) {
+        worn::left(event.entity as u32);
         if creatures::is_creature(event.kind) {
             creatures::left(event.entity);
         }
@@ -3108,7 +3323,10 @@ impl Hooks for Mod {
         send_input();
         keys::client_tick(host);
         mods_folder::leave_out_refused();
+        mods_folder::client_tick(host);
+        browser::client_tick(host);
         drawn::client_tick(host);
+        worn::client_tick(host);
         hud::client_tick(host);
         match SCREEN_WANTED.swap(0, Ordering::Relaxed) {
             SCREEN_OPEN => {
@@ -3130,6 +3348,12 @@ impl Hooks for Mod {
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+        if event.screen.id == "paused" {
+            browser::draw_pause(&mut *event.draw, event.screen.mouse);
+        }
+        if browser::open(host) {
+            return browser::draw(host, &mut *event.draw, event.screen.mouse);
+        }
         if host.mod_screen() != Some(SCREEN) {
             return;
         }
@@ -3178,34 +3402,58 @@ impl Hooks for Mod {
 
     fn screen_mouse_button_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
         let [x, y] = event.screen.mouse;
+        if event.screen.id == "paused" {
+            return browser::pressed_pause([x, y], event.button);
+        }
+        if browser::open(host) {
+            return browser::pressed(host, [x, y], event.button, event.modifiers);
+        }
         input(host, json!({ "input": "press", "x": x, "y": y, "button": button(event.button), "mods": modifiers(&json!(event.modifiers)) }))
     }
 
     fn screen_mouse_button_released_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseButtonReleasedPreEvent<'_>) -> Flow {
         let [x, y] = event.screen.mouse;
+        if browser::open(host) {
+            return browser::released(event.button);
+        }
         input(host, json!({ "input": "release", "x": x, "y": y, "button": button(event.button), "mods": modifiers(&json!(event.modifiers)) }))
     }
 
     fn screen_mouse_dragged_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
         let [x, y] = event.screen.mouse;
+        if browser::open(host) {
+            return browser::dragged(host, [x, y], event.button);
+        }
         input(host, json!({ "input": "drag", "x": x, "y": y, "button": button(event.button), "mods": modifiers(&json!(event.modifiers)),
             "dx": event.delta[0], "dy": event.delta[1] }))
     }
 
     fn screen_mouse_scrolled_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
         let [x, y] = event.screen.mouse;
+        if browser::open(host) {
+            return browser::scrolled(event.scroll[1] as f32);
+        }
         input(host, json!({ "input": "scroll", "x": x, "y": y, "dx": event.scroll[0], "dy": event.scroll[1], "mods": modifiers(&json!(event.modifiers)) }))
     }
 
     fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
+        if browser::open(host) {
+            return browser::key(host, event.key, event.modifiers);
+        }
         input(host, json!({ "input": "key", "name": event.key, "mods": modifiers(&json!(event.modifiers)) }))
     }
 
     fn screen_key_released_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyReleasedPreEvent<'_>) -> Flow {
+        if browser::open(host) {
+            return Flow::Continue;
+        }
         input(host, json!({ "input": "key_release", "name": event.key, "mods": modifiers(&json!(event.modifiers)) }))
     }
 
     fn screen_char_typed_pre(&self, host: &dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
+        if browser::open(host) {
+            return browser::typed(host, event.c);
+        }
         input(host, json!({ "input": "char", "codepoint": event.c as u32, "mods": modifiers(&json!(event.modifiers)) }))
     }
 
@@ -3223,6 +3471,18 @@ impl Hooks for Mod {
     /// Items whose model the mods' own code decides: drawn as the Java side resolves them (see `items`).
     fn register_model_loaders(&self, _: &RegistrationContext, event: &mut mod_api::RegisterModelLoadersEvent<'_>) {
         event.loaders.push(baked::LOADER.into());
+    }
+
+    /// The mods' fluids that are Horizon's own: how each looks.
+    fn register_fluid_models(&self, _: &RegistrationContext, event: &mut mod_api::RegisterFluidModelsEvent<'_>) {
+        let config: Value = serde_json::from_str(&CONFIG).unwrap_or_default();
+        for fluid in config["fluids"].as_array().into_iter().flatten() {
+            let text = |key: &str| fluid[key].as_str().map(str::to_owned);
+            let mut model = mod_api::FluidModel::default();
+            model.fluid = text("fluid").unwrap_or_default();
+            (model.still, model.flowing) = (text("still"), text("flowing"));
+            event.models.push(model);
+        }
     }
 
     fn bake_model_loader(&self, _: &RegistrationContext, event: &mut mod_api::BakeModelLoaderEvent<'_>) {
@@ -3341,6 +3601,7 @@ impl Hooks for Mod {
                 c.set_forced(host, false);
             }
         }
+        creatures::settle(host);
         call(host, json!({ "op": "save" }));
     }
 
@@ -3454,6 +3715,7 @@ impl Hooks for Mod {
 
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         mods_folder::prepare_if_changed();
+        items::register_pose(r);
         let config: Value = match serde_json::from_str(&CONFIG) {
             Ok(config) => config,
             Err(e) => {
@@ -3477,6 +3739,9 @@ impl Hooks for Mod {
             r.block_part(key, Clicked);
             used += 1;
         }
+        let _ = TICKING_BLOCKS.set(
+            config["own_behaviour"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        );
         let mut behaving = 0;
         for block in config["own_behaviour"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let key = r.block_key(block);

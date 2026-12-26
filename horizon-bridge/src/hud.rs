@@ -35,6 +35,9 @@ pub(super) fn now() -> Value {
 /// The mods' drawing from their tick's answer, if they drew.
 pub(super) fn learn(answer: &Value) {
     if let (Some(ops), Ok(mut drawn)) = (answer["hud"].as_array(), DRAWN.lock()) {
+        if *super::creatures::DEBUG {
+            let _ = std::fs::write("copperbrew/hud.json", answer["hud"].to_string());
+        }
         drawn.clone_from(ops);
     }
 }

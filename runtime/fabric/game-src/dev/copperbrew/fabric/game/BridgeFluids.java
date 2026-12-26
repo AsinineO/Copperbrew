@@ -10,7 +10,9 @@ import net.minecraft.world.level.material.FluidState;
  * The mods' fluids in the world. Horizon draws only water and lava itself, so each state of a mod's
  * fluid block gets a model: a block as high as the fluid stands there, with its pictures and colour.
  *
- * <p>shortcut: flat, with no slope towards a lower neighbour; draw them live if a mod's rivers must look right.
+ * One that flows and gives no light is Horizon's to run and draw instead ({@link #flows}).
+ *
+ * <p>shortcut: one that glows is flat, with no slope towards a lower neighbour; until Horizon's fluids can give light.
  */
 final class BridgeFluids {
     private static Object models; // a FluidStateModelSet
@@ -80,5 +82,42 @@ final class BridgeFluids {
             face.add(one);
         }
         return face;
+    }
+
+    /** How Horizon runs and draws a mod's fluid as one of its own; null for one that does not flow as water does. */
+    static JsonObject flows(FluidState state) {
+        if (!(state.getType() instanceof net.minecraft.world.level.material.FlowingFluid fluid)) {
+            return null;
+        }
+        Look look = look(state);
+        JsonObject world = new JsonObject();
+        world.addProperty("bucket", false);
+        world.addProperty("drop_off", 1);
+        world.addProperty("slope_find_distance", 4);
+        world.addProperty("tick_delay", 5);
+        try {
+            world.addProperty("tick_delay", Math.max(1, fluid.getTickDelay(null)));
+        } catch (RuntimeException e) {
+            // It asks the level: water's.
+        }
+        // Protected both, and renamed in older versions: told apart by what water answers, 4 and 1.
+        for (var method : net.minecraft.world.level.material.FlowingFluid.class.getDeclaredMethods()) {
+            if (method.getReturnType() == int.class && java.util.Arrays.equals(method.getParameterTypes(), new Class<?>[] {net.minecraft.world.level.LevelReader.class})) {
+                try {
+                    method.setAccessible(true);
+                    boolean slope = (int) method.invoke(net.minecraft.world.level.material.Fluids.WATER, new Object[] {null}) == 4;
+                    int own = (int) method.invoke(fluid, new Object[] {null});
+                    world.addProperty(slope ? "slope_find_distance" : "drop_off", Math.max(1, Math.min(slope ? 4 : 7, own)));
+                } catch (ReflectiveOperationException | RuntimeException e) {
+                    // Water's.
+                }
+            }
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("still", look.still().toString());
+        out.addProperty("flowing", look.flowing().toString());
+        out.addProperty("tint", look.tint() & 0xFFFFFFFFL);
+        out.add("world", world);
+        return out;
     }
 }

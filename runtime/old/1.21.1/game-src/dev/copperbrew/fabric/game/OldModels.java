@@ -30,6 +30,22 @@ final class OldModels {
         return any(type) instanceof LivingEntityRenderer<?, ?> living && root(living.getModel()) != null ? living : null;
     }
 
+    /** A standing player's arms (right x, y, z, left x, y, z) with what the hands hold. */
+    static float[] turned(net.minecraft.client.player.LocalPlayer player) throws ReflectiveOperationException {
+        var renderer = (net.minecraft.client.renderer.entity.player.PlayerRenderer) Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(player);
+        for (var method : net.minecraft.client.renderer.entity.player.PlayerRenderer.class.getDeclaredMethods()) {
+            // setModelProperties, the only one of its shape: what each hand's item does to the arms.
+            if (java.util.Arrays.equals(method.getParameterTypes(), new Class<?>[] {net.minecraft.client.player.AbstractClientPlayer.class})
+                    && method.getReturnType() == void.class) {
+                method.setAccessible(true);
+                method.invoke(renderer, player);
+            }
+        }
+        var model = renderer.getModel();
+        model.setupAnim(player, 0, 0, 0, 0, 0);
+        return new float[] {model.rightArm.xRot, model.rightArm.yRot, model.rightArm.zRot, model.leftArm.xRot, model.leftArm.yRot, model.leftArm.zRot};
+    }
+
     /** The renderer the client made for an entity type. */
     static Object any(EntityType<?> type) {
         try {

@@ -103,6 +103,7 @@ final class Creatures {
             BODIES.remove(uuid);
         }
         List<Entity> ticking = new ArrayList<>();
+        Lights.BOXES.learn(request);
         for (JsonElement e : list(request, "creatures")) {
             JsonObject c = e.getAsJsonObject();
             UUID uuid = UUID.fromString(c.get("uuid").getAsString());

@@ -355,6 +355,46 @@ public final class BridgeModels {
     }
 
     /**
+     * How a player's arms turn (right x, y, z, left x, y, z) while standing with {@code stack} in a hand,
+     * by the renderer with the mods' changes to it; null where any other item gives the same.
+     */
+    static JsonArray arms(net.minecraft.world.item.ItemStack stack, boolean off) {
+        var player = net.minecraft.client.Minecraft.getInstance().player;
+        if (player == null || stack.isEmpty()) {
+            return null;
+        }
+        var hand = off ? net.minecraft.world.InteractionHand.OFF_HAND : net.minecraft.world.InteractionHand.MAIN_HAND;
+        var before = player.getItemInHand(hand);
+        try {
+            player.setItemInHand(hand, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STICK));
+            float[] plain = turned(player);
+            player.setItemInHand(hand, stack);
+            float[] own = turned(player);
+            JsonArray arms = new JsonArray();
+            boolean same = true;
+            for (int i = 0; i < own.length; i++) {
+                same &= Math.abs(own[i] - plain[i]) < 0.001f;
+                arms.add(own[i]);
+            }
+            return same ? null : arms;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        } finally {
+            player.setItemInHand(hand, before);
+        }
+    }
+
+    private static float[] turned(net.minecraft.client.player.LocalPlayer player) throws ReflectiveOperationException {
+        var renderer = (net.minecraft.client.renderer.entity.player.AvatarRenderer<net.minecraft.client.player.AbstractClientPlayer>) (Object)
+                net.minecraft.client.Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(player);
+        var state = renderer.createRenderState(player, 1.0f);
+        state.ageInTicks = 0; // the arms' slow sway
+        var model = renderer.getModel();
+        model.setupAnim(state);
+        return new float[] {model.rightArm.xRot, model.rightArm.yRot, model.rightArm.zRot, model.leftArm.xRot, model.leftArm.yRot, model.leftArm.zRot};
+    }
+
+    /**
      * The twin's model posed by its own renderer for this tick: {@code pose} holds, for each part in
      * the model's order, x, y, z, its three turns, its three scales and 1 or 0 for visible;
      * {@code texture} its texture now, {@code body} the way its body faces. One whose renderer has no

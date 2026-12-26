@@ -448,6 +448,7 @@ public final class Client {
         mine.renderYawOffset = mine.prevRenderYawOffset = real.renderYawOffset;
         mine.motionX = mine.motionY = mine.motionZ = 0;
         mine.inventory.currentItem = real.inventory.currentItem;
+        minecraft.playerController.setGameType(real.capabilities.isCreativeMode ? net.minecraft.world.WorldSettings.GameType.CREATIVE : net.minecraft.world.WorldSettings.GameType.SURVIVAL);
         mine.capabilities.isCreativeMode = real.capabilities.isCreativeMode;
         mine.setHealth(Math.max(1, real.getHealth())); // dying is Horizon's to show
         mine.experienceLevel = real.experienceLevel;
@@ -632,12 +633,18 @@ public final class Client {
         }
     }
 
+    private static final Set<RenderGameOverlayEvent.ElementType> SURVIVAL = java.util.EnumSet.of(RenderGameOverlayEvent.ElementType.HEALTH, RenderGameOverlayEvent.ElementType.ARMOR, RenderGameOverlayEvent.ElementType.FOOD,
+            RenderGameOverlayEvent.ElementType.HEALTHMOUNT, RenderGameOverlayEvent.ElementType.AIR, RenderGameOverlayEvent.ElementType.EXPERIENCE);
+
     /** What the mods draw over the game, without Minecraft's own part. */
     private static JsonArray hud(int width, int height) {
         size(width, height);
         RenderGameOverlayEvent parent = new RenderGameOverlayEvent(1, scaled(), 0, 0);
         return Drawing.screen(width, height, () -> {
             for (RenderGameOverlayEvent.ElementType part : RenderGameOverlayEvent.ElementType.values()) {
+                if (!minecraft.playerController.shouldDrawHUD() && SURVIVAL.contains(part)) {
+                    continue; // Minecraft's own HUD asks no mod about these in creative
+                }
                 if (part == RenderGameOverlayEvent.ElementType.TEXT) {
                     ArrayList<String> left = new ArrayList<>();
                     ArrayList<String> right = new ArrayList<>();

@@ -119,8 +119,6 @@ final class Ops {
                     world.broken(pos, state, player);
                 }
             }
-            case "block_tick" -> state.getBlock().updateTick(world, pos, state, RANDOM);
-            case "random_tick" -> state.getBlock().randomTick(world, pos, state, RANDOM);
             case "shape" -> {
                 world.pretend(pos(request.getAsJsonArray("neighbour_pos")), Names.state(request.get("neighbour").getAsString()));
                 done.addProperty("state", Names.of(world.actual(pos, state)));
@@ -257,6 +255,27 @@ final class Ops {
     }
 
     /** A server tick of one dimension: its creatures, block entities and players, and the client's tick after it. */
+    /** The mods' blocks whose scheduled or random tick came, where the block still stands. */
+    private static void blockTicks(JsonObject request, BridgeWorld world) {
+        for (JsonElement e : list(request, "block_ticks")) {
+            JsonObject tick = e.getAsJsonObject();
+            try {
+                BlockPos pos = pos(tick.getAsJsonArray("pos"));
+                IBlockState state = world.getBlockState(pos);
+                if (state.getBlock() != Names.state(tick.get("state").getAsString()).getBlock()) {
+                    continue;
+                }
+                if (tick.get("random").getAsBoolean()) {
+                    state.getBlock().randomTick(world, pos, state, RANDOM);
+                } else {
+                    state.getBlock().updateTick(world, pos, state, RANDOM);
+                }
+            } catch (RuntimeException | LinkageError failed) {
+                Bridge.problem(failed);
+            }
+        }
+    }
+
     private static void creatures(JsonObject request, JsonObject done, BridgeWorld world) {
         long started = System.nanoTime();
         List<BridgePlayer> players = new ArrayList<>();
@@ -278,6 +297,7 @@ final class Ops {
                 FMLCommonHandler.instance().onPreServerTick();
             }
             FMLCommonHandler.instance().onPreWorldTick(world);
+            blockTicks(request, world);
             Creatures.tick(world, request, done);
             Neighbours.tick(world);
             List<BlockPos> made = new ArrayList<>();
@@ -290,6 +310,10 @@ final class Ops {
             FMLCommonHandler.instance().onPostWorldTick(world);
             BridgeServer.settle();
             Client.tick(world, request, done, players);
+            if (request.has("server_end") && request.get("server_end").getAsBoolean()) {
+                FMLCommonHandler.instance().onPostServerTick();
+                BridgeServer.current.tickCounter++;
+            }
             done.add("entities", Neighbours.changes());
         } finally {
             Neighbours.clear();
@@ -350,9 +374,10 @@ final class Ops {
         JsonObject q = Bridge.question(world, "section");
         q.add("at", Bridge.array(x, y, z));
         JsonObject answer = Bridge.ask(q);
-        if (!(answer.get("palette") instanceof JsonArray palette) || !(answer.get("data") instanceof JsonArray data) || data.size() != 4096) {
+        if (!(answer.get("palette") instanceof JsonArray palette) || answer.get("data").getAsString().length() != 4096 && palette.size() != 1) {
             return null;
         }
+        String data = answer.get("data").getAsString();
         IBlockState[] states = new IBlockState[palette.size()];
         boolean empty = true;
         if (Generation.writes != null && palette.size() == 1 && palette.get(0).isJsonNull()) {
@@ -363,7 +388,7 @@ final class Ops {
             empty &= states[i].getBlock() == Blocks.AIR;
         }
         for (int i = 0; i < 4096 && !empty; i++) {
-            IBlockState state = states[data.get(i).getAsInt()];
+            IBlockState state = states[data.isEmpty() ? 0 : data.charAt(i) - 0x100];
             if (state.getBlock() != Blocks.AIR) {
                 section.set(i & 15, i >> 8, i >> 4 & 15, state);
             }
@@ -398,17 +423,8 @@ final class Ops {
         return ok != null && ok.getAsBoolean();
     }
 
-    /** The block and sky light there, or full daylight where Horizon cannot say. */
     static int[] light(BridgeWorld world, BlockPos pos) {
-        if (!Bridge.alone()) {
-            JsonObject q = Bridge.question(world, "light");
-            q.add("pos", array(pos));
-            JsonObject a = Bridge.ask(q);
-            if (a.has("block") && !a.get("block").isJsonNull()) {
-                return new int[] {a.get("block").getAsInt(), a.get("sky").getAsInt()};
-            }
-        }
-        return new int[] {0, 15};
+        return Lights.at(world, pos.getX(), pos.getY(), pos.getZ());
     }
 
     /** The first free height of a chunk's columns, x fastest; null where Horizon cannot say. */

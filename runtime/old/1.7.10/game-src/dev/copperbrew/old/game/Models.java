@@ -34,6 +34,7 @@ final class Models {
     Models(Export export) {
         this.export = export;
         sprites = new Sprites(export);
+        Made.export = export;
     }
 
     JsonObject describe() {
@@ -124,7 +125,7 @@ final class Models {
             } catch (RuntimeException | LinkageError e) {
                 export.warn("the picture of " + Names.name(block) + "/" + meta, e);
             }
-            out.addProperty(Names.META + "=" + meta, model(faces, particle, block.renderAsNormalBlock(), new JsonObject()));
+            out.addProperty(Names.meta(block) + "=" + meta, model(faces, particle, block.renderAsNormalBlock(), new JsonObject()));
         }
         if (told.size() > 0) {
             tints.add(Names.name(block), told);

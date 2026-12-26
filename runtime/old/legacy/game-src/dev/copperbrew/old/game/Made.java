@@ -14,6 +14,8 @@ final class Made {
     /** The largest one sent, in pixels: Horizon has 4 MB for all of them. */
     private static final int MOST = 256 * 256;
     private static final long AGAIN = 1_000_000_000L;
+    /** While the mods' models are exported: such a picture is then a file of its own, for the models that show it. */
+    static Export export;
     private static final Map<Integer, Made> KNOWN = new HashMap<>();
 
     private long looked;
@@ -43,6 +45,16 @@ final class Made {
         int shows = Arrays.hashCode(rgba);
         if (made.name == null || shows != made.shows || !Arrays.equals(size, made.size)) {
             made.shows = shows;
+            if (export != null) {
+                String path = "block/copperbrew/" + Pictures.VERSION + "/made/" + Integer.toHexString(shows) + "_" + size[0] + "_" + size[1];
+                java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(size[0], size[1], java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                for (int i = 0; i < size[0] * size[1]; i++) {
+                    image.setRGB(i % size[0], i / size[0], (rgba[i * 4 + 3] & 255) << 24 | (rgba[i * 4] & 255) << 16 | (rgba[i * 4 + 1] & 255) << 8 | rgba[i * 4 + 2] & 255);
+                }
+                export.file("assets/" + Export.namespace() + "/textures/" + path + ".png", Sprites.png(image));
+                made.size = size;
+                return made.name = Export.namespace() + ":" + path;
+            }
             made.name = "copperbrew_bridge:made/" + Pictures.VERSION + "/" + id;
             JsonObject m = Bridge.tell("picture");
             m.addProperty("name", made.name);

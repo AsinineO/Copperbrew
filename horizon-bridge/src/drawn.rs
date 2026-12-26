@@ -47,17 +47,21 @@ fn three(v: &Value) -> [f32; 3] {
     [f(&v[0]), f(&v[1]), f(&v[2])]
 }
 
+pub(super) fn quads(op: &Value) -> Option<Op> {
+    Some(Op::Quads {
+        sprite: op["sprite"].as_str()?.to_owned(),
+        tint: op["tint"].as_u64().unwrap_or(0xFF_FFFF) as u32,
+        // The numbers' bytes (Java's `Faces.pack`), or for a screen the numbers.
+        v: match &op["v"] {
+            Value::String(bytes) => super::dimensions::base64(bytes).chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
+            numbers => numbers.as_array()?.iter().map(f).collect(),
+        },
+    })
+}
+
 fn parse(host: &dyn ServerHost, op: &Value) -> Option<Op> {
     match op["t"].as_str()? {
-        "quads" => Some(Op::Quads {
-            sprite: op["sprite"].as_str()?.to_owned(),
-            tint: op["tint"].as_u64().unwrap_or(0xFF_FFFF) as u32,
-            // The numbers' bytes (Java's `Faces.pack`), or for a screen the numbers.
-            v: match &op["v"] {
-                Value::String(bytes) => super::dimensions::base64(bytes).chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
-                numbers => numbers.as_array()?.iter().map(f).collect(),
-            },
-        }),
+        "quads" => quads(op),
         "item" => {
             let item = op["item"].as_str()?;
             // The whole stack when its data reads (its model may depend on it), else the plain item.
@@ -177,7 +181,10 @@ pub(super) fn learn_worn(host: &dyn ServerHost, answer: &Value) {
 struct Worn;
 
 impl mod_api::EntityRenderLayer for Worn {
-    fn submit(&self, entity: &mod_api::EntityRenderState, _: Option<&mod_api::PosedParts>, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
+    fn submit(&self, entity: &mod_api::EntityRenderState, parts: Option<&mod_api::PosedParts>, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
+        if let Some(parts) = parts {
+            super::worn::submit(entity.id, parts, draw);
+        }
         let Ok(worn) = WORN.lock() else { return Ok(()) };
         for (body, drawing) in worn.as_ref().and_then(|w| w.get(&entity.id)).into_iter().flat_map(HashMap::values) {
             draw.push();

@@ -36,6 +36,11 @@ final class Names {
     private static final Fixer FIXER = new Fixer(99);
     static final String META = "meta";
 
+    /** The property its number is Horizon's by. */
+    static String meta(Block block) {
+        return Fluids.horizons(block) ? "level" : META;
+    }
+
     private Names() {
     }
 
@@ -104,7 +109,7 @@ final class Names {
                         now.getAsJsonObject("properties").entrySet().forEach(e -> properties.put(e.getKey(), e.getValue().getAsString()));
                     }
                 } else {
-                    properties.put(META, String.valueOf(meta));
+                    properties.put(meta(block), String.valueOf(meta));
                 }
                 String text = text(name, properties);
                 STATES.put(state, text);

@@ -742,6 +742,7 @@ public final class HorizonExport {
         root.add("block_properties", properties);
         root.add("block_tints", blockTints());
         root.add("plant_grounds", plantGrounds());
+        root.add("plants_asking", plantsAsking);
         root.add("keys", BridgeKeys.describe(warnings));
         // The loader's shared tags and the mods' own ingredient kinds, which Horizon has no loader for.
         try {
@@ -816,6 +817,10 @@ public final class HorizonExport {
         decl.addProperty("id", id.toString());
         decl.addProperty("template", BuiltInRegistries.BLOCK.getKey(template).toString());
         decl.addProperty("java_class", block.getClass().getName());
+        JsonObject fluid = props.size() == 1 && def.getLightEmission() == 0 && fluidDrawn(def) ? BridgeFluids.flows(def.getFluidState()) : null;
+        if (fluid != null) {
+            decl.add("fluid", fluid);
+        }
         // Whether Horizon's template block behaves exactly as this block does (same class, same
         // settings): then its ticks and shape updates stay in Horizon; else they run in Copperbrew.
         decl.addProperty("java_own_behaviour", !sameBehaviour(block, template));
@@ -830,7 +835,7 @@ public final class HorizonExport {
             JsonObject ds = new JsonObject();
             for (Property<?> p : props) {
                 ds.addProperty(p.getName(), valueName(def, p));
-                if (template != Blocks.STONE && MINECRAFTS.contains(p)) {
+                if (template != Blocks.STONE && template != Blocks.DANDELION && MINECRAFTS.contains(p)) {
                     continue; // the template has it (but not one that a mod added to Minecraft's own block)
                 }
                 JsonObject one = new JsonObject();
@@ -1005,8 +1010,15 @@ public final class HorizonExport {
             }
         }
         // A plant of a class of its own: any plant that asks what it stands on will do.
-        return block instanceof net.minecraft.world.level.block.VegetationBlock && props.isEmpty() ? Blocks.DANDELION : Blocks.STONE;
+        JsonArray on = props.stream().anyMatch(p -> p.getName().equals("half")) ? null
+                : plantGrounds().getAsJsonArray(BuiltInRegistries.BLOCK.getKey(block).toString());
+        return on != null && (on.size() > 0 || props.isEmpty()) ? Blocks.DANDELION : Blocks.STONE;
     }
+
+    private static final String ASKS = "the plant asks which dimension it is in";
+    private JsonObject plantGrounds;
+    /** The plants whose own rule asks more than the ground: which dimension they stand in. */
+    private final JsonArray plantsAsking = new JsonArray();
 
     /**
      * What each of the mods' plants may stand on, by its own rule, asked about every block: world
@@ -1014,7 +1026,10 @@ public final class HorizonExport {
      * shortcut: blocks of other engines are not known here (the bridge lets those tagged as dirt pass).
      */
     private JsonObject plantGrounds() {
-        JsonObject all = new JsonObject();
+        if (plantGrounds != null) {
+            return plantGrounds;
+        }
+        JsonObject all = plantGrounds = new JsonObject();
         BlockPos at = new BlockPos(0, 64, 0);
         java.lang.reflect.Method may = null;
         for (var method : net.minecraft.world.level.block.VegetationBlock.class.getDeclaredMethods()) {
@@ -1025,13 +1040,16 @@ public final class HorizonExport {
             }
         }
         BlockState[] ground = new BlockState[1];
-        var world = (net.minecraft.world.level.LevelReader) java.lang.reflect.Proxy.newProxyInstance(
-                HorizonExport.class.getClassLoader(), new Class<?>[] {net.minecraft.world.level.LevelReader.class}, (self, method, given) -> {
+        var world = (net.minecraft.world.level.WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(
+                HorizonExport.class.getClassLoader(), new Class<?>[] {net.minecraft.world.level.WorldGenLevel.class}, (self, method, given) -> {
                     if (method.getReturnType() == BlockState.class) {
                         return given[0].equals(at.below()) ? ground[0] : Blocks.AIR.defaultBlockState();
                     }
                     if (method.getReturnType() == net.minecraft.world.level.material.FluidState.class) {
                         return (given[0].equals(at.below()) ? ground[0] : Blocks.AIR.defaultBlockState()).getFluidState();
+                    }
+                    if (method.getReturnType() == net.minecraft.server.level.ServerLevel.class) {
+                        throw new IllegalStateException(ASKS);
                     }
                     if (method.isDefault()) {
                         return java.lang.reflect.InvocationHandler.invokeDefault(self, method, given);
@@ -1061,6 +1079,17 @@ public final class HorizonExport {
                 }
             }
             all.add(id.toString(), on);
+            for (BlockState state : plant.getStateDefinition().getPossibleStates()) {
+                ground[0] = Blocks.GRASS_BLOCK.defaultBlockState();
+                try {
+                    state.canSurvive(world, at);
+                } catch (Throwable e) {
+                    if (ASKS.equals(e.getMessage())) {
+                        plantsAsking.add(id.toString());
+                        break;
+                    }
+                }
+            }
         }
         return all;
     }
@@ -1213,6 +1242,10 @@ public final class HorizonExport {
         if (item instanceof BlockItem bi) {
             decl.addProperty("block", BuiltInRegistries.BLOCK.getKey(bi.getBlock()).toString());
         }
+        JsonObject worn = Worn.of(item);
+        if (worn != null) {
+            decl.add("java_worn", worn);
+        }
         JsonObject components = componentDiff(id, item.components(), template.components());
         BridgeItems.components(item, components);
         JsonElement stack = components.remove("minecraft:max_stack_size");
@@ -1296,6 +1329,9 @@ public final class HorizonExport {
 
     // ---- creative tabs ----
 
+    /** Each item as the first tab with it has it: some show nothing without the data they have there. */
+    static final Map<net.minecraft.world.item.Item, ItemStack> SHOWN = new HashMap<>();
+
     private JsonObject tab(Identifier id, CreativeModeTab tab) {
         tab.buildContents(new CreativeModeTab.ItemDisplayParameters(
                 net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS, false, bindComponents(warnings)));
@@ -1305,6 +1341,7 @@ public final class HorizonExport {
         for (ItemStack stack : stacks) {
             String item = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
             if (seen.add(item)) {
+                SHOWN.put(stack.getItem(), stack);
                 items.add(item);
             }
         }

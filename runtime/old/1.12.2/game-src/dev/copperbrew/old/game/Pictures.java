@@ -35,6 +35,9 @@ final class Pictures {
         }
     }
 
+    /** The renderer there was: the game's, or a mod's around it. */
+    static RenderItem usual;
+
     /** Made without its constructor, which would set up every item's model again. */
     private static class Items extends RenderItem {
         Items() {
@@ -87,9 +90,11 @@ final class Pictures {
         for (Field f : RenderItem.class.getDeclaredFields()) {
             if (!Modifier.isStatic(f.getModifiers())) {
                 f.setAccessible(true);
-                f.set(items, f.get(minecraft.renderItem));
+                // Asked for: a mod's renderer around the game's (CodeChickenLib's) has an empty one of its own.
+                f.set(items, f.getType() == net.minecraft.client.renderer.ItemModelMesher.class ? minecraft.renderItem.getItemModelMesher() : f.get(minecraft.renderItem));
             }
         }
+        usual = minecraft.renderItem;
         minecraft.renderItem = items;
     }
 
@@ -166,7 +171,7 @@ final class Pictures {
     }
 
     /** A texture's name as Horizon has it: this version's pictures are kept apart from the other versions'. */
-    private static String named(ResourceLocation texture) {
+    static String named(ResourceLocation texture) {
         String path = texture.getPath().toLowerCase(java.util.Locale.ROOT);
         path = path.startsWith("textures/") ? path.substring("textures/".length()) : path;
         path = path.endsWith(".png") ? path.substring(0, path.length() - 4) : path;

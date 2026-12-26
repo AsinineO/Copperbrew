@@ -80,6 +80,9 @@ final class BridgeBakedModels {
             if (namespaces.contains(id.getNamespace()) && self.own(id.withPath("items/" + id.getPath() + ".json"))) {
                 self.guarded("item " + id, () -> {
                     JsonObject baked = self.item(item.getDefaultInstance());
+                    if (baked == null && HorizonExport.SHOWN.containsKey(item)) {
+                        baked = self.item(HorizonExport.SHOWN.get(item));
+                    }
                     if (baked != null) {
                         items.add(id.toString(), baked);
                     }
@@ -120,8 +123,10 @@ final class BridgeBakedModels {
             return known;
         }
         var resource = assets.getResource(file);
-        if (resource.isEmpty()) {
-            return false;
+        if (resource.isEmpty()) { // none in the jars: the mod's code makes it, if anything does
+            boolean made = !file.getNamespace().equals("minecraft");
+            modelsOwn.put(file, made);
+            return made;
         }
         boolean own;
         try (Reader reader = resource.get().openAsReader()) {
@@ -148,8 +153,9 @@ final class BridgeBakedModels {
             if (e.getValue().isJsonPrimitive() && e.getValue().getAsJsonPrimitive().isString()) {
                 String value = e.getValue().getAsString();
                 switch (e.getKey()) {
-                    case "type", "fabric:type", "loader", "property" -> {
-                        if (value.contains(":") && !value.startsWith("minecraft:") && !HORIZON_LOADERS.contains(value)) {
+                    case "type", "fabric:type", "loader", "property", "component" -> {
+                        // Horizon's own special models know vanilla's pictures only (a chest's, a head's).
+                        if (value.equals("minecraft:special") || value.contains(":") && !value.startsWith("minecraft:") && !HORIZON_LOADERS.contains(value)) {
                             return true;
                         }
                     }
@@ -170,7 +176,7 @@ final class BridgeBakedModels {
     }
 
     /** The model loaders Horizon has. {@code neoforge:composite} is also a block state type, which it has not. */
-    private static final Set<String> HORIZON_LOADERS = Set.of("neoforge:obj", "neoforge:empty", "forge:obj", "forge:empty");
+    private static final Set<String> HORIZON_LOADERS = Set.of("neoforge:obj", "neoforge:empty");
 
     // --- blocks ---
 
@@ -294,9 +300,9 @@ final class BridgeBakedModels {
     private record Drawn(net.minecraft.client.resources.model.geometry.ItemQuads quads, int[] tints, org.joml.Matrix4f moved) {
     }
 
-    /** What one layer draws, its special renderer's code included; null if that draws anything but item quads. */
+    /** What one layer draws; what its special renderer's code draws beside item quads goes into {@code ops}. Null if that is no faces. */
     @SuppressWarnings("unchecked")
-    private static List<Drawn> drawn(Object layer) throws ReflectiveOperationException {
+    private static List<Drawn> drawn(Object layer, JsonArray ops) throws ReflectiveOperationException {
         var moved = (org.joml.Matrix4f) layerField("localTransform").get(layer);
         var special = (net.minecraft.client.renderer.special.SpecialModelRenderer<Object>) layerField("specialRenderer").get(layer);
         List<Drawn> out = new ArrayList<>();
@@ -308,7 +314,7 @@ final class BridgeBakedModels {
             }
             return out;
         }
-        boolean[] other = {false};
+        var beside = BridgeBlockRenders.collector(ops);
         var type = net.minecraft.client.renderer.SubmitNodeCollector.class;
         var collector = (net.minecraft.client.renderer.SubmitNodeCollector) java.lang.reflect.Proxy.newProxyInstance(
                 type.getClassLoader(), new Class<?>[] {type}, (proxy, method, args) -> {
@@ -319,7 +325,9 @@ final class BridgeBakedModels {
                         case "submitItem" -> out.add(new Drawn((net.minecraft.client.resources.model.geometry.ItemQuads) args[6],
                                 args[5] == null ? new int[0] : (int[]) args[5],
                                 new org.joml.Matrix4f(((com.mojang.blaze3d.vertex.PoseStack) args[0]).last().pose())));
-                        default -> other[0] = true;
+                        default -> {
+                            return method.invoke(beside, args);
+                        }
                     }
                     return null;
                 });
@@ -327,20 +335,37 @@ final class BridgeBakedModels {
         pose.last().pose().mul(moved);
         special.submit(layerField("argumentForSpecialRendering").get(layer), pose, collector,
                 0xF000F0, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, false, 0);
-        return other[0] ? null : out;
+        for (JsonElement op : ops) {
+            if (!op.getAsJsonObject().get("t").getAsString().equals("quads")) {
+                return null;
+            }
+        }
+        return out;
     }
 
-    /** The item's model if it is a solid one; null for flat sprites and what else is drawn live ({@link BridgeItemModels#layers}). */
+    /** The item's model; a flat one is drawn live ({@link BridgeItemModels#layers}) where its sprites are enough. Null if it is not made of faces. */
     private JsonObject item(ItemStack stack) throws ReflectiveOperationException {
         Faces faces = new Faces();
         JsonArray tints = new JsonArray();
         JsonObject display = new JsonObject();
         Identifier particle = null;
+        boolean special = false;
         Object[] layers = BridgeItemModels.resolve(stack, ItemDisplayContext.GUI);
         for (Object layer : layers) {
-            List<Drawn> all = drawn(layer);
+            JsonArray ops = new JsonArray();
+            List<Drawn> all = drawn(layer, ops);
             if (all == null) {
                 return null;
+            }
+            for (JsonElement one : ops) {
+                JsonObject op = one.getAsJsonObject();
+                int colour = op.get("tint").getAsInt() | 0xFF000000;
+                if (colour != -1) {
+                    tints.add(colour);
+                }
+                faces.add(op.get("sprite").getAsString(), colour == -1 ? -1 : tints.size() - 1, op.getAsJsonArray("v"));
+                particle = Identifier.parse(op.get("sprite").getAsString());
+                special = true;
             }
             for (Drawn drawn : all) {
                 int base = tints.size();
@@ -354,7 +379,7 @@ final class BridgeBakedModels {
                 }
             }
         }
-        if (particle == null || faces.flat()) {
+        if (particle == null) {
             return null;
         }
         boolean blockLight = layerField("usesBlockLight").getBoolean(layers[0]);
@@ -378,6 +403,7 @@ final class BridgeBakedModels {
         JsonObject out = new JsonObject();
         out.addProperty("model", model(faces, particle, true, extra));
         out.add("tints", tints);
+        out.addProperty("flat", !special && faces.flat());
         return out;
     }
 
@@ -437,6 +463,30 @@ final class BridgeBakedModels {
                 face.add(round((net.minecraft.client.model.geom.builders.UVPair.unpackV(uv) - sprite.getV0()) / (sprite.getV1() - sprite.getV0())));
             }
             quads.add(face);
+        }
+
+        /** Faces recorded for Horizon to draw ({@link dev.copperbrew.fabric.game.Faces}): 16 numbers each. */
+        void add(String sprite, int tint, JsonArray v) {
+            String key = keys.computeIfAbsent(Identifier.parse(sprite), name -> {
+                String k = "t" + keys.size();
+                textures.addProperty(k, name.toString());
+                return k;
+            });
+            for (int at = 0; at + 16 <= v.size(); at += 16) {
+                JsonArray face = new JsonArray();
+                face.add(key);
+                face.add((String) null);
+                face.add(tint);
+                face.add(true);
+                for (int i = 0; i < 12; i++) {
+                    face.add(v.get(at + i));
+                }
+                for (int i = 0; i < 4; i++) {
+                    face.add(round(v.get(at + (i < 2 ? 12 : 14)).getAsFloat() / 16));
+                    face.add(round(v.get(at + (i == 0 || i == 3 ? 13 : 15)).getAsFloat() / 16));
+                }
+                quads.add(face);
+            }
         }
 
         /** No thicker than a sprite item (a pixel, and its layers' small offsets). */

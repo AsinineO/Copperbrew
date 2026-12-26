@@ -87,6 +87,10 @@ final class Export {
         file(path, new Gson().toJson(value).getBytes(StandardCharsets.UTF_8));
     }
 
+    boolean has(String path) {
+        return new File(layer, path).exists();
+    }
+
     void file(String path, byte[] data) {
         File out = new File(layer, path);
         out.getParentFile().mkdirs();
@@ -175,7 +179,7 @@ final class Export {
         }
         root.add("item_ids", ids);
         Models models = new Models(this);
-        root.add("baked_models", models.describe());
+        root.add("baked_models", Sides.onClient(models::describe));
         root.add("block_tints", models.tints);
         tags.forEach((path, values) -> {
             JsonObject tag = new JsonObject();
@@ -257,7 +261,14 @@ final class Export {
         out.addProperty("id", id);
         out.addProperty("template", "minecraft:stone");
         out.addProperty("java_class", block.getClass().getName());
-        out.addProperty("java_own_behaviour", true);
+        boolean fluid = properties.size() == 1 && Fluids.horizons(block);
+        if (fluid) {
+            net.minecraftforge.fluids.Fluid of = ((net.minecraftforge.fluids.BlockFluidBase) block).getFluid();
+            var atlas = net.minecraft.client.Minecraft.getMinecraft().getTextureMapBlocks();
+            out.add("fluid", Fluids.told(block, Sprites.name(atlas.getAtlasSprite(of.getStill().toString()), "block"),
+                    Sprites.name(atlas.getAtlasSprite(of.getFlowing().toString()), "block")));
+        }
+        out.addProperty("java_own_behaviour", !fluid); // it flows in Horizon
         out.addProperty("java_block_entity", block.hasTileEntity(usual));
         if (!properties.isEmpty()) {
             JsonObject declared = new JsonObject();
@@ -292,7 +303,7 @@ final class Export {
         if (sounds != null) {
             p.addProperty("sounds", "minecraft:" + sounds);
         }
-        if (!usual.isOpaqueCube()) {
+        if (block.getBlockState().getValidStates().stream().anyMatch(s -> !s.isOpaqueCube())) { // one block may be many (a cable, a machine)
             p.addProperty("occludes", false);
         }
         if (block.getRenderType(usual) != EnumBlockRenderType.MODEL || Client.drawnByState(block)) {
@@ -488,6 +499,12 @@ final class Export {
         }
         out.addProperty("template", "minecraft:" + template);
         out.addProperty("java_class", item.getClass().getName());
+        if (item instanceof ItemArmor armor) {
+            JsonObject worn = Sides.onClient(() -> Worn.of(armor, stack));
+            if (worn != null) {
+                out.add("java_worn", worn);
+            }
+        }
         if (item instanceof ItemBlock own) {
             out.addProperty("block", own.getBlock().getRegistryName().toString());
         }

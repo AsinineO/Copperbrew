@@ -157,7 +157,10 @@ final class Mirrors {
         }
         Render render = all.getEntityRenderObject(host);
         if (render instanceof RendererLivingEntity living) {
+            // What it holds Horizon draws. shortcut: hidden from the mods' layers too, tell them if one draws by it
+            var held = host.getEquipmentInSlot(0);
             try {
+                host.setCurrentItemOrArmor(0, null);
                 if (heard(host, living)) {
                     for (var op : Drawing.world(() -> all.renderEntityWithPosYaw(host, 0, host.yOffset, 0, host.rotationYaw, 1))) {
                         // The body itself Horizon draws. shortcut: known by its picture being the old game's, tell them apart by when they are drawn if a mod's layer uses one
@@ -169,6 +172,8 @@ final class Mirrors {
                 }
             } catch (RuntimeException | LinkageError e) {
                 Bridge.once("drawing what is on " + host.getClass().getName(), e);
+            } finally {
+                host.setCurrentItemOrArmor(0, held);
             }
         }
         return ops;

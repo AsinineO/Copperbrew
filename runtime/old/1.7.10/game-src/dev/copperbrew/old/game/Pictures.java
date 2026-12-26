@@ -207,7 +207,7 @@ public final class Pictures {
     }
 
     /** A texture's name as Horizon has it: this version's pictures are kept apart from the other versions'. */
-    private static String named(ResourceLocation texture) {
+    static String named(ResourceLocation texture) {
         String path = texture.getResourcePath().toLowerCase(java.util.Locale.ROOT);
         path = path.startsWith("textures/") ? path.substring("textures/".length()) : path;
         path = path.endsWith(".png") ? path.substring(0, path.length() - 4) : path;

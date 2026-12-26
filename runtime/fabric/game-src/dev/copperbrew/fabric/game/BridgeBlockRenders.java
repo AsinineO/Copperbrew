@@ -248,7 +248,7 @@ final class BridgeBlockRenders {
     }
 
     /** Records what {@code draw} draws with {@code type}: on the file {@code texture}, or on sprites for null. */
-    private static void faces(JsonArray ops, String texture, RenderType type, java.util.function.Consumer<VertexConsumer> draw) {
+    static void faces(JsonArray ops, String texture, RenderType type, java.util.function.Consumer<VertexConsumer> draw) {
         boolean twoSided = false;
         try {
             twoSided = type != null && !type.pipeline().isCull();
@@ -350,7 +350,7 @@ final class BridgeBlockRenders {
 
     /** The collector the renderers submit to: geometry, models, block models and items are recorded, the rest left out. */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static SubmitNodeCollector collector(JsonArray ops) {
+    static SubmitNodeCollector collector(JsonArray ops) {
         InvocationHandler handler = new InvocationHandler() {
             @Override
             public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {

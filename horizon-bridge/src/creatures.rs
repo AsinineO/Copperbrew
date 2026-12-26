@@ -10,6 +10,7 @@ use super::{call_in, log, uuid_string};
 use mod_api::{EntityRef, ServerHost};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// The creature types with bodies (the mods' living entity types).
@@ -52,6 +53,8 @@ struct State {
     dying: HashSet<u32>,
     /// Bodies Horizon would have ticked this tick.
     ticked: Vec<u32>,
+    /// The mods' blocks whose scheduled or random tick came, in order, per dimension.
+    block_ticks: HashMap<String, Vec<Value>>,
     /// Hits on bodies since the last tick: (entity, damage type, amount, causing entity).
     hurts: Vec<(u32, String, f32, i32)>,
     /// UUIDs of bodies that left the world, per dimension.
@@ -167,6 +170,7 @@ pub(super) fn tick_instead(entity: u32, kind: &str) -> bool {
 
 /// A block changed in Horizon's world (`Level.setBlock`): Copperbrew's copy of its section is stale.
 pub(super) fn block_changed(dimension: &str, pos: [i32; 3]) {
+    super::forget_section(dimension, pos[0] >> 4, Some(pos[1] >> 4), pos[2] >> 4);
     if !any() {
         return;
     }
@@ -178,7 +182,17 @@ pub(super) fn block_changed(dimension: &str, pos: [i32; 3]) {
     });
 }
 
+/// A mod's block ticks (its scheduled tick, or a `random` one): its own code runs with the
+/// dimension's tick in Java, before the creatures, as in Minecraft's order.
+pub(super) fn block_tick(dimension: &str, pos: [i32; 3], state: String, random: bool) {
+    super::TICKED.set(pos);
+    with(|s| {
+        s.block_ticks.entry(dimension.to_owned()).or_default().push(json!({ "pos": pos, "state": state, "random": random }));
+    });
+}
+
 pub(super) fn chunk_unloaded(dimension: &str, chunk: [i32; 2]) {
+    super::forget_section(dimension, chunk[0], None, chunk[1]);
     if !any() {
         return;
     }
@@ -195,14 +209,40 @@ pub(super) fn hurt(entity: u32, damage_type: &str, amount: f32, causing: i32) {
     with(|s| s.hurts.push((entity, damage_type.to_owned(), amount, causing)));
 }
 
-/// Whether a dimension ticked in Java since the server tick began (its first carries the loaders'
+/// How many dimensions ticked in Java since the server tick began (the first carries the loaders'
 /// server tick start, and [`server_tick`] sends the end).
-static TICKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TICKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The end of a server tick, after every level's: the loaders' server tick end.
 pub(super) fn server_tick(host: &mut dyn ServerHost) {
-    if TICKING.swap(false, std::sync::atomic::Ordering::Relaxed) {
+    let dimensions = TICKED.swap(0, Ordering::Relaxed);
+    ALONE.store(dimensions == 1, Ordering::Relaxed);
+    if dimensions > 0 && !ahead() {
         super::call(host, json!({ "op": "server_end" }));
+    }
+}
+
+/// Whether the last server tick ran one dimension in Java: that dimension's next request goes out at
+/// the end of its tick and its answer is collected at the end of the next, so the mods' code
+/// runs beside Horizon's tick instead of holding it up; what it does shows a tick later.
+/// shortcut: with players in several dimensions each waits for Java as before, when a server needs more
+static ALONE: AtomicBool = AtomicBool::new(false);
+static AHEAD: Mutex<Option<(String, super::Sent)>> = Mutex::new(None);
+/// `COPPERBREW_WAIT`: every tick waits for the mods' code, as in Minecraft.
+static WAIT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("COPPERBREW_WAIT").is_some());
+
+/// Whether a tick is still in Java.
+pub(super) fn ahead() -> bool {
+    AHEAD.lock().is_ok_and(|a| a.is_some())
+}
+
+/// Collects the tick still in Java, if any.
+pub(super) fn settle(host: &mut dyn ServerHost) {
+    let Some((dimension, sent)) = AHEAD.lock().ok().and_then(|mut a| a.take()) else { return };
+    let started = std::time::Instant::now();
+    super::ASKED.with(|a| a.borrow_mut().clear());
+    if let Some(answer) = super::collect_all(host, &dimension, sent) {
+        answered(host, &dimension, &answer, std::time::Duration::ZERO, started.elapsed());
     }
 }
 
@@ -210,6 +250,7 @@ pub(super) fn server_tick(host: &mut dyn ServerHost) {
 /// its number only there): the twins of the bodies Horizon would have ticked tick, in one
 /// request, and their bodies follow. What concerns other dimensions waits for theirs.
 pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
+    settle(host);
     let began = std::time::Instant::now();
     let Some((ticked, hurts, gone, changed, unloaded)) = with(|s| {
         let State { bodies, ticked, hurts, .. } = s;
@@ -269,7 +310,8 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
     // A dimension with creatures or players ticks in Java: its creatures, and the loaders' tick
     // events (server, level, player) the mods listen to.
     let online = host.level(dimension).and_then(|level| level.online_players(host)).unwrap_or_default();
-    if online.is_empty() && creatures.is_empty() && gone.is_empty() {
+    let block_ticks = with(|s| s.block_ticks.remove(dimension)).flatten().unwrap_or_default();
+    if online.is_empty() && creatures.is_empty() && gone.is_empty() && block_ticks.is_empty() {
         // Nothing to run: what changed is kept for the dimension's next tick in Java.
         with(|s| {
             s.changed.entry(dimension.to_owned()).or_default().extend(changed);
@@ -280,9 +322,11 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
     }
     let mut made = with(|s| s.made.remove(dimension)).flatten().unwrap_or_default();
     made.extend(super::drawn::take_made());
-    let first = !TICKING.swap(true, std::sync::atomic::Ordering::Relaxed);
+    let first = TICKED.fetch_add(1, Ordering::Relaxed) == 0;
+    let beside = first && ALONE.load(Ordering::Relaxed) && !*WAIT;
     let entities = near(host, dimension, &online);
     let players: Vec<Value> = online.into_iter().map(|p| super::player_json(host, p)).collect();
+    let lights = super::lights(host, LIGHT_WANTED.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default());
     let level = host.level(dimension);
     let request = json!({
         "op": "creatures", "dim": dimension, "players": players,
@@ -290,36 +334,54 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
         "day_time": level.and_then(|l| l.day_time(host)),
         "clock_time": level.and_then(|l| l.clock_time(host)),
         "weather": level.and_then(|l| l.weather(host)).unwrap_or_default(),
-        "creatures": creatures, "hurts": hits, "gone": gone,
+        "block_ticks": block_ticks, "creatures": creatures, "hurts": hits, "gone": gone,
         "changed": changed.into_iter().collect::<Vec<_>>(), "unloaded": unloaded,
         "world_seed": host.level(dimension).and_then(|l| l.seed(host)),
         "entities": entities,
         "server_start": first,
+        "server_end": beside,
         "made_block_entities": made,
+        "lights": lights,
         "keys": super::keys::now(),
         "hud": super::hud::now(),
         "spawn": host.level("minecraft:overworld").and_then(|l| l.respawn_data(host))
             .map(|s| json!({ "dim": "minecraft:overworld", "pos": s.pos, "yaw": s.yaw, "pitch": s.pitch })),
     });
     let prepared = began.elapsed();
+    if beside {
+        if let Ok(mut ahead) = AHEAD.lock() {
+            *ahead = Some((dimension.to_owned(), super::send_all(&request, true)));
+        }
+        return;
+    }
     let started = std::time::Instant::now();
     super::ASKED.with(|a| a.borrow_mut().clear());
     let Some(answer) = call_in(host, dimension, request) else { return };
-    let took = started.elapsed();
-    report(&answer, took);
+    answered(host, dimension, &answer, prepared, started.elapsed());
+}
+
+/// The boxes of light the front ends want told with the next tick.
+static LIGHT_WANTED: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+
+/// What the mods' code did in a tick of `dimension` shows on Horizon's side.
+fn answered(host: &mut dyn ServerHost, dimension: &str, answer: &Value, prepared: std::time::Duration, took: std::time::Duration) {
+    report(answer, took);
     if *DEBUG && took.as_millis() + prepared.as_millis() > *SLOW {
         let asked = super::ASKED.with(|a| a.borrow().iter().map(|(q, (n, t))| format!("{q} {n} in {} ms", t.as_millis())).collect::<Vec<_>>().join(", "));
         log(&format!("debug: slow creature tick: {dimension}: prepared {} ms, called {} ms ({} us in Java), asked: {asked}",
             prepared.as_millis(), took.as_millis(), answer["java_us"]));
     }
-    super::drawn::learn(host, &answer);
-    super::drawn::learn_worn(host, &answer);
-    super::hud::learn(&answer);
+    if let (Some(more), Ok(mut wanted)) = (answer["light_wanted"].as_array(), LIGHT_WANTED.lock()) {
+        wanted.extend(more.iter().cloned());
+    }
+    super::drawn::learn(host, answer);
+    super::drawn::learn_worn(host, answer);
+    super::hud::learn(answer);
     for c in answer["creatures"].as_array().into_iter().flatten() {
         let Some(entity) = c["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
         follow(host, entity, c);
     }
-    apply_entity_changes(host, &answer);
+    apply_entity_changes(host, answer);
 }
 
 /// What the mods' code changed on Horizon's own entities, or removed (see `near`).

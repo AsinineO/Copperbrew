@@ -31,6 +31,42 @@ import net.minecraft.world.level.redstone.Orientation;
 public class BridgeLevel extends ServerLevel {
     private Bridge bridge;
     private Map<BlockPos, BlockEntity> blockEntities;
+
+    /**
+     * The loaders' own level methods that forget what mods remember of a place (Fabric's API caches, NeoForge's
+     * capability caches): Minecraft's chunk calls them as a block entity comes or goes.
+     */
+    private static final java.lang.reflect.Method[] FORGET = java.util.Arrays.stream(net.minecraft.server.level.ServerLevel.class.getMethods())
+            .filter(m -> (m.getName().equals("invalidateCapabilities") || m.getName().equals("fabric_invalidateCache"))
+                    && java.util.Arrays.equals(m.getParameterTypes(), new Class<?>[] {BlockPos.class})).toArray(java.lang.reflect.Method[]::new);
+
+    private final class BlockEntities extends java.util.HashMap<BlockPos, BlockEntity> {
+        @Override
+        public BlockEntity put(BlockPos pos, BlockEntity entity) {
+            BlockEntity old = super.put(pos, entity);
+            forget(pos);
+            return old;
+        }
+
+        @Override
+        public BlockEntity remove(Object pos) {
+            BlockEntity old = super.remove(pos);
+            if (old != null) {
+                forget((BlockPos) pos);
+            }
+            return old;
+        }
+
+        private void forget(BlockPos pos) {
+            for (var method : FORGET) {
+                try {
+                    method.invoke(BridgeLevel.this, pos);
+                } catch (ReflectiveOperationException e) {
+                    System.err.println("Copperbrew: what mods remember of " + pos + " was not forgotten: " + (e.getCause() == null ? e : e.getCause()));
+                }
+            }
+        }
+    }
     private RandomSource random;
     private BridgeChunks chunks;
     private net.minecraft.world.level.storage.PrimaryLevelData data;
@@ -109,7 +145,7 @@ public class BridgeLevel extends ServerLevel {
         } catch (NoSuchFieldException notNeoForge) {
             // Fabric
         }
-        level.blockEntities = new HashMap<>();
+        level.blockEntities = level.new BlockEntities();
         level.savedBlockEntities = new HashMap<>();
         level.blockEntityDimension = new HashMap<>();
         level.horizons = new HashMap<>();
@@ -263,8 +299,20 @@ public class BridgeLevel extends ServerLevel {
         if (isOutsideBuildHeight(pos.getY())) {
             return net.minecraft.world.level.block.Blocks.VOID_AIR.defaultBlockState();
         }
+        if (alreadyState != null && pos.equals(alreadyPos)) {
+            return alreadyState;
+        }
         net.minecraft.world.level.chunk.LevelChunk chunk = chunks.getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
         return chunk.getSection(getSectionIndex(pos.getY())).getBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15);
+    }
+
+    private BlockPos alreadyPos;
+    private BlockState alreadyState;
+
+    /** For this request: what a block is becoming, where Horizon tells its neighbours before its world shows it. */
+    void already(BlockPos pos, BlockState state) {
+        alreadyPos = pos;
+        alreadyState = state;
     }
 
     Bridge bridge() {
@@ -279,6 +327,7 @@ public class BridgeLevel extends ServerLevel {
     @Override
     public boolean setBlock(BlockPos pos, BlockState state, int flags, int recursionLeft) {
         BlockState old = getBlockState(pos);
+        alreadyState = null;
         if (old == state) {
             return false;
         }
@@ -488,6 +537,7 @@ public class BridgeLevel extends ServerLevel {
     }
 
     void forgetSections() {
+        alreadyState = null;
         chunks.forgetSections();
     }
 
@@ -755,6 +805,9 @@ public class BridgeLevel extends ServerLevel {
             if (!(state.getBlock() instanceof EntityBlock block)) {
                 continue;
             }
+            if (entity.getBlockState() != state) {
+                entity.setBlockState(state);
+            }
             tellLoaded(entity);
             draw(pos, entity, players, drawn);
             try {
@@ -762,9 +815,6 @@ public class BridgeLevel extends ServerLevel {
                 var ticker = (net.minecraft.world.level.block.entity.BlockEntityTicker<BlockEntity>)
                         block.getTicker(this, state, (net.minecraft.world.level.block.entity.BlockEntityType<BlockEntity>) entity.getType());
                 if (ticker != null) {
-                    if (entity.getBlockState() != state) {
-                        entity.setBlockState(state);
-                    }
                     ticker.tick(this, pos, state, entity);
                 }
             } catch (RuntimeException | LinkageError e) {

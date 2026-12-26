@@ -46,6 +46,7 @@ final class Models {
     Models(Export export) {
         this.export = export;
         sprites = new Sprites(export);
+        Made.export = export;
     }
 
     JsonObject describe() {
@@ -65,6 +66,16 @@ final class Models {
                 Names.ids(item).forEach((damage, id) -> {
                     try {
                         JsonObject drawn = item(id, new ItemStack(item, 1, damage));
+                        if (drawn == null && !export.has("assets/" + id.replace(":", "/items/") + ".json")) {
+                            // Nothing to see without its data (a pipe's facade of no block): as the creative tab has it first.
+                            net.minecraft.util.NonNullList<ItemStack> all = net.minecraft.util.NonNullList.create();
+                            item.getSubItems(net.minecraft.creativetab.CreativeTabs.SEARCH, all);
+                            for (ItemStack one : all) {
+                                if (one.hasTagCompound() && one.getMetadata() == damage && drawn == null) {
+                                    drawn = item(id, one);
+                                }
+                            }
+                        }
                         if (drawn != null) {
                             items.add(id, drawn);
                         }
@@ -95,6 +106,8 @@ final class Models {
         JsonObject out = new JsonObject();
         List<IProperty<?>> properties = Export.properties(block);
         int tinted = -1;
+        // A mod's model answers "missing" when asked without its block entity: the live drawing has it (Client.model).
+        TextureAtlasSprite pink = Client.drawnByState(block) ? minecraft.getTextureMapBlocks().getMissingSprite() : null;
         for (IBlockState state : block.getBlockState().getValidStates()) {
             IBakedModel model = minecraft.getBlockRendererDispatcher().getModelForState(state);
             Faces faces = new Faces("block");
@@ -104,9 +117,13 @@ final class Models {
                 for (BlockRenderLayer layer : BlockRenderLayer.values()) {
                     if (model != missing && block.canRenderInLayer(state, layer)) {
                         ForgeHooksClient.setRenderLayer(layer);
-                        model.getQuads(full, null, 0).forEach(quad -> faces.add(quad, null, quad.getTintIndex()));
-                        for (EnumFacing side : EnumFacing.values()) {
-                            model.getQuads(full, side, 0).forEach(quad -> faces.add(quad, side, quad.getTintIndex()));
+                        for (int i = 0; i <= 6; i++) {
+                            EnumFacing side = i == 6 ? null : EnumFacing.byIndex(i);
+                            for (BakedQuad quad : model.getQuads(full, side, 0)) {
+                                if (pink == null || Pictures.sprite(quad) != pink) {
+                                    faces.add(quad, side, quad.getTintIndex());
+                                }
+                            }
                         }
                     }
                 }
@@ -148,8 +165,11 @@ final class Models {
     private JsonObject item(String id, ItemStack stack) {
         IBakedModel model = minecraft.getRenderItem().getItemModelMesher().getItemModel(stack);
         model = model.getOverrides().handleItemState(model, stack, null, null);
-        if (model == missing || model.isBuiltInRenderer()) {
+        if (model == missing) {
             return null;
+        }
+        if (model.isBuiltInRenderer()) {
+            return rendered(stack, model);
         }
         List<BakedQuad> quads = new ArrayList<>(model.getQuads(null, null, 0));
         for (EnumFacing side : EnumFacing.values()) {
@@ -170,6 +190,38 @@ final class Models {
         JsonObject out = new JsonObject();
         out.addProperty("model", model(faces, model.getParticleTexture(), true, extra));
         out.add("tints", colours(stack, faces.tint));
+        return out;
+    }
+
+    /** An item its mod's own code draws (a chest, a robot), as that draws it now. */
+    private JsonObject rendered(ItemStack stack, IBakedModel model) {
+        JsonArray ops = Drawing.world(() -> {
+            org.lwjgl.opengl.GL11.glTranslatef(0.5f, 0.5f, 0.5f); // the renderer takes it off again
+            Pictures.usual.renderItem(stack, model);
+        });
+        Faces faces = new Faces("block");
+        JsonArray tints = new JsonArray();
+        for (com.google.gson.JsonElement one : ops) {
+            JsonObject op = one.getAsJsonObject();
+            if (!op.get("t").getAsString().equals("quads")) {
+                continue;
+            }
+            int colour = op.get("tint").getAsInt() | 0xFF000000;
+            if (colour != -1) {
+                tints.add(new JsonPrimitive(colour));
+            }
+            faces.add(op.get("sprite").getAsString(), colour == -1 ? -1 : tints.size() - 1, op.getAsJsonArray("v"));
+        }
+        if (faces.quads.size() == 0) {
+            return null;
+        }
+        faces.textures.add("particle", faces.textures.get("t0"));
+        JsonObject extra = new JsonObject();
+        extra.add("display", display(model));
+        extra.addProperty("gui_light", model.isGui3d() ? "side" : "front");
+        JsonObject out = new JsonObject();
+        out.addProperty("model", model(faces, null, true, extra));
+        out.add("tints", tints);
         return out;
     }
 
@@ -262,6 +314,27 @@ final class Models {
             this.atlas = atlas;
         }
 
+        /** Faces recorded for Horizon to draw: 16 numbers each. */
+        void add(String name, int tint, JsonArray v) {
+            String key = keys.computeIfAbsent(name, n -> "t" + keys.size());
+            textures.addProperty(key, name);
+            for (int at = 0; at + 16 <= v.size(); at += 16) {
+                JsonArray face = new JsonArray();
+                face.add(new JsonPrimitive(key));
+                face.add(JsonNull.INSTANCE);
+                face.add(new JsonPrimitive(tint));
+                face.add(new JsonPrimitive(true));
+                for (int i = 0; i < 12; i++) {
+                    face.add(v.get(at + i));
+                }
+                for (int i = 0; i < 4; i++) {
+                    face.add(new JsonPrimitive(round(v.get(at + (i < 2 ? 12 : 14)).getAsFloat() / 16)));
+                    face.add(new JsonPrimitive(round(v.get(at + (i == 0 || i == 3 ? 13 : 15)).getAsFloat() / 16)));
+                }
+                quads.add(face);
+            }
+        }
+
         void add(BakedQuad quad, EnumFacing side, int tint) {
             TextureAtlasSprite sprite = Pictures.sprite(quad);
             String name = sprites.picture(sprite, atlas);
@@ -292,7 +365,9 @@ final class Models {
 
     /** The model's number in {@code models}; the same faces are kept once. */
     private int model(Faces faces, TextureAtlasSprite particle, boolean ambientOcclusion, JsonObject model) {
-        faces.textures.addProperty("particle", sprites.picture(particle == null ? minecraft.getTextureMapBlocks().getMissingSprite() : particle, "block"));
+        if (!faces.textures.has("particle")) {
+            faces.textures.addProperty("particle", sprites.picture(particle == null ? minecraft.getTextureMapBlocks().getMissingSprite() : particle, "block"));
+        }
         model.add("textures", faces.textures);
         model.addProperty("ambientocclusion", ambientOcclusion);
         model.add("quads", faces.quads);

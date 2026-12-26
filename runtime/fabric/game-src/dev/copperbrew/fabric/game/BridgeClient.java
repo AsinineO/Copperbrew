@@ -241,10 +241,11 @@ public final class BridgeClient {
                 request.getAsJsonArray("pos").get(1).getAsInt(), request.getAsJsonArray("pos").get(2).getAsInt());
         var state = clientLevel.getBlockState(pos);
         if (net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getNamespace().equals("minecraft")) {
+            blind = pos; // or a block not read yet, which Horizon can't tell from the window's side
             return;
         }
-        var hand = "off".equals(request.get("hand").getAsString())
-                ? net.minecraft.world.InteractionHand.OFF_HAND : net.minecraft.world.InteractionHand.MAIN_HAND;
+        blind = null;
+        var hand = Bridge.hand(request);
         var hit = Bridge.hit(request, pos);
         try {
             mirror();
@@ -262,8 +263,34 @@ public final class BridgeClient {
                         default -> "success";
                     }
                     : result instanceof net.minecraft.world.InteractionResult.Fail ? "fail" : "pass");
+            runLater();
+            if (Bridge.DEBUG_USE) {
+                System.err.println("Copperbrew: window's side of a click on " + state + ": " + done.get("result") + "; screen " + screen());
+            }
         } catch (RuntimeException | LinkageError e) {
             System.err.println("Copperbrew: the client's guess at a click on " + state + " failed: " + e);
+        }
+    }
+
+    private final java.util.Queue<Runnable> later = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    /** Runs what waits now; what those tasks put off waits for the next turn. */
+    private void runLater() {
+        for (int waiting = later.size(); waiting > 0; waiting--) {
+            try {
+                later.remove().run();
+            } catch (RuntimeException | LinkageError e) {
+                System.err.println("Copperbrew: a mod's task for the window failed: " + e);
+            }
+        }
+    }
+
+    private net.minecraft.core.BlockPos blind;
+
+    /** The server side's turn with a click the client side could not see the block of: the client's is made up for (its own screens). */
+    void catchUp(JsonObject request, BridgePlayer clicking) {
+        if (blind != null && clicking == serverPlayer && blind.equals(Bridge.pos(request.getAsJsonArray("pos")))) {
+            predictUse(request, new JsonObject());
         }
     }
 
@@ -351,7 +378,7 @@ public final class BridgeClient {
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
-        minecraft.gameMode.setLocalMode(serverPlayer.gameMode());
+        minecraft.gameMode.setLocalMode(minecraft.gameMode.getPlayerMode());
         player.experienceLevel = serverPlayer.experienceLevel;
         player.experienceProgress = serverPlayer.experienceProgress;
         player.totalExperience = serverPlayer.totalExperience;
@@ -449,6 +476,7 @@ public final class BridgeClient {
 
     /** Runs the server side's handling of what the client side sent: on Horizon's server thread. */
     void deliverToServer() {
+        runLater();
         int guard = 0;
         while (!toServer.isEmpty() && guard++ < 10_000) {
             Packet<?> packet = toServer.poll();
@@ -627,6 +655,7 @@ public final class BridgeClient {
     private static final Set<String> FAILED_FRAMES = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     void tick() {
+        runLater();
         Screen screen = screen();
         if (screen != null) {
             screen.tick();
@@ -819,6 +848,16 @@ public final class BridgeClient {
             }
         }
 
+        /** NeoForge's addition. */
+        public net.minecraft.client.renderer.block.BlockModelResolver getBlockModelResolver() {
+            return new net.minecraft.client.renderer.block.BlockModelResolver(getModelManager());
+        }
+
+        @Override
+        public net.minecraft.client.renderer.item.ItemModelResolver getItemModelResolver() {
+            return new net.minecraft.client.renderer.item.ItemModelResolver(getModelManager());
+        }
+
         @Override
         public net.minecraft.client.resources.model.ModelManager getModelManager() {
             try {
@@ -831,6 +870,12 @@ public final class BridgeClient {
         @Override
         public void execute(Runnable task) {
             task.run();
+        }
+
+        /** Tasks for the window's next turn (Create opens its screens so). */
+        @Override
+        public void schedule(Runnable task) {
+            client.later.add(task);
         }
 
         @Override
@@ -1397,6 +1442,7 @@ public final class BridgeClient {
                     return null;
                 }
                 copy.setLevel(this);
+                COPIES.put(real.getBlockPos().immutable(), new net.minecraft.world.level.block.entity.BlockEntity[] {real, copy}); // reading its data, it may ask for itself
                 load(copy, real.getUpdateTag(registryAccess()));
                 return copy;
             } catch (RuntimeException | LinkageError e) {
@@ -1522,7 +1568,8 @@ public final class BridgeClient {
         @Override
         public net.minecraft.world.level.GameType getPlayerMode() {
             BridgePlayer server = client.serverPlayer;
-            return server != null && server.isCreative() ? net.minecraft.world.level.GameType.CREATIVE
+            return server != null && server.isSpectator() ? net.minecraft.world.level.GameType.SPECTATOR
+                    : server != null && server.isCreative() ? net.minecraft.world.level.GameType.CREATIVE
                     : net.minecraft.world.level.GameType.SURVIVAL;
         }
 
@@ -1573,6 +1620,17 @@ public final class BridgeClient {
         @Override
         public boolean isSpectator() {
             return false;
+        }
+
+        /** What a mod's code on the window's side tells the player reaches them as the server side's does. */
+        @Override
+        public void sendOverlayMessage(Component message) {
+            client.serverPlayer.sendOverlayMessage(message);
+        }
+
+        @Override
+        public void sendSystemMessage(Component message) {
+            client.serverPlayer.sendSystemMessage(message);
         }
 
         @Override

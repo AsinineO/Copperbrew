@@ -153,6 +153,7 @@ public final class BridgeCreatures {
             Mirrors.gone(uuid);
         }
         List<Entity> ticking = new ArrayList<>();
+        bridge.lights.learn(request);
         for (JsonElement e : request.getAsJsonArray("creatures")) {
             JsonObject c = e.getAsJsonObject();
             UUID uuid = UUID.fromString(c.get("uuid").getAsString());

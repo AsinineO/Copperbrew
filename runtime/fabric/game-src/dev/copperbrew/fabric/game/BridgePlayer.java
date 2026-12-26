@@ -24,6 +24,7 @@ public class BridgePlayer extends ServerPlayer {
     private BridgeLevel bridgeLevel;
     private boolean sneaking;
     private boolean creative;
+    private boolean spectator;
     private BlockPos blockPos;
 
     /**
@@ -113,8 +114,9 @@ public class BridgePlayer extends ServerPlayer {
     private net.minecraft.nbt.CompoundTag saved;
 
     /** What Horizon says of the player before a call. */
-    void update(Vec3 position, boolean sneaking, boolean creative) {
+    void update(Vec3 position, boolean sneaking, boolean creative, boolean spectator) {
         this.sneaking = sneaking;
+        this.spectator = spectator;
         this.creative = creative;
         setPosRaw(position.x, position.y, position.z);
         // Its box follows (mobs' reach and searches test it), as Entity.setPos does.
@@ -294,7 +296,7 @@ public class BridgePlayer extends ServerPlayer {
 
     @Override
     public boolean isSpectator() {
-        return false;
+        return spectator;
     }
 
     @Override

@@ -181,3 +181,7 @@ advancement\.id\(\) => advancement.getId()
 [BridgeChunkMap.java]
 ^import net\.minecraft\.server\.level\.ChunkResult;\n =>
 \bChunkResult\.of\( => com.mojang.datafixers.util.Either.left(
+
+[Worn.java]
+net\.minecraftforge\.event\.ForgeEventFactory\.getArmorModel => net.minecraftforge.client.ForgeHooksClient.getArmorModel
+put layers => private static JsonArray layers(ArmorItem armor, ItemStack stack, EquipmentSlot slot) {\n        JsonArray out = new JsonArray();\n        var layer = new net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer<>(null, null, null, net.minecraft.client.Minecraft.getInstance().getModelManager());\n        boolean dyed = armor instanceof net.minecraft.world.item.DyeableLeatherItem;\n        layer(out, layer.getArmorResource(null, stack, slot, null), dyed ? 0xFF000000 | ((net.minecraft.world.item.DyeableLeatherItem) armor).getColor(stack) : 0);\n        if (dyed) {\n            layer(out, layer.getArmorResource(null, stack, slot, "overlay"), 0);\n        }\n        return out;\n    }

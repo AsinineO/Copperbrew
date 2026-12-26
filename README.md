@@ -14,7 +14,8 @@ hfc, Horizon, Pumpkin and Ristretto into `../upstream` at the commits Copperbrew
 
 ## Testing mods in the test game
 
-Put Fabric or NeoForge jars for Minecraft 26.3 in `../test-mods` (made by
+Put mod jars (Fabric, Forge or NeoForge, for Minecraft 26.3 to 26.1, 1.21.1, 1.20.1, 1.16.5, 1.12.2
+or 1.7.10) in `../test-mods` (made by
 `python scripts/test_mods.py --setup`, with the mods tested so far) and start the game. The bridge
 sees that the folder changed (`horizon-bridge/src/mods_folder.rs`), closes the game, and has
 `scripts/test_mods.py` read what the mods add, pack it into the `copperbrew-test` instance and start
@@ -24,6 +25,16 @@ files beside the game at each start, so only a change to `horizon-bridge` itself
 
 `Mods report.txt` in the folder lists the mods in the game and why any was left out: made for another
 Minecraft, a missing library, or not starting. `python scripts/test_mods_check.py` checks that part.
+
+### Adding mods while playing
+
+"Add mods" in the pause menu, or `/addmods`, opens a mod browser (`horizon-bridge/src/browser.rs`,
+`scripts/add_mods.py`): Modrinth's mods with their pictures and descriptions, by category, order and
+Minecraft version. Tick any number and press Download: they come with the mods they need. "Play with
+them" closes the game, makes the mods ready and opens the same world again. Horizon fixes its list of
+blocks, items and creatures when it starts, so a mod that adds any cannot join without that. The
+CurseForge button opens CurseForge in the web browser, and mods that arrive in the Downloads folder
+in the next 20 minutes are copied in: CurseForge lets programs search it only with a key of their own.
 
 The launcher's Play button works from launcher 0.2.126; before that it starts plain Horizon, so use
 `Play test game.bat` (`--play`).

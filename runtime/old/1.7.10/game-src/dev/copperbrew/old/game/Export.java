@@ -134,7 +134,7 @@ final class Export {
             }
             namespaces.add(namespace(id));
             JsonArray own = new JsonArray();
-            own.add(new JsonPrimitive(Names.META));
+            own.add(new JsonPrimitive(Names.meta((Block) block)));
             properties.add(id, own);
             try {
                 blocks.add(block(block));
@@ -255,7 +255,12 @@ final class Export {
         out.addProperty("id", id);
         out.addProperty("template", "minecraft:stone");
         out.addProperty("java_class", block.getClass().getName());
-        out.addProperty("java_own_behaviour", true);
+        boolean fluid = Fluids.horizons(block);
+        if (fluid) {
+            out.add("fluid", Fluids.told(block, Sprites.name(Pictures.sprite(false, block.getIcon(1, 0)), "block"),
+                    Sprites.name(Pictures.sprite(false, block.getIcon(2, 0)), "block")));
+        }
+        out.addProperty("java_own_behaviour", !fluid); // it flows in Horizon
         boolean tile = false;
         JsonArray numbers = new JsonArray();
         for (int meta = 0; meta < 16; meta++) {
@@ -267,10 +272,10 @@ final class Export {
         number.addProperty("type", "enum");
         number.add("values", numbers);
         JsonObject declared = new JsonObject();
-        declared.add(Names.META, number);
+        declared.add(Names.meta(block), number);
         out.add("state_properties", declared);
         JsonObject usually = new JsonObject();
-        usually.addProperty(Names.META, "0");
+        usually.addProperty(Names.meta(block), "0");
         out.add("default_state", usually);
         Material material = block.getMaterial();
         JsonObject p = new JsonObject();
@@ -330,7 +335,7 @@ final class Export {
             outline.put(key, shape);
             collision.put(key, solid);
         }
-        List<String> by = List.of(Names.META);
+        List<String> by = List.of(Names.meta(block));
         if (new java.util.HashSet<>(light.values()).size() == 1) {
             p.add("light", light.values().iterator().next());
         } else {
@@ -457,6 +462,12 @@ final class Export {
         }
         out.addProperty("template", "minecraft:" + template);
         out.addProperty("java_class", item.getClass().getName());
+        if (item instanceof ItemArmor armor) {
+            JsonObject worn = Sides.onClient(() -> Worn.of(armor, stack));
+            if (worn != null) {
+                out.add("java_worn", worn);
+            }
+        }
         if (item instanceof ItemBlock) {
             out.addProperty("block", Names.name(Block.getBlockFromItem(item)));
         }

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import horizon_pack
 import old_data
+import older_data
 import test_mods
 
 
@@ -80,10 +81,12 @@ with tempfile.TemporaryDirectory() as folder:
     kept, unknown = horizon_pack.without_unknown_kinds(terrain)
     assert len(unknown) == 3 and list(kept) == ["data/m/worldgen/density_function/plain.json"], unknown
     arrows = "data/minecraft/tags/entity_type/arrows.json"
+    horizon_pack.opened.forget()
     for jar, entry in ((first, "a:bolt"), (second, "minecraft:arrow")):
         with zipfile.ZipFile(jar, "a") as z:
             z.writestr(arrows, json.dumps({"values": [entry]}))
     horizon_pack.forgiving_tags([first, second], out)
+    horizon_pack.opened.forget()
     assert json.loads((out / arrows).read_text())["values"] == [{"id": "a:bolt", "required": False}, "minecraft:arrow"]
     assert [n for n in out.files if n.startswith("data/minecraft/")] == ["data/minecraft/tags/block/logs.json", arrows]
     item = {"id": "a:b", "components": {"minecraft:unbreakable": {}, "minecraft:max_damage": 5, "minecraft:tool": {}}}
@@ -94,6 +97,20 @@ with tempfile.TemporaryDirectory() as folder:
     horizon_pack.whole_terrain(files, {"noise_router": {"depth": "x:y"}, "material_rule": "c:d"})
     settings = json.loads(files["data/a/worldgen/noise_settings/b.json"])
     assert (settings["material_rule"], settings["noise_router"], settings["noise"]["height"]) == ("a:b_surface", {"depth": 0.0}, 128)
+    _, told = older_data.older("data/a/advancements/b.json", {"criteria": {"c": {"trigger": "minecraft:location", "conditions": {"biome": "a:b"}},
+        "d": {"trigger": "minecraft:inventory_changed", "conditions": {"items": [{"item": "a:c"}]}}}})
+    assert told["criteria"]["c"]["conditions"]["player"][0]["predicate"] == {"location": {"biomes": "a:b"}}
+    assert told["criteria"]["d"]["conditions"]["items"] == [{"items": "a:c"}]
     assert "data/a/worldgen/material_rule/b_surface.json" in files and b'"#a:b"' in files["data/a/dimension_type/b.json"]
+
+assert horizon_pack.own_scores("execute unless score @s a.b matches ..-5 if score @s c matches 3 run x") == \
+    "execute unless entity @s[scores={a.b=..-5}] if entity @s[scores={c=3}] run x"
+for kept in ("execute if score @s a > @s b run x", "$execute if score @s a matches $(n).. run x"):
+    assert horizon_pack.own_scores(kept) == kept
+
+# As `quad` in horizon-bridge/src/baked.rs reads it; drawn twice, or a point, it is left out.
+face = ["still", "up", 2, False, *range(20)]
+assert horizon_pack.packed_faces([face, face, ["t0", None, 0, True, *[0] * 20]], ["t0", "a", "b", "still"]) == \
+    b"".join(horizon_pack.struct.pack("<f", i) for i in range(20)) + bytes([2, 0, 0, 0, 3, 0, 2, 0])
 
 print("ok")

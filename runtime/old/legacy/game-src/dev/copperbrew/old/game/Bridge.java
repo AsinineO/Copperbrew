@@ -126,7 +126,8 @@ final class Bridge {
             done.addProperty("save_error", e.toString());
         }
         JsonObject inventories = new JsonObject();
-        for (BridgePlayer player : BridgeServer.players()) {
+        // Requests about blocks alone come many a tick: what became of the players is told with the next other one.
+        for (BridgePlayer player : BLOCKS_ONLY.contains(op) ? Collections.<BridgePlayer>emptyList() : BridgeServer.players()) {
             player.reportVitals();
             JsonArray changes = player.inventoryChanges();
             if (changes.size() > 0) {
@@ -140,12 +141,15 @@ final class Bridge {
             done.add("problems", GSON.toJsonTree(PROBLEMS));
         }
         done.add("notes", GSON.toJsonTree(NOTES));
+        Lights.BOXES.wanted(done);
         done.add("players", toPlayers);
         here = outer;
         BridgeWorld.kept = ticking;
         BridgeWorld.epoch++;
         send(done);
     }
+
+    private static final Set<String> BLOCKS_ONLY = new HashSet<>(java.util.Arrays.asList("shape", "neighbor", "feature", "piece", "chunk", "structure"));
 
     static JsonArray array(double... values) {
         JsonArray out = new JsonArray();

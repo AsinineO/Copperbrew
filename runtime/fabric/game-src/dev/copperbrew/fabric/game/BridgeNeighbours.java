@@ -50,6 +50,47 @@ final class BridgeNeighbours {
     /** Every one seen before in each dimension, still the same: mods keep what they know of a creature by it. */
     private static final Map<String, Map<Integer, Entity>> KNOWN = new HashMap<>();
 
+    /** Each one's saved data as Horizon sent it last. */
+    private static final Map<Integer, JsonElement> SENT = new HashMap<>();
+
+    /**
+     * Whether {@code now} differs from what was sent {@code before} at most in where the entity is
+     * and how it moves; the entity then follows.
+     */
+    private static boolean moved(Entity entity, JsonElement before, JsonElement now) {
+        if (!(before instanceof JsonObject b && now instanceof JsonObject n && b.get("C") instanceof JsonObject was
+                && n.get("C") instanceof JsonObject is) || !was.keySet().equals(is.keySet())) {
+            return false;
+        }
+        for (var field : is.entrySet()) {
+            if (!PLACE.contains(field.getKey()) && !field.getValue().equals(was.get(field.getKey()))) {
+                if (DEBUG && REPORTED.add(field.getKey())) {
+                    System.err.println("Copperbrew debug: read again for " + field.getKey() + ": " + was.get(field.getKey()) + " -> " + field.getValue());
+                }
+                return false;
+            }
+        }
+        if (!(is.get("Pos") instanceof JsonArray pos && is.get("Rotation") instanceof JsonArray turn && is.get("Motion") instanceof JsonArray motion)) {
+            return false;
+        }
+        entity.setPos(number(pos, 0), number(pos, 1), number(pos, 2));
+        entity.xo = entity.getX();
+        entity.yo = entity.getY();
+        entity.zo = entity.getZ();
+        entity.setYRot((float) number(turn, 0));
+        entity.setXRot((float) number(turn, 1));
+        entity.setDeltaMovement(number(motion, 0), number(motion, 1), number(motion, 2));
+        entity.setOnGround(is.get("OnGround") instanceof JsonObject ground && ByteTag.valueOf((byte) 1).equals(tag(ground)));
+        return true;
+    }
+
+    private static final java.util.Set<String> PLACE = java.util.Set.of("Pos", "Rotation", "Motion", "OnGround");
+
+    /** A number of a list, whatever its kind ({@code {"D":1.5}}). */
+    private static double number(JsonArray list, int at) {
+        return list.get(at).getAsJsonObject().entrySet().iterator().next().getValue().getAsDouble();
+    }
+
     static Entity here(int id) {
         return HERE.get(id);
     }
@@ -57,6 +98,7 @@ final class BridgeNeighbours {
     /** A tick of the dimension: those gone from it are forgotten. */
     static void tick(BridgeLevel level) {
         KNOWN.computeIfAbsent(level.dimension().identifier().toString(), k -> new HashMap<>()).keySet().retainAll(HERE.keySet());
+        SENT.keySet().retainAll(HERE.keySet());
     }
 
     static List<Entity> all() {
@@ -82,7 +124,9 @@ final class BridgeNeighbours {
                 if (entity == null) {
                     continue;
                 }
-                if (o.get("nbt") instanceof JsonObject nbt && tag(nbt) instanceof CompoundTag saved) {
+                if (!fresh && moved(entity, SENT.get(id), o.get("nbt"))) {
+                    // Only its place changed since the last tick: no need to read all of it again.
+                } else if (o.get("nbt") instanceof JsonObject nbt && tag(nbt) instanceof CompoundTag saved) {
                     entity.load(net.minecraft.world.level.storage.TagValueInput.create(
                             net.minecraft.util.ProblemReporter.DISCARDING, level.registryAccess(), saved));
                 }
@@ -91,6 +135,7 @@ final class BridgeNeighbours {
                 }
                 entity.setId(id);
                 HERE.put(id, entity);
+                SENT.put(id, o.get("nbt"));
                 LOADED.put(id, save(entity));
                 known.put(id, entity);
                 if (fresh) {

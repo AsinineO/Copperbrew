@@ -87,7 +87,7 @@ public void playSound\(net.minecraft.world.entity.Entity except => public void p
 setBlockState\(BlockPos pos, BlockState state, int flags\) => setBlockState(BlockPos pos, BlockState state, boolean moved)
 [Bridge.java]
 encoded\.getOrThrow\(\) \+ ",PickupDelay => Later.stack(encoded.result().get()) + ",PickupDelay
-state\.updateShape\(level, level, pos, direction,\s*(pos\([^;]*?\)), (parse\([^;]*?\)), random\) => state.updateShape(direction, \2, level, pos,\n                            \1)
+state\.updateShape\(level, level, pos, direction, neighbourPos, neighbour, random\) => state.updateShape(direction, neighbour, level, pos, neighbourPos)
 handleNeighborChanged\(level, pos, changed, null, => handleNeighborChanged(level, pos, changed, pos,
 ^                        var rule = BuiltInRegistries.GAME_RULE(?:.*\n){4} =>                         Then.rule(rules, e.getKey(), e.getValue().getAsString());\n
 drop setRule
@@ -285,6 +285,7 @@ drop StandInModels
 drop StandInBaker
 drop Dispatcher
 drop Preview
+put turned => private static float[] turned(net.minecraft.client.player.LocalPlayer player) throws ReflectiveOperationException {\n        return OldModels.turned(player);\n    }
 put pose => static void pose(net.minecraft.world.entity.Entity entity, JsonObject out) {\n        drawn(entity, OldModels.draw(entity), out);\n    }
 put entityRenderer => static Object entityRenderer(EntityType<?> type) {\n        return OldModels.any(type);\n    }
 drop ALL
@@ -310,12 +311,12 @@ drop BlockModels
 self\.own\(id\.withPath\("blockstates/" \+ id\.getPath\(\) \+ "\.json"\)\)\) => (OldModels.own(block.defaultBlockState()) || self.own(id.withPath("blockstates/" + id.getPath() + ".json"))))
 self\.block\(block, states\.models\(\)\) => self.block(block)
 self\.own\(id\.withPath\("items/" \+ id\.getPath\(\) \+ "\.json"\)\)\) => self.ownItem(id, item))
-put block => private JsonObject block(Block block) {\n        JsonObject out = new JsonObject();\n        for (BlockState state : block.getStateDefinition().getPossibleStates()) {\n            var model = net.minecraft.client.Minecraft.getInstance().getBlockRenderer().getBlockModel(state);\n            Faces faces = new Faces();\n            OldModels.faces(state, faces);\n            out.addProperty(name(state), model(faces, model.getParticleIcon().contents().name(), model.useAmbientOcclusion(), null));\n        }\n        return out;\n    }\n\n    private boolean ownItem(ResourceLocation id, net.minecraft.world.item.Item item) {\n        var model = net.minecraft.client.Minecraft.getInstance().getItemRenderer().getModel(item.getDefaultInstance(), null, null, 0);\n        return model.isCustomRenderer() || !model.getClass().getName().startsWith("net.minecraft.")\n                || own(id.withPath("models/item/" + id.getPath() + ".json"));\n    }
+put block => private JsonObject block(Block block) {\n        JsonObject out = new JsonObject();\n        var missing = net.minecraft.client.Minecraft.getInstance().getModelManager().getMissingModel();\n        if (block.getStateDefinition().getPossibleStates().stream().allMatch(s -> net.minecraft.client.Minecraft.getInstance().getBlockRenderer().getBlockModel(s) == missing)) {\n            throw new IllegalStateException("no model");\n        }\n        for (BlockState state : block.getStateDefinition().getPossibleStates()) {\n            var model = net.minecraft.client.Minecraft.getInstance().getBlockRenderer().getBlockModel(state);\n            Faces faces = new Faces();\n            OldModels.faces(state, faces);\n            out.addProperty(name(state), model(faces, model.getParticleIcon().contents().name(), model.useAmbientOcclusion(), null));\n        }\n        return out;\n    }\n\n    private boolean ownItem(ResourceLocation id, net.minecraft.world.item.Item item) {\n        var model = net.minecraft.client.Minecraft.getInstance().getItemRenderer().getModel(item.getDefaultInstance(), null, null, 0);\n        return model.isCustomRenderer() || !model.getClass().getName().startsWith("net.minecraft.")\n                || model != net.minecraft.client.Minecraft.getInstance().getItemRenderer().getItemModelShaper().getItemModel(item) // the stack chose another\n                || own(id.withPath("models/item/" + id.getPath() + ".json"));\n    }
 drop collect
 drop method
 drop Drawn
 drop drawn
-put item => private JsonObject item(ItemStack stack) {\n        var made = net.minecraft.client.Minecraft.getInstance().getItemRenderer().getModel(stack, null, null, 0);\n        Faces faces = new Faces();\n        JsonArray tints = new JsonArray();\n        for (OldDraw.Quad quad : BridgeItemModels.drawn(stack).quads()) {\n            var tint = new com.google.gson.JsonPrimitive(quad.color());\n            if (quad.color() != -1 && !tints.contains(tint)) {\n                tints.add(tint);\n            }\n            faces.add(quad, null, quad.color() == -1 ? -1 : tints.asList().indexOf(tint), true);\n        }\n        if (faces.quads.isEmpty()) {\n            return null;\n        }\n        JsonObject extra = new JsonObject();\n        extra.add("display", OldModels.display(made));\n        extra.addProperty("gui_light", made.usesBlockLight() ? "side" : "front");\n        JsonObject out = new JsonObject();\n        out.addProperty("model", model(faces, made.getParticleIcon().contents().name(), true, extra));\n        out.add("tints", tints);\n        return out;\n    }
+put item => private JsonObject item(ItemStack stack) {\n        var made = net.minecraft.client.Minecraft.getInstance().getItemRenderer().getModel(stack, null, null, 0);\n        if (made == net.minecraft.client.Minecraft.getInstance().getModelManager().getMissingModel()) {\n            return null;\n        }\n        Faces faces = new Faces();\n        JsonArray tints = new JsonArray();\n        for (OldDraw.Quad quad : BridgeItemModels.drawn(stack).quads()) {\n            var tint = new com.google.gson.JsonPrimitive(quad.color());\n            if (quad.color() != -1 && !tints.contains(tint)) {\n                tints.add(tint);\n            }\n            faces.add(quad, null, quad.color() == -1 ? -1 : tints.asList().indexOf(tint), true);\n        }\n        if (faces.quads.isEmpty()) {\n            return null;\n        }\n        JsonObject extra = new JsonObject();\n        extra.add("display", OldModels.display(made));\n        extra.addProperty("gui_light", made.usesBlockLight() ? "side" : "front");\n        JsonObject out = new JsonObject();\n        out.addProperty("model", model(faces, made.getParticleIcon() == null ? ResourceLocation.parse(faces.textures.get("t0").getAsString()) : made.getParticleIcon().contents().name(), true, extra));\n        out.add("tints", tints);\n        return out;\n    }
 drop layerField
 drop vector
 private static final class Faces \{ => private static final class Faces implements OldModels.Faces {
@@ -323,6 +324,8 @@ private static final class Faces \{ => private static final class Faces implemen
 ^        private float (?:near|far) = .*\n =>
 ^\s*/\*\* No thicker(?:.*\n)*?        \}\n =>
 [BridgeClient.java]
+    private void runLater\(\) \{\n =>     private void runLater() {\n        for (int most = 1000; most > 0 && minecraft.pollTask(); most--) { // the real Minecraft's own list\n        }\n
+public void sendOverlayMessage\(Component message\) \{\n\s*client\.serverPlayer\.sendOverlayMessage\(message\); => public void displayClientMessage(Component message, boolean overlay) {\n            client.serverPlayer.displayClientMessage(message, overlay);
 ^        BridgeModels\.pictures\(minecraft\);\n =>
 boolean overrideLimiter, boolean alwaysShow,\n +double x => boolean always, double x
 addParticle\(particle, (false|true|overrideLimiter), (?:false|true), => addParticle(particle, \1,
@@ -341,7 +344,6 @@ drop injectLanguage
 ^            var result = state\.useItemOn(.*)\n(?:.*\n)*?.*\? "fail" : "pass"\); =>             var item = state.useItemOn\1\n            String result = Then.name(item);\n            if (result.equals("try_empty_hand")) {\n                result = hand == net.minecraft.world.InteractionHand.MAIN_HAND ? Then.name(state.useWithoutItem(clientLevel, player, hit)) : "pass";\n            }\n            done.addProperty("result", result);
 "", java\.util\.Optional\.empty\(\), java\.util\.Optional\.empty\(\)\)\) => "", java.util.Optional.empty(), java.util.Optional.empty(), net.minecraft.client.User.Type.LEGACY))
 ^        if \(camera == null\) \{\n(?:.*\n)*?        \}\n =>         camera = minecraft.gameRenderer.getMainCamera();\n        minecraft.getEntityRenderDispatcher().prepare(clientLevel, camera, null);\n        minecraft.getBlockEntityRenderDispatcher().prepare(clientLevel, camera, null);\n
-serverPlayer\.gameMode\(\) => serverPlayer.gameMode.getGameModeForPlayer()
 to\.setSelectedSlot\(from\.getSelectedSlot\(\)\) => to.selected = from.selected
 ^            BridgeModels\.registerOnce\(\);\n =>
 content\.containerId\(\) => content.getContainerId()

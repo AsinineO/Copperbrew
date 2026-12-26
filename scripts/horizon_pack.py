@@ -23,11 +23,33 @@ import hashlib
 import json
 import re
 import shutil
+import struct
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 import older_data
+
+
+class opened:
+    """A mod jar to read, opened once and kept open: reading its list of files is most of the work, and
+    every part of the packing goes through all the jars."""
+    kept = {}
+
+    def __init__(self, jar):
+        self.jar = self.kept.get(str(jar)) or self.kept.setdefault(str(jar), zipfile.ZipFile(jar))
+
+    def __enter__(self):
+        return self.jar
+
+    def __exit__(self, *_):
+        pass
+
+    @classmethod
+    def forget(cls):
+        while cls.kept:
+            cls.kept.popitem()[1].close()
 
 
 def readable(data):
@@ -42,7 +64,7 @@ def readable(data):
 def mod_identity(jar):
     """A mod jar's id and version, from Fabric's fabric.mod.json or NeoForge's neoforge.mods.toml
     (its first mod), and whether it carries assets or data to layer."""
-    with zipfile.ZipFile(jar) as z:
+    with opened(jar) as z:
         names = z.namelist()
         if "fabric.mod.json" in names:
             meta = json.loads(z.read("fabric.mod.json").decode("utf-8"), strict=False)
@@ -115,13 +137,14 @@ def kinds(value, out):
     return out
 
 
-def java_features(jar, mod, ids=None):
+def java_features(jar, mod, ids=None, asking=()):
     """Points each worldgen feature of the jar that uses a kind of its own anywhere (a tree or a
     decoration Horizon has no code for) at the bridge's feature kind, which runs the feature from
     the jar's own file through the mod's own code. Returns how many; adds to `ids` the vanilla
-    features the jar replaced, which are named outside its namespace."""
+    features the jar replaced, which are named outside its namespace. So runs one that places a plant
+    of `asking`, whose own rule asks which dimension it is in."""
     count = 0
-    with zipfile.ZipFile(jar) as z:
+    with opened(jar) as z:
         for name in z.namelist():
             parts = name.split("/")
             if (len(parts) < 5 or parts[0] != "data" or parts[2:4] != ["worldgen", "feature"]
@@ -134,7 +157,8 @@ def java_features(jar, mod, ids=None):
             # A spring of a mod's fluid: Horizon has the block, but knows vanilla's fluids only.
             spring = value.get("state") if isinstance(value, dict) and value.get("type") == "minecraft:spring_feature" else None
             fluid = spring.get("id") or spring.get("Name") or "" if isinstance(spring, dict) else spring or ""
-            if any(":" in t and not t.startswith("minecraft:") for t in [*kinds(value, set()), fluid]):
+            if (any(":" in t and not t.startswith("minecraft:") for t in [*kinds(value, set()), fluid])
+                    or any(f'"{plant}"' in json.dumps(value) for plant in asking)):
                 path = "/".join(parts[4:])[:-len(".json")]
                 write_json(mod / "data" / parts[1] / "worldgen" / "feature" / f"{path}.json",
                            {"type": "copperbrew_bridge:java", "feature": f"{parts[1]}:{path}"})
@@ -200,7 +224,7 @@ class JarData:
     """The data files of the mods' jars, read on demand, the later jar's file winning."""
 
     def __init__(self, jars):
-        self.jars = [zipfile.ZipFile(j) for j in jars]
+        self.jars = [opened(j).jar for j in jars]
 
     def read(self, path):
         for z in reversed(self.jars):
@@ -327,7 +351,7 @@ def java_item_models(jars, mod, namespaces):
             return any(own(n) for n in node)
         if not isinstance(node, dict):
             return False
-        for key in ("type", "property"):
+        for key in ("type", "property", "component"):
             value = node.get(key)
             if isinstance(value, str) and ":" in value and not value.startswith("minecraft:"):
                 return True
@@ -533,7 +557,7 @@ def java_structures(jars, mod, dimensions):
     out = []
     handed = set()
     for jar in jars:
-        with zipfile.ZipFile(jar) as z:
+        with opened(jar) as z:
             names = sorted(n for n in z.namelist() if "/worldgen/structure/" in n and n.endswith(".json"))
         for name in names:
             parts = name.split("/")
@@ -562,7 +586,7 @@ def java_structures(jars, mod, dimensions):
             out.append({"id": sid, "type": kind, "dim": dimension["id"]})
     # Their sets: every chunk is a candidate, one structure per set, since the mod's code decides.
     for jar in jars:
-        with zipfile.ZipFile(jar) as z:
+        with opened(jar) as z:
             names = sorted(n for n in z.namelist() if "/worldgen/structure_set/" in n and n.endswith(".json"))
         for name in names:
             structure_set = data.read(name)
@@ -721,25 +745,74 @@ def gathered(made, mod, out):
     return names
 
 
-def pictures(jars, out):
+def pictures(jars, loaders, out):
     """A jar that has Horizon take the mods' pictures in any other folder too: their creatures and screens
-    draw with them wherever they lie."""
-    folders, alone = set(), set()
+    draw with them wherever they lie, beside `textures` as well. The mod loaders' own pictures and models
+    come with it."""
+    folders, alone, files = set(), set(), {}
+    for loader in loaders:
+        with opened(loader) as z:
+            files.update({n: z.read(n) for n in z.namelist() if re.fullmatch(r"assets/(neo)?forge/(textures|models)/.+\.(png|json|mcmeta)", n)})
     for jar in jars:
-        with zipfile.ZipFile(jar) as z:
+        with opened(jar) as z:
             for name in z.namelist():
                 found = re.fullmatch(r"assets/([a-z0-9_.-]+)/textures/(?:([a-z0-9_.-]+)/[a-z0-9_./-]+|([a-z0-9_.-]+))\.png", name)
                 if found and found[2]:
                     folders.add(found[2])
                 elif found:
                     alone.add(f"{found[1]}:{found[3]}")
+                beside = re.fullmatch(r"assets/([a-z0-9_.-]+)/(?!textures/|optifine/)(([a-z0-9_.-]+)/(?!(?:.*/)?textures/)[a-z0-9_./-]+\.png)", name)
+                if beside:
+                    folders.add(beside[3])
+                    files.setdefault(f"assets/{beside[1]}/textures/{beside[2]}", z.read(name))
     sources = [{"type": "minecraft:directory", "source": f, "prefix": f + "/"} for f in sorted(folders - OWN_FOLDERS)]
     sources += [{"type": "minecraft:single", "resource": one} for one in sorted(alone)]
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w") as z:
         z.writestr(zipfile.ZipInfo("META-INF/neoforge.mods.toml"), '[[mods]]\nmodId = "copperbrew_pictures"\nversion = "1"\n')
         z.writestr(zipfile.ZipInfo("assets/minecraft/atlases/blocks.json"), json.dumps({"sources": sources}))
+        for name, data in sorted(files.items()):
+            z.writestr(zipfile.ZipInfo(name), data)
     return out
+
+
+def worn(export, jars, mod, shapes):
+    """The older versions' armour as their mods show it worn: an equipment asset with its pictures, as 26.3's
+    own have, or (its shape being the mod's own) none, and its faces in `shapes` for the bridge to draw."""
+    files, own, count = [opened(j).jar for j in jars], {}, 0
+    for item in export.get("items", []):
+        told = item.get("java_worn")
+        if not told:
+            continue
+        ns, path = item["id"].split(":", 1)
+        kind = "humanoid_leggings" if told["slot"] == "legs" else "humanoid"
+        layers = []
+        for layer in told.get("layers", []):
+            of, _, picture = layer["texture"].rpartition(":")
+            name = f"assets/{of or 'minecraft'}/textures/{picture}.png"
+            data = next((z.read(name) for z in reversed(files) if name in z.NameToInfo), None)
+            if data is None:
+                break
+            mine = f"worn/{of or 'minecraft'}/{picture}"
+            (mod / "assets" / "copperbrew_bridge" / "textures" / "entity" / "equipment" / kind / f"{mine}.png").write_bytes(data)
+            undyed = {"dyeable": {"color_when_undyed": layer["undyed"]}} if "undyed" in layer else {}
+            layers.append({"texture": f"copperbrew_bridge:{mine}", **undyed})
+        else:
+            if "parts" in told:
+                own[item["id"]] = told["parts"]
+            write_json(mod / "assets" / "copperbrew_bridge" / "equipment" / ns / f"{path}.json", {"layers": {kind: layers}})
+            asked = item.setdefault("components", {}).setdefault("minecraft:equippable", {})
+            item["components"]["minecraft:equippable"] = {**asked, "slot": told["slot"], "asset_id": f"copperbrew_bridge:{ns}/{path}"}
+            count += 1
+    shapes.write_text(json.dumps(own), encoding="utf-8")
+    return count
+
+
+def pictureless(export, jars, mod):
+    """The items that would show pink and black: no file says how they look."""
+    there = {n for j in jars for n in opened(j).jar.namelist()} | set(mod.files)
+    ids = [b["id"] for b in export.get("blocks", []) if b.get("item")] + [i["id"] for i in export.get("items", [])]
+    return [i for i in ids if "assets/{}/items/{}.json".format(*i.split(":", 1)) not in there]
 
 
 def refused(home, jars, mod):
@@ -750,7 +823,7 @@ def refused(home, jars, mod):
         return 0
     before = json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else {}
     left = {}
-    files = [zipfile.ZipFile(j) for j in jars]
+    files = [opened(j).jar for j in jars]
     for one in listed.read_text(encoding="utf-8").splitlines():
         found = re.fullmatch(r"([a-z0-9_.-]+):([a-z0-9_./-]+)@minecraft:([a-z0-9_/]+)", one)
         if not found:
@@ -774,7 +847,7 @@ def forgiving_tags(jars, mod):
     naming that one; on Java each entry is there, so optional means the same."""
     tags = {}
     for jar in jars:
-        with zipfile.ZipFile(jar) as z:
+        with opened(jar) as z:
             for name in z.namelist():
                 if not re.fullmatch(r"data/[^/]+/tags/.+\.json", name) or (mod / name).exists():
                     continue
@@ -799,10 +872,42 @@ def forgiving_tags(jars, mod):
 KIND_LIST = re.compile(r"\btype\s*=\s*(!?)\s*#([\w.:/-]+)")
 
 
-def kind_lists(jars, mod, minecraft=None):
-    """`type=#list` in the mods' functions as a predicate saying the same. Horizon finds a list by opening
-    a file under data/minecraft for every entity asked: slow, and a mod's list never matches."""
-    vanilla = zipfile.ZipFile(minecraft).NameToInfo if minecraft else {}
+OWN_SCORE = re.compile(r"\b(if|unless) score @s ([\w.+-]+) matches ([\d.-]+)(?=\s|$)", re.ASCII)
+
+
+def own_scores(text):
+    """`if score @s x matches 1..` as the selector option saying the same: Horizon reads the first by
+    going through the whole scoreboard (60 microseconds an entity, against 2)."""
+    return OWN_SCORE.sub(r"\1 entity @s[scores={\2=\3}]", text)
+
+
+# Entities Horizon tells no mod about when they appear.
+UNTOLD = {f"minecraft:{kind}" for kind in ("marker", "interaction", "block_display", "item_display", "text_display")}
+
+
+def kind_lists(jars, mod, minecraft=None, kinds=None):
+    """`type=#list` in the mods' functions as a tag that the bridge gives every entity of the list as it
+    appears (`kinds`, read in horizon-bridge/src/kinds.rs), or as a predicate saying the same where it cannot.
+    Horizon finds a list by opening a file under data/minecraft for every entity asked: slow, and a mod's
+    list never matches; for a predicate it writes out all of the entity's data first."""
+    game = opened(minecraft).jar if minecraft else None
+    vanilla = game.NameToInfo if minecraft else {}
+    tagged = {}
+
+    def members(tag, seen):
+        """The kinds in a list, those of the lists in it too; `None` in it for one not known here."""
+        ns, _, path = tag.rpartition(":")
+        name = f"data/{ns or 'minecraft'}/tags/entity_type/{path}.json"
+        if name in seen:
+            return set()
+        seen.add(name)
+        out = set()
+        found = [json.loads(game.read(name))] if name in vanilla else []
+        found += [json.loads((mod / name).read_text(encoding="utf-8"))] if (mod / name).exists() else []
+        for value in (v for one in found for v in one["values"]):
+            value = value if isinstance(value, str) else value["id"]
+            out |= members(value[1:], seen) if value.startswith("#") else {value if ":" in value else f"minecraft:{value}"}
+        return out if found else {None}
 
     def asked(m):
         ns, _, path = m[2].rpartition(":")
@@ -810,21 +915,28 @@ def kind_lists(jars, mod, minecraft=None):
         tag = f"data/{ns}/tags/entity_type/{path}.json"
         if tag not in vanilla and not (mod / tag).exists():
             return m[0]  # no such list: nothing is in it here either
+        if (all_of := members(f"{ns}:{path}", set())).isdisjoint({None} | UNTOLD):
+            mark = f"copperbrew.{ns}.{path}".replace("/", ".")
+            for kind in all_of:
+                tagged.setdefault(kind, set()).add(mark)
+            return f"tag={m[1]}{mark}"
         write_json(mod / "data" / "copperbrew_bridge" / "predicate" / "kind" / ns / f"{path}.json",
                    {"type": "minecraft:entity_properties", "entity": "this", "predicate": {"minecraft:entity_type": f"#{ns}:{path}"}})
         return f"predicate={m[1]}copperbrew_bridge:kind/{ns}/{path}"
 
     count = 0
     for jar in jars:
-        with zipfile.ZipFile(jar) as z:
+        with opened(jar) as z:
             for name in z.namelist():
                 if not re.fullmatch(r"data/[^/]+/function/.+\.mcfunction", name) or (mod / name).exists():
                     continue
                 text = z.read(name).decode("utf-8", "replace")
-                changed = KIND_LIST.sub(asked, text)
+                changed = own_scores(KIND_LIST.sub(asked, text))
                 if changed != text:
                     (mod / name).write_bytes(changed.encode())
                     count += 1
+    if kinds:
+        kinds.write_text(json.dumps({kind: sorted(marks) for kind, marks in sorted(tagged.items())}), encoding="utf-8")
     return count
 
 
@@ -880,7 +992,7 @@ def crafting_recipes(export, jars, mod):
     bridge's recipe kind (horizon-bridge/src/crafting.rs) asks the mods' code about it."""
     count = 0
     for jar in jars:
-        with zipfile.ZipFile(jar) as z:
+        with opened(jar) as z:
             names = set(z.namelist())
             for recipe in export.get("crafting_recipes", {}):
                 ns, path = recipe.split(":", 1)
@@ -1109,11 +1221,11 @@ def vanilla_changes(export, jars, mod, minecraft=None):
     """The mods' own versions of vanilla's data files (biomes, terrain, loot, recipes) and what their terrain
     is made of. Horizon reads those from data packs only, so they become one the bridge supplies, always
     on (`add_pack_finders`). For one its mod switches off, vanilla's own (from the jar `minecraft`) goes in."""
-    vanilla = zipfile.ZipFile(minecraft) if minecraft else None
+    vanilla = opened(minecraft).jar if minecraft else None
     pack = mod / "data" / "copperbrew_bridge" / "datapacks" / "vanilla_changes"
     files = {}
     for jar in jars:
-        with zipfile.ZipFile(jar) as z:
+        with opened(jar) as z:
             for name in z.namelist():
                 changes = name.startswith("data/minecraft/") and "/tags/" not in name
                 if (changes or PACK_ONLY.match(name)) and name.endswith((".json", ".nbt", ".mcfunction")):
@@ -1169,18 +1281,35 @@ def vanilla_changes(export, jars, mod, minecraft=None):
     return len(files)
 
 
-def baked_models(exports, mod):
+SIDES = (None, "down", "up", "north", "south", "west", "east")
+
+
+def packed_faces(quads, textures):
+    """A baked model's faces as `quad` in horizon-bridge/src/baked.rs reads them, 88 bytes each: corners and
+    texture coordinates, tint, texture number, side, shaded. Those drawn twice, or too small to see, are left out."""
+    out = {}
+    for texture, side, tint, shaded, *at in quads:
+        if max(max(at[a:12:3]) - min(at[a:12:3]) for a in range(3)) >= 0.004:
+            out[struct.pack("<20fiHBB", *at, tint, textures.index(texture), SIDES.index(side), bool(shaded))] = None
+    return b"".join(out)
+
+
+def baked_models(exports, mod, faces):
     """The models whose shape a mod's own code makes, as Java baked them: each a model file of the
-    bridge's loader (horizon-bridge/src/baked.rs) holding its faces, the block state files and item
-    definitions that lead to it rewritten to name it."""
-    count = 0
+    bridge's loader (horizon-bridge/src/baked.rs) saying where in the file `faces` its own are, the block
+    state files and item definitions that lead to it rewritten to name it."""
+    count, every = 0, bytearray()
     for i, baked in enumerate(export.get("baked_models", {}) for export in exports):
         def name(number):
             return f"copperbrew_bridge:baked/{i}/{number}"
 
         for number, model in enumerate(baked.get("models", [])):
+            textures = [t for t in model["textures"] if t != "particle"]
+            own = packed_faces(model.pop("quads"), textures)
+            model["textures"] = {f"t{textures.index(t)}" if t in textures else t: sprite for t, sprite in model["textures"].items()}
             write_json(mod / "assets" / "copperbrew_bridge" / "models" / "baked" / str(i) / f"{number}.json",
-                       {"loader": "copperbrew_bridge:baked", "faces": json.dumps(model.pop("quads")), **model})
+                       {"loader": "copperbrew_bridge:baked", "faces": f"{len(every)} {len(own)} {zlib.crc32(own)}", **model})
+            every += own
         for block, states in baked.get("blocks", {}).items():
             ns, path = block.split(":", 1)
             write_json(mod / "assets" / ns / "blockstates" / f"{path}.json",
@@ -1190,10 +1319,17 @@ def baked_models(exports, mod):
             ns, path = item.split(":", 1)
             file = mod / "assets" / ns / "items" / f"{path}.json"  # java_item_models wrote it: it names mod code
             definition = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+            if drawn.get("flat") and definition.get("model", {}).get("model", {}).get("type") == "copperbrew:java":
+                # Drawn live from its sprites; so where those are not enough (a bucket's fluid, cut out by a mask).
+                definition["model"]["model"].update(fallback=name(drawn["model"]), tints=drawn["tints"])
+                write_json(file, definition)
+                count += 1
+                continue
             definition["model"] = {"type": "minecraft:model", "model": name(drawn["model"]),
                                    "tints": [{"type": "minecraft:constant", "value": tint} for tint in drawn["tints"]]}
             write_json(file, definition)
             count += 1
+    faces.write_bytes(every)
     return count
 
 
@@ -1230,6 +1366,8 @@ def install_bridge(home, target, export, groups):  # noqa: C901
                          # Several loaders: one Java process group each, and what each one's mods own.
                          "groups": groups if len(groups) > 1 else [],
                          "own_behaviour": own_behaviour,
+                         "fluids": [{"fluid": b["id"], "still": b["fluid"]["still"], "flowing": b["fluid"]["flowing"]}
+                                    for b in export.get("blocks", []) if b.get("fluid")],
                          "portal_blocks": portal_blocks,
                          "block_entity_blocks": block_entity_blocks,
                          "java_dimensions": export.get("bridge_dimensions", []),
@@ -1307,6 +1445,7 @@ def main():
     ap.add_argument("export", nargs="+",
                     help="the export of each Java process: one, or one per loader (with --loader and --bridge each)")
     ap.add_argument("--jar", action="append", default=[], help="a mod jar whose assets and data to layer")
+    ap.add_argument("--loader-jar", action="append", default=[], help="a mod loader's own jar, whose pictures and models the mods use")
     ap.add_argument("--minecraft", help="Minecraft 26.3's own jar, for the vanilla files the mods switch off")
     ap.add_argument("--instance", required=True, help="the Horizon instance's game folder")
     ap.add_argument("--id", default="copperbrew_fabric")
@@ -1344,6 +1483,7 @@ def main():
         return next((g for g in groups if jar_id in g["namespaces"]), groups[0])
     properties = None if args.properties == "all" else set(args.properties.split(","))
     home = Path(args.instance)
+    (home / "copperbrew").mkdir(parents=True, exist_ok=True)
     content = home / "horizon-mods" / args.id
     if content.exists():
         shutil.rmtree(content)
@@ -1357,9 +1497,20 @@ def main():
     mod = Made({f.relative_to(place).as_posix(): f.read_bytes() for side in ("assets", "data") for f in (place / side).rglob("*") if f.is_file()})
 
     counts = {}
+    if args.bridge:
+        counts["worn"] = worn(export, args.jar, mod, home / "copperbrew" / "worn_shapes.json")
     for kind, folder in (("blocks", "block"), ("items", "item"), ("creative_tabs", "creative_tab")):
         for entry in export.get(kind, []):
             ns, path = entry["id"].split(":", 1)
+            fluid = entry.get("fluid")
+            if fluid:  # Horizon makes its block
+                write_json(mod / "data" / ns / "horizon" / "fluid" / f"{path}.json",
+                           {"sprite": fluid["still"], "tint": fluid["tint"], "world": fluid["world"]})
+                if entry.get("item"):  # the block's own item, which its declaration made
+                    write_json(mod / "data" / ns / "horizon" / "item" / f"{path}.json", declaration(
+                        {"template": "minecraft:stick", "block": entry["id"], "components": entry.get("components", {})}, properties, types))
+                counts["fluids"] = counts.get("fluids", 0) + 1
+                continue
             write_json(mod / "data" / ns / "horizon" / folder / f"{path}.json", declaration(entry, properties, types))
             counts[kind] = counts.get(kind, 0) + 1
 
@@ -1371,14 +1522,14 @@ def main():
     if args.bridge:
         counts["java_features"] = code_features(export, mod)
         for jar in args.jar:
-            counts["java_features"] = counts.get("java_features", 0) + java_features(jar, mod, group_of(jar)["ids"])
+            counts["java_features"] = counts.get("java_features", 0) + java_features(jar, mod, group_of(jar)["ids"], export.get("plants_asking", []))
 
     # The mods' conditional data files whose conditions Horizon cannot answer (a mod's own
     # condition, a Java mod being loaded), answered by the mods in Java at export: a copy saying only
     # yes or no, which Horizon puts in front of the jar's file.
     answered = {older_data.moved(path): holds for path, holds in export.get("data_conditions", {}).items()}
     for jar in args.jar:
-        with zipfile.ZipFile(jar) as z:
+        with opened(jar) as z:
             for path, holds in answered.items():
                 if path in z.NameToInfo:
                     data = json.loads(z.read(path).decode("utf-8"))
@@ -1394,7 +1545,7 @@ def main():
     counts["java_item_models"], export["item_sprites"] = java_item_models(args.jar, mod, set(export.get("namespaces", [])))
     counts["loader_models"] = loader_models(export, args.jar, mod)
     if args.bridge:
-        counts["baked_models"] = baked_models(exports, mod)
+        counts["baked_models"] = baked_models(exports, mod, home / "copperbrew" / "baked_faces.bin")
     if args.bridge:
         export["bridge_dimensions"] = java_dimensions(export, args.jar, mod)
         # Every one, also those Horizon makes from data alone: the mods' code ticks there too.
@@ -1405,11 +1556,15 @@ def main():
 
     forgiving_tags(args.jar, mod)
     counts["refused files left out"] = refused(home, args.jar, mod)
-    counts["kind_lists"] = kind_lists(args.jar, mod, args.minecraft)
+    counts["kind_lists"] = kind_lists(args.jar, mod, args.minecraft, home / "copperbrew" / "kinds.json")
     if args.bridge:
         counts["vanilla_changes"] = vanilla_changes(export, args.jar, mod, args.minecraft)
         counts["wild_biomes"] = wild_biomes(exports, export, args.jar, mod, args.minecraft)
         layouts_beside_regions(export, mod)
+
+    without = pictureless(export, args.jar, mod)
+    if without:
+        print(f"{len(without)} items have no picture: {', '.join(without[:12])}")
 
     # With those of mods that add no block or item (world generation only) but had a file rewritten:
     # Horizon refuses all of a mod's content for one file outside its namespaces.
@@ -1418,27 +1573,34 @@ def main():
 
     # Horizon's copy of each jar. Horizon reads some files from every layer (biome and structure
     # modifiers add up rather than replace), so a file this script rewrote above is left out of the
-    # jar's copy: only the rewritten one is read. The player's jar itself is never changed.
+    # jar's copy: only the rewritten one is read. The code is left out too, which only Java runs, and a
+    # copy made before is used again. The player's jar itself is never changed.
     jars = []
+    copies = home / "copperbrew" / "copies.json"
+    known = json.loads(copies.read_text(encoding="utf-8")) if copies.exists() else {}
+    kept = {}
     store = home / "jars"
     packed = "data/copperbrew_bridge/datapacks/vanilla_changes/"
     store.mkdir(parents=True, exist_ok=True)
     ours = [home / "copperbrew" / "made.jar"] if args.bridge else []
-    for jar in [*args.jar, pictures(args.jar, home / "copperbrew" / "pictures.jar"), *ours]:
+    for jar in [*args.jar, pictures(args.jar, args.loader_jar, home / "copperbrew" / "pictures.jar"), *ours]:
         jar_id, version, has_layers = mod_identity(jar)
         if not has_layers:
             continue
-        with zipfile.ZipFile(jar) as z:
+        with opened(jar) as z:
             replaced = {n for n in z.namelist() if n.startswith(("data/", "assets/")) and
                         (jar not in ours and n in made or n in mod.files and n not in made or packed + n in mod.files)}
             replaced |= {n for n in z.namelist() if n.startswith("data/") and n.endswith(".json") and not readable(z.read(n))}
             # The mods' title screens, never shown here: huge pictures the game would hold in memory all along.
             replaced |= {n for n in z.namelist() if re.fullmatch(r"assets/[^/]+/textures/(.*/)?panorama[^/]*(/.*)?\.png", n)}
-        if replaced:
+        about = Path(jar).stat()
+        stamp = f"{jar} {about.st_size} {about.st_mtime_ns} {hashlib.sha1('|'.join(sorted(replaced)).encode()).hexdigest()}"
+        digest = known.get(stamp)
+        if not digest or not (store / f"{digest}.jar").exists():
             staging = store / "staging.jar"
-            with zipfile.ZipFile(jar) as z, zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED) as out:
+            with opened(jar) as z, zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as out:
                 for info in z.infolist():
-                    if info.filename not in replaced:
+                    if info.filename not in replaced and not info.filename.endswith((".class", ".jar")):
                         out.writestr(info, z.read(info.filename))
             digest = sha512(staging)
             target = store / f"{digest}.jar"
@@ -1446,13 +1608,10 @@ def main():
                 staging.unlink()
             else:
                 staging.replace(target)
-            counts["replaced"] = counts.get("replaced", 0) + len(replaced)
-        else:
-            digest = sha512(jar)
-            target = store / f"{digest}.jar"
-            if not target.exists():
-                shutil.copyfile(jar, target)
+        counts["replaced"] = counts.get("replaced", 0) + len(replaced)
+        kept[stamp] = digest
         jars.append((jar_id, version, digest))
+    write_json(copies, kept)
     # The copies made here for earlier packings, which the launcher would otherwise copy at every start.
     aside = Path(__file__).resolve().parents[2] / "old-builds" / "packed-jars"
     for old in store.glob("*.jar"):

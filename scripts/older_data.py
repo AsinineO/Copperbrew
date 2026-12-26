@@ -121,6 +121,7 @@ def item_predicate(o):
 
 
 ITEM_KEYS = {"items", "tag", "count", "durability", "enchantments", "stored_enchantments", "potion", "nbt", "predicates", "components"}
+ITEM_PLACES = {"item", "items", "predicate", "tool", "weapon", "rod", "head", "chest", "legs", "feet", "mainhand", "offhand"}
 
 
 def predicates(v, inside=None):
@@ -138,13 +139,16 @@ def predicates(v, inside=None):
         if "blocks" in v:
             v["blocks"] = one(v["blocks"])
         return v
+    if inside in ITEM_PLACES and isinstance(v.get("item"), str):  # until 1.17
+        v = {**v, "items": v["item"]}
+        del v["item"]
     if inside != "conditions" and set(v) <= ITEM_KEYS and any(k in v for k in ("items", "tag", "enchantments", "stored_enchantments", "durability", "potion")):
         return item_predicate(v)
     v = {k: predicates(i, k) for k, i in v.items()}
     if inside in ("location", "predicate", "stepping_on", "located"):
-        for k in ("biome", "structure"):
+        for k, now in (("biome", "biomes"), ("structure", "structures"), ("feature", "structures")):  # feature: until 1.19
             if isinstance(v.get(k), str):
-                v[k + "s"] = v.pop(k)
+                v[now] = v.pop(k)
     if "function" in v:
         kind = plain(v["function"])
         if kind == "looting_enchant":
@@ -235,8 +239,19 @@ def used_on(o):
     return {k: used_on(v) for k, v in o.items()}
 
 
+def entered(o):
+    """A `location` trigger's place, once beside the trigger, as what the player must be in (since 1.20)."""
+    if isinstance(o, dict) and plain(o.get("trigger")) == "location":
+        asked = o.get("conditions") or {}
+        place = asked.get("location", {k: v for k, v in asked.items() if k != "player"})
+        if isinstance(place, dict) and place and "player" not in asked:
+            who = {"condition": "minecraft:entity_properties", "entity": "this", "predicate": {"location": predicates(place, "location")}}
+            return {**o, "conditions": {"player": [who]}}
+    return {k: entered(v) for k, v in o.items()} if isinstance(o, dict) else o
+
+
 def advancement(o):
-    o = used_on(o)
+    o = entered(used_on(o))
     icon = o.get("display", {}).get("icon") if isinstance(o, dict) else None
     if isinstance(icon, dict) and "item" in icon:
         o = {**o, "display": {**o["display"], "icon": {"id": icon["item"]}}}
