@@ -59,6 +59,13 @@ public final class BridgeDimensions {
         final PalettedContainerFactory containers;
         final int minY;
         final int height;
+        /** Empty stand-ins for the chunks around one being made: each keeps the carvers of its biome. */
+        final Map<ChunkPos, ProtoChunk> around = new java.util.LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<ChunkPos, ProtoChunk> eldest) {
+                return size() > 2048;
+            }
+        };
         final net.minecraft.world.level.chunk.ChunkGeneratorStructureState structureState;
         /**
          * Each chunk's structure starts, the most recently used last (at most 20,000). A map keyed
@@ -580,7 +587,8 @@ public final class BridgeDimensions {
      * A new chunk's terrain as the level's generator builds it: each section that is not all air,
      * its palette of block states and its 4096 indices (x fastest, then z, then y) in base64.
      */
-    public static void chunk(JsonObject request, JsonObject done) {
+    static void chunk(JsonObject request, JsonObject done, BridgeLevel world) {
+        enter(request.get("dim").getAsString(), request.get("seed").getAsLong());
         Level level = level(request.get("dim").getAsString(), request.get("seed").getAsLong());
         ChunkPos pos = new ChunkPos(request.get("x").getAsInt(), request.get("z").getAsInt());
         LevelHeightAccessor height = LevelHeightAccessor.create(level.minY, level.height);
@@ -589,7 +597,18 @@ public final class BridgeDimensions {
         generator.createBiomes(level.random, Blender.empty(), NO_STRUCTURES, chunk).join();
         BiomeManager biomes = new BiomeManager(level.biomes::getNoiseBiome,
                 BiomeManager.obfuscateSeed(request.get("seed").getAsLong()));
-        generator.buildTerrain(chunk, Blender.empty(), level.random, level.manager, biomes, null, new HashSet<>()).join();
+        // The region it is made in: caves are carved by the biomes of the chunks around, and mods read it too.
+        BridgeRegion region = BridgeRegion.create(world, pos.getWorldPosition(), net.minecraft.util.RandomSource.create(request.get("seed").getAsLong()));
+        region.making = (x, z) -> {
+            ChunkPos at = new ChunkPos(x, z);
+            if (at.equals(pos)) {
+                return chunk;
+            }
+            synchronized (level.around) {
+                return level.around.computeIfAbsent(at, p -> new ProtoChunk(p, UpgradeData.EMPTY, height, level.containers, null));
+            }
+        };
+        generator.buildTerrain(chunk, Blender.empty(), level.random, level.manager, biomes, region, new HashSet<>()).join();
         JsonArray sections = new JsonArray();
         LevelChunkSection[] all = chunk.getSections();
         for (int i = 0; i < all.length; i++) {

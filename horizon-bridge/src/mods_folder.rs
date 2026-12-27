@@ -28,6 +28,13 @@ fn jars(folder: &str) -> Option<Value> {
 pub(super) fn prepare_if_changed() {
     let Ok(text) = std::fs::read_to_string("copperbrew/mods_folder.json") else { return };
     let Ok(last) = serde_json::from_str::<Value>(&text) else { return };
+    // The last start may have ended at such a file, before a tick could see it: its crash report has them.
+    let time = |m: std::fs::Metadata| m.modified().ok();
+    let prepared = std::fs::metadata("copperbrew/mods_folder.json").ok().and_then(time);
+    let newest = std::fs::read_dir("crash-reports").into_iter().flatten().flatten().max_by_key(|f| f.metadata().ok().and_then(time));
+    if newest.filter(|f| f.metadata().ok().and_then(time) > prepared).and_then(|f| std::fs::read(f.path()).ok()).is_some_and(|report| write_down(&String::from_utf8_lossy(&report))) {
+        prepare(&last, None);
+    }
     let Some(now) = last["folder"].as_str().and_then(jars) else { return };
     if now != last["jars"] {
         super::log("the mods folder changed: closing the game to prepare the mods, then starting it again");
@@ -54,34 +61,44 @@ pub(super) fn leave_out_refused() {
     }
     let Some(end) = new.iter().rposition(|b| *b == b'\n') else { return };
     log.0 += end as u64 + 1;
-    let known = std::fs::read_to_string("copperbrew/refused.txt").unwrap_or_default();
-    let mut all: std::collections::BTreeSet<&str> = known.lines().collect();
-    let before = all.len();
-    let text = String::from_utf8_lossy(&new[..end]);
-    all.extend(refused(&text));
-    if all.len() == before {
+    if !write_down(&String::from_utf8_lossy(&new[..end])) {
         return;
     }
-    let count = all.len() - before;
-    if std::fs::write("copperbrew/refused.txt", all.into_iter().collect::<Vec<_>>().join("\n")).is_err() {
-        return;
-    }
-    super::log(&format!("Horizon refused {count} of the mods' data files: closing the game to leave them out, then starting it again"));
     if let Some(last) = std::fs::read_to_string("copperbrew/mods_folder.json").ok().and_then(|t| serde_json::from_str(&t).ok()) {
         prepare(&last, None);
     }
 }
 
+/// Adds the files a log says were refused to the list; whether any is new.
+fn write_down(log: &str) -> bool {
+    let known = std::fs::read_to_string("copperbrew/refused.txt").unwrap_or_default();
+    let mut all: std::collections::BTreeSet<String> = known.lines().map(str::to_owned).collect();
+    let before = all.len();
+    all.extend(refused(log));
+    let count = all.len() - before;
+    if count == 0 || std::fs::write("copperbrew/refused.txt", all.into_iter().collect::<Vec<_>>().join("\n")).is_err() {
+        return false;
+    }
+    super::log(&format!("Horizon refused {count} of the mods' data files: closing the game to leave them out, then starting it again"));
+    true
+}
+
 /// The files a log says could not be read, as `mymod:some/file@minecraft:advancement`.
-fn refused(log: &str) -> impl Iterator<Item = &str> {
-    log.split("Couldn't parse data file {").skip(1).filter_map(|rest| rest.split('}').next()).filter(|id| id.contains('@') && !id.contains('\n'))
+fn refused(log: &str) -> impl Iterator<Item = String> + '_ {
+    let told = log.split("Couldn't parse data file ").skip(1).filter_map(|rest| rest.split_once('{')?.1.split('}').next());
+    let recipes = log.lines().filter_map(|line| {
+        let (file, _) = line.strip_prefix("recipe data/")?.split_once(".json: ")?;
+        let (mod_id, path) = file.split_once("/recipe/")?;
+        Some(format!("{mod_id}:{path}@minecraft:recipe"))
+    });
+    told.filter(|id| id.contains('@') && !id.contains('\n')).map(str::to_owned).chain(recipes)
 }
 
 #[cfg(test)]
 #[test]
 fn reads_refusals() {
-    let log = "a: Couldn't parse data file {m:a/b@minecraft:advancement}.criteria: x {\"y\"}; Couldn't parse data file {m:c@minecraft:recipe}: z\nCouldn't parse data file it";
-    assert_eq!(refused(log).collect::<Vec<_>>(), ["m:a/b@minecraft:advancement", "m:c@minecraft:recipe"]);
+    let log = "a: Couldn't parse data file {m:a/b@minecraft:advancement}.criteria: x {\"y\"}; Couldn't parse data file data/m/recipe/c.json {m:c@minecraft:recipe}: z\nCouldn't parse data file it\nrecipe data/m/recipe/d/e.json: unknown item m:f";
+    assert_eq!(refused(log).collect::<Vec<_>>(), ["m:a/b@minecraft:advancement", "m:c@minecraft:recipe", "m:d/e@minecraft:recipe"]);
 }
 
 /// Starts the script, which waits for this game to end; `world` is opened again after.

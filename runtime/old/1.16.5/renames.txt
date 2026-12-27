@@ -53,6 +53,7 @@ net\.minecraft\.world\.item\.crafting\.SmithingRecipe => net.minecraft.world.ite
 \.isRemoved\(\)(?= \|\|| && twin| && Mirrors| && !dying|\) \{) => .removed
 
 [BridgeTicks.java]
+ForgeHooks\.onLivingTick => ForgeHooks.onLivingUpdate
 neo\("on(Pre|Post)ServerTick", .*, server\); => neo("on\1ServerTick", new Class<?>[0]);
 neo\("on(Pre|Post)LevelTick", .*, HAS_TIME\); => neo("on\1WorldTick", new Class<?>[] {Level.class}, level);
 "net\.minecraftforge\.event\.ForgeEventFactory" => "net.minecraftforge.fml.hooks.BasicEventHooks"
@@ -320,6 +321,7 @@ drop scheduleTick
 (?<=if \()isOutsideBuildHeight\(pos\.getY\(\)\) => pos.getY() < -64 || pos.getY() >= 320
 chunk\.getSection\(getSectionIndex\(pos\.getY\(\)\)\) => ((BridgeChunk) chunk).section(pos.getY() >> 4)
 getMinBuildHeight\(\), all => 0, all
+getMinBuildHeight\(\); // unknown => 0; // unknown
 block instanceof EntityBlock entityBlock => state.hasTileEntity()
 made\(entityBlock, key, state\) => made(null, key, state)
 put made => private BlockEntity made(EntityBlock block, BlockPos pos, BlockState state) {\n        return state.createTileEntity(this);\n    }\n\n    /** Horizon keeps which chunk an entity is in; the chunks here have no lists of them. */\n    @Override\n    public void updateChunkPos(net.minecraft.world.entity.Entity entity) {\n    }
@@ -419,3 +421,5 @@ item\.isRemoved\(\) => item.removed
 (this\.minecraft = Minecraft\.getInstance\(\); // the real one, running unseen)$ => \1\n        BridgeGraphics.takeItems(minecraft);
 [ImmersivePortals.java]
 java\.util\.Set\.of\(\), =>
+[Bridge.java]
+BridgeDimensions\.chunk\(request, done, level\) => BridgeDimensions.chunk(request, done)

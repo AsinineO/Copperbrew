@@ -20,6 +20,7 @@ the behaviour bridge, not Horizon's, and are left out.
 import argparse
 import base64
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import os
@@ -885,6 +886,183 @@ def refused(home, jars, mod):
     return len(left)
 
 
+def recipe_trouble(recipe, known):
+    """What Horizon would refuse a recipe of Minecraft's kinds for (None: nothing), and the items it names that
+    are in none of the lists here. Java leaves out such a recipe; Horizon starts no game with one."""
+    strange = set()
+
+    def item(name):
+        if not isinstance(name, str) or not name:
+            return "no item"
+        name = name if ":" in name else "minecraft:" + name
+        if name not in known:
+            strange.add(name)
+
+    def ingredient(v):
+        if isinstance(v, str):
+            return None if v.startswith("#") else item(v)
+        if isinstance(v, list):
+            return next(filter(None, map(ingredient, v)), None) if v and all(isinstance(i, str) for i in v) else "no list of items"
+        if not isinstance(v, dict):
+            return "no ingredient"
+        kind = v.get("neoforge:ingredient_type") or v.get("type")
+        if not isinstance(kind, str) or ":" not in kind or kind.startswith("minecraft:"):
+            return "an ingredient of no known kind"
+        if kind == "neoforge:components" and any(":" in c and not c.lstrip("!").startswith("minecraft:") for c in v.get("components", {})):
+            return "a mod's own component"
+
+    kind = recipe.get("type", "").removeprefix("minecraft:")
+    if ":" in kind or kind.startswith("crafting_special_") or kind in ("crafting_decorated_pot", "crafting_dye", "crafting_imbue", "brewing"):
+        return None, strange
+    takes = [recipe[k] for k in ("ingredient", "input", "material", "base", "template", "addition") if k in recipe]
+    if kind == "crafting_shapeless":
+        takes = recipe.get("ingredients")
+        if not isinstance(takes, list) or not 1 <= len(takes) <= 9:
+            return "not 1 to 9 ingredients", strange
+    elif kind == "crafting_shaped":
+        key, pattern = recipe.get("key"), recipe.get("pattern")
+        if not isinstance(key, dict) or not isinstance(pattern, list) or set("".join(map(str, pattern))) - {" "} != set(key):
+            return "a pattern that does not match its key", strange
+        takes = list(key.values())
+    result = recipe.get("result")
+    made = result if isinstance(result, str) else result.get("id") if isinstance(result, dict) else None
+    trouble = next(filter(None, map(ingredient, takes)), None)
+    if not trouble and kind not in ("smithing_trim", "crafting_transmute"):
+        trouble = item(made) and "no result"
+        if isinstance(result, dict) and not (isinstance(result.get("count", 1), int) and 1 <= result.get("count", 1) <= 99):
+            trouble = trouble or "a result of not 1 to 99"
+    return trouble, strange
+
+
+def items_known(export, minecraft):
+    with zipfile.ZipFile(minecraft) if minecraft else contextlib.nullcontext() as z:
+        vanilla = {"minecraft:" + n[len("assets/minecraft/items/"):-len(".json")] for n in (z.namelist() if z else ())
+                   if n.startswith("assets/minecraft/items/") and n.endswith(".json")}
+    return vanilla | set(export.get("item_ids", []))
+
+
+def asks_unknown(conditions):
+    """Whether a recipe loads on a condition that neither Horizon knows nor the mods' Java answered: that
+    is one about another mod's settings, which are not there without it."""
+    if isinstance(conditions, list):
+        return any(map(asks_unknown, conditions))
+    if not isinstance(conditions, dict):
+        return False
+    kind = conditions.get("type") or conditions.get("condition")
+    return isinstance(kind, str) and not kind.startswith(("neoforge:", "fabric:")) or any(map(asks_unknown, conditions.values()))
+
+
+def sound_recipes(jars, mod, known):
+    """Turns off the recipes Horizon would start no game with, and has it ask first whether an item
+    exists that is in no list here (a mod's that is not there, or one of a newer Minecraft)."""
+    names, count = {}, 0
+    for jar in jars:
+        with opened(jar) as z:
+            names.update((n, z.read(n)) for n in z.namelist() if re.fullmatch(r"data/[^/]+/recipe/.+\.json", n))
+    names.update((n, data) for n, data in mod.files.items() if re.fullmatch(r"data/[^/]+/recipe/.+\.json", n))
+    for name, data in names.items():
+        try:
+            recipe = json.loads(data.decode("utf-8-sig"))
+            trouble, strange = recipe_trouble(recipe, known)
+            if asks_unknown([recipe.get("neoforge:conditions"), recipe.get("fabric:load_conditions")]):
+                trouble = "a condition nothing here answers"
+        except (ValueError, AttributeError, TypeError):
+            continue  # no JSON at all is left out with the jar's copy
+        if trouble:
+            print(f"{name} left out: {trouble}")
+            write_json(mod / name, {"neoforge:conditions": [{"type": "neoforge:false"}]})
+        elif strange:
+            write_json(mod / name, {**recipe, "neoforge:conditions": [
+                *recipe.get("neoforge:conditions", []), *({"type": "neoforge:item_exists", "item": i} for i in sorted(strange))]})
+        count += bool(trouble)
+    return count
+
+
+# Minecraft's kinds of loot table entries and the conditions a mod's own of the same name stands beside.
+ENTRY_KINDS = {"item", "loot_table", "dynamic", "empty", "tag", "group", "alternatives", "sequence", "slots"}
+CONDITION_KINDS = {"killed_by_player", "random_chance", "survives_explosion", "match_tool", "entity_properties", "block_state_property"}
+
+
+def loot_as_known(value, place=""):
+    """A loot table or item modifier without what Horizon opens no world with: a mod's own kind of entry becomes
+    Minecraft's of that name, or an empty one as heavy; its own kind of number a plain one."""
+    if isinstance(value, list):
+        return [loot_as_known(v, place) for v in value]
+    if not isinstance(value, dict):
+        return value
+    kind = value.get("type")
+    own, name = isinstance(kind, str) and ":" in kind and not kind.startswith("minecraft:"), str(kind).split(":")[-1]
+    if place == "" and own:
+        value = {k: v for k, v in value.items() if k != "type"}
+    elif place in ("entries", "children") and own:
+        value = {**value, "type": f"minecraft:{name}"} if name in ENTRY_KINDS else {
+            "type": "minecraft:empty", **{k: v for k, v in value.items() if k in ("weight", "quality")}}
+    elif place in ("condition", "term", "terms") and own and name in CONDITION_KINDS:
+        value = {**value, "type": f"minecraft:{name}"}
+    elif place in ("rolls", "bonus_rolls", "count", "amount", "n", "p", "min", "max", "levels", "base", "duration", "damage", "value"):
+        if own:
+            return next((v for v in value.values() if isinstance(v, (int, float)) and not isinstance(v, bool)), 1)
+        if kind is None and value.keys() == {"min", "max"}:
+            value = {"type": "minecraft:uniform", **value}
+        elif kind is None and "score" in value:
+            value = {"type": "minecraft:score", **value}
+    elif name == "set_contents" and "component" not in value:
+        value = {**value, "component": "minecraft:container"}
+    return {k: loot_as_known(v, k) for k, v in value.items()}
+
+
+def sound_loot(jars, mod):
+    """The mods' loot tables and advancements with only what Horizon knows; what a mod's own trigger
+    waits for, its code in Java sees and grants."""
+    names, count = {}, 0
+    wanted = re.compile(r"data/[^/]+/(loot_table|item_modifier|predicate|advancement)/.+\.json")
+    for jar in jars:
+        with opened(jar) as z:
+            names.update((n, z.read(n)) for n in z.namelist() if wanted.fullmatch(n))
+    names.update((n, data) for n, data in mod.files.items() if wanted.fullmatch(n))
+    for name, data in names.items():
+        try:
+            before = json.loads(data.decode("utf-8-sig"))
+        except ValueError:
+            continue
+        if not isinstance(before, dict):
+            continue
+        if "/advancement/" in name:
+            now = {**before, "criteria": {
+                k: {"trigger": "minecraft:impossible"} if ":" in (t := str(c.get("trigger"))) and not t.startswith("minecraft:") else c
+                for k, c in (before.get("criteria") or {}).items()}}
+            if not now["criteria"]:
+                now = {"neoforge:conditions": [{"type": "neoforge:false"}]}
+        else:
+            conditions = {k: v for k, v in before.items() if k.endswith("conditions")}
+            now = {**loot_as_known({k: v for k, v in before.items() if k not in conditions}, "" if "/loot_table/" in name else "modifier"), **conditions}
+        if now != before:
+            write_json(mod / name, now)
+            count += 1
+    return count
+
+
+def known_attributes(jars, mod):
+    """Leaves out a dimension's or biome's settings that are not Minecraft's (NeoForge's own skies and clouds,
+    drawn by the mods' code): Horizon opens no world with one."""
+    names, count = {}, 0
+    wanted = re.compile(r"(data/copperbrew_bridge/datapacks/[^/]+/)?data/[^/]+/(dimension_type|worldgen/biome|timeline)/.+\.json")
+    for jar in jars:
+        with opened(jar) as z:
+            names.update((n, z.read(n)) for n in z.namelist() if wanted.fullmatch(n))
+    names.update((n, data) for n, data in mod.files.items() if wanted.fullmatch(n))
+    for name, data in names.items():
+        try:
+            one = json.loads(data.decode("utf-8-sig"))
+            kept = {k: v for place in ("attributes", "tracks") for k, v in one.get(place, {}).items() if k.startswith("minecraft:") or ":" not in k}
+        except (ValueError, AttributeError):
+            continue
+        if len(kept) < sum(len(one.get(place, {})) for place in ("attributes", "tracks")):
+            write_json(mod / name, {k: {i: kept[i] for i in v if i in kept} if k in ("attributes", "tracks") else v for k, v in one.items()})
+            count += 1
+    return count
+
+
 def forgiving_tags(jars, mod):
     """The mods' tag files with every entry that is not Minecraft's made optional. Horizon drops a whole
     tag for one entry it does not know (a mod's entity in minecraft:arrows), and with it every tag
@@ -925,18 +1103,45 @@ def own_scores(text):
     return OWN_SCORE.sub(r"\1 entity @s[scores={\2=\3}]", text)
 
 
+EACH_ENTITY = re.compile(r"^(\s*)execute (as @e(\[(?:[^\[\]{}]|\{[^{}]*\})*\])?) (at @s )?(?!\s)", re.M)
+NEARBY = re.compile(r"[\[,]\s*(distance|d?[xyz]|limit|sort)\s*=")
+PLACED = re.compile(r"[~^]|\b(distance|sort|d[xyz])\s*=|[\[,]\s*[xyz]\s*=|@[pn]\b|\b(summon|positioned|anchored|facing|rotated)\b|function #")
+CALLED = re.compile(r"\bfunction ([\w.-]+):([\w./-]+)")
+
+
+def in_each_dimension(text, functions):
+    """`execute as @e[...]` begun once in each dimension with players, from the one the bridge tags there: Horizon
+    finds the entities of every dimension, as Java does, but cannot act on one outside the command's own (nor
+    move to it, `at @s`). A line whose commands ask where they run, and does not say `at @s`, is left as it is."""
+    def placed(body, seen):
+        if PLACED.search(body):
+            return True
+        called = {f"data/{ns}/function/{path}.mcfunction" for ns, path in CALLED.findall(body)} - seen
+        seen |= called
+        return any(name not in functions or placed(functions[name], seen) for name in called)
+
+    def each(m):
+        end = text.find("\n", m.end())
+        rest = text[m.end():end if end >= 0 else len(text)]
+        if m[3] and NEARBY.search(m[3]) or not m[4] and placed(rest, set()):
+            return m[0]
+        return f"{m[1]}execute at @a[tag=copperbrew.first] {m[2]} at @s "
+    return EACH_ENTITY.sub(each, text)
+
+
 # Entities Horizon tells no mod about when they appear.
 UNTOLD = {f"minecraft:{kind}" for kind in ("marker", "interaction", "block_display", "item_display", "text_display")}
 
 
 def kind_lists(jars, mod, minecraft=None, kinds=None):
     """`type=#list` in the mods' functions as a tag that the bridge gives every entity of the list as it
-    appears (`kinds`, read in horizon-bridge/src/kinds.rs), or as a predicate saying the same where it cannot.
+    appears (`kinds`, read in horizon-bridge/src/kinds.rs), or as a predicate for a list with kinds not known here.
     Horizon finds a list by opening a file under data/minecraft for every entity asked: slow, and a mod's
     list never matches; for a predicate it writes out all of the entity's data first."""
     game = opened(minecraft).jar if minecraft else None
     vanilla = game.NameToInfo if minecraft else {}
     tagged = {}
+    others = {}
 
     def members(tag, seen):
         """The kinds in a list, those of the lists in it too; `None` in it for one not known here."""
@@ -964,23 +1169,35 @@ def kind_lists(jars, mod, minecraft=None, kinds=None):
             for kind in all_of:
                 tagged.setdefault(kind, set()).add(mark)
             return f"tag={m[1]}{mark}"
+        if None not in all_of:
+            mark = f"copperbrew.{ns}.{path}".replace("/", ".")
+            if m[1]:
+                for kind in all_of - UNTOLD:
+                    tagged.setdefault(kind, set()).add(mark)
+                return ",".join([f"tag=!{mark}", *(f"type=!{kind}" for kind in sorted(all_of & UNTOLD))])
+            # The others are marked instead, and those nobody marks are named.
+            others[f"{mark}.not"] = sorted(all_of)
+            return ",".join([f"tag=!{mark}.not", *(f"type=!{kind}" for kind in sorted(UNTOLD - all_of))])
         write_json(mod / "data" / "copperbrew_bridge" / "predicate" / "kind" / ns / f"{path}.json",
                    {"type": "minecraft:entity_properties", "entity": "this", "predicate": {"minecraft:entity_type": f"#{ns}:{path}"}})
         return f"predicate={m[1]}copperbrew_bridge:kind/{ns}/{path}"
 
-    count = 0
+    functions = {}
     for jar in jars:
         with opened(jar) as z:
             for name in z.namelist():
-                if not re.fullmatch(r"data/[^/]+/function/.+\.mcfunction", name) or (mod / name).exists():
-                    continue
-                text = z.read(name).decode("utf-8", "replace")
-                changed = own_scores(KIND_LIST.sub(asked, text))
-                if changed != text:
-                    (mod / name).write_bytes(changed.encode())
-                    count += 1
+                if re.fullmatch(r"data/[^/]+/function/.+\.mcfunction", name):
+                    functions.setdefault(name, z.read(name).decode("utf-8", "replace"))
+    count = 0
+    for name, text in functions.items():
+        if (mod / name).exists():
+            continue
+        changed = in_each_dimension(own_scores(KIND_LIST.sub(asked, text)), functions)
+        if changed != text:
+            (mod / name).write_bytes(changed.encode())
+            count += 1
     if kinds:
-        kinds.write_text(json.dumps({kind: sorted(marks) for kind, marks in sorted(tagged.items())}), encoding="utf-8")
+        kinds.write_text(json.dumps({"in": {kind: sorted(marks) for kind, marks in sorted(tagged.items())}, "out": others}), encoding="utf-8")
     return count
 
 
@@ -1397,6 +1614,8 @@ def install_bridge(home, target, export, groups):  # noqa: C901
     items = {*block_items, *(i["id"] for i in export.get("items", []))}
     blocks = sorted(b["id"] for b in export.get("blocks", []))
     own_behaviour = sorted(b["id"] for b in export.get("blocks", []) if b.get("java_own_behaviour"))
+    # Blocks whose code does nothing when a neighbour changes, or when their looks are worked out: Java is not asked.
+    deaf = {of: sorted(b["id"] for b in export.get("blocks", []) if b.get("java_" + of) is False) for of in ("neighbour", "shape")}
     portal_blocks = sorted(b["id"] for b in export.get("blocks", []) if b.get("java_portal"))
     block_entity_blocks = sorted(b["id"] for b in export.get("blocks", []) if b.get("java_block_entity"))
     # The mods' biome regions (TerraBlender's, collected by the export): large, so in a file the
@@ -1421,6 +1640,7 @@ def install_bridge(home, target, export, groups):  # noqa: C901
                          # Several loaders: one Java process group each, and what each one's mods own.
                          "groups": groups if len(groups) > 1 else [],
                          "own_behaviour": own_behaviour,
+                         "deaf": deaf,
                          "fluids": [{"fluid": b["id"], "still": b["fluid"]["still"], "flowing": b["fluid"]["flowing"]}
                                     for b in export.get("blocks", []) if b.get("fluid")],
                          "portal_blocks": portal_blocks,
@@ -1615,6 +1835,7 @@ def main():
             for path, holds in answered.items():
                 if path in z.NameToInfo:
                     data = json.loads(z.read(path).decode("utf-8"))
+                    data.pop("fabric:load_conditions", None)
                     data["neoforge:conditions"] = [{"type": "neoforge:true" if holds else "neoforge:false"}]
                     write_json(mod / path, data)
                     counts["conditions"] = counts.get("conditions", 0) + 1
@@ -1637,6 +1858,8 @@ def main():
         counts["structures"] = len(export["bridge_structures"])
 
     forgiving_tags(args.jar, mod)
+    counts["recipes left out"] = sound_recipes(args.jar, mod, items_known(export, args.minecraft))
+    counts["loot and advancements changed"] = sound_loot(args.jar, mod)
     counts["refused files left out"] = refused(home, args.jar, mod)
     counts["kind_lists"] = kind_lists(args.jar, mod, args.minecraft, home / "copperbrew" / "kinds.json")
     if args.bridge:
@@ -1644,6 +1867,7 @@ def main():
         counts["wild_biomes"] = wild_biomes(exports, export, args.jar, mod, args.minecraft)
         layouts_beside_regions(export, mod)
 
+    counts["dimensions and biomes changed"] = known_attributes(args.jar, mod)
     without = pictureless(export, args.jar, mod)
     if without:
         print(f"{len(without)} items have no picture: {', '.join(without[:12])}")

@@ -461,6 +461,7 @@ public final class BridgeClient {
 
     /** Runs the client side's handling of what the server sent, in order. */
     void deliverToClient() {
+        boolean side = Sides.client(true);
         int guard = 0;
         while (!toClient.isEmpty() && guard++ < 10_000) {
             Packet<?> packet = toClient.poll();
@@ -471,6 +472,7 @@ public final class BridgeClient {
                 bridge.problem(e);
             }
         }
+        Sides.client(side);
     }
 
     private void receive(Packet<?> packet) {
@@ -522,6 +524,7 @@ public final class BridgeClient {
 
     /** Runs the server side's handling of what the client side sent: on Horizon's server thread. */
     void deliverToServer() {
+        boolean side = Sides.client(false);
         runLater();
         int guard = 0;
         while (!toServer.isEmpty() && guard++ < 10_000) {
@@ -555,6 +558,7 @@ public final class BridgeClient {
                 bridge.problem(e);
             }
         }
+        Sides.client(side);
         deliverToClient();
     }
 

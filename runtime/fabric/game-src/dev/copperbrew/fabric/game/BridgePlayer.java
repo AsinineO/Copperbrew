@@ -466,6 +466,38 @@ public class BridgePlayer extends ServerPlayer {
         if (points != 0) bridge.toPlayer(this, "xp", o -> o.addProperty("points", points));
     }
 
+    /** Whether a portal here is a window Rust takes them through: the portal's own code leaves them be. */
+    boolean windowed;
+
+    /** The mods' blocks they stand in (a portal, thorns, a conveyor) act on them, as when Minecraft moves an entity. */
+    void touch(BridgeLevel level) {
+        processPortalCooldown();
+        if (isSpectator() || windowed) {
+            return;
+        }
+        for (BlockPos pos : BlockPos.betweenClosed(BlockPos.containing(getX() - 0.299, getY() + 0.001, getZ() - 0.299),
+                BlockPos.containing(getX() + 0.299, getY() + getBbHeight() - 0.001, getZ() + 0.299))) {
+            var state = level.getBlockState(pos);
+            if (state.isAir() || "minecraft".equals(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getNamespace())
+                    || state.getBlock() instanceof net.minecraft.world.level.block.Portal) { // asked by Rust
+                continue;
+            }
+            try {
+                bridge.runsAgain = true;
+                state.entityInside(level, pos.immutable(), this, net.minecraft.world.entity.InsideBlockEffectApplier.NOOP, true);
+            } catch (Bridge.ChunkNotLoaded loading) {
+                return;
+            } catch (RuntimeException | LinkageError e) {
+                bridge.problem(e);
+            } finally {
+                bridge.runsAgain = false;
+            }
+        }
+    }
+
+    /** The portal the next teleport goes through, for Rust to place the player exactly. */
+    com.google.gson.JsonObject through;
+
     @Override
     public boolean teleportTo(ServerLevel level, double x, double y, double z,
             java.util.Set<net.minecraft.world.entity.Relative> relatives, float yaw, float pitch, boolean setCamera) {
@@ -485,7 +517,9 @@ public class BridgePlayer extends ServerPlayer {
             rot.add(tyaw);
             rot.add(tpitch);
             o.add("rotation", rot);
+            o.add("through", through);
         });
+        through = null;
         if (level != level()) {
             stopRiding();
             bridgeLevel = (BridgeLevel) level; // for the rest of this call: `update` has them where Horizon says again

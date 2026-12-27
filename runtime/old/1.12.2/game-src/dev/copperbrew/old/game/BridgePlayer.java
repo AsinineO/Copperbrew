@@ -76,6 +76,7 @@ final class BridgePlayer extends EntityPlayerMP {
             onGround = true;
         }
         setSneaking(o.has("sneaking") && o.get("sneaking").getAsBoolean());
+        windowed = o.has("windowed") && o.get("windowed").getAsBoolean();
         boolean creative = o.has("creative") && o.get("creative").getAsBoolean();
         if (creative != capabilities.isCreativeMode) {
             interactionManager.setGameType(creative ? GameType.CREATIVE : GameType.SURVIVAL);
@@ -179,11 +180,41 @@ final class BridgePlayer extends EntityPlayerMP {
 
     // --- its tick, and other dimensions ---
 
+    /** Whether a portal here is a window Rust takes them through: the portal's own code leaves them be. */
+    private boolean windowed;
+
+    /** The mods' blocks they stand in (a portal, thorns, a conveyor) act on them, as when Minecraft moves an entity. */
+    private void touch() {
+        if (timeUntilPortal > 0) {
+            timeUntilPortal--;
+        }
+        if (isSpectator() || windowed) {
+            return;
+        }
+        for (BlockPos pos : BlockPos.getAllInBox(new BlockPos(posX - 0.299, posY + 0.001, posZ - 0.299),
+                new BlockPos(posX + 0.299, posY + height - 0.001, posZ + 0.299))) {
+            net.minecraft.block.state.IBlockState state = world.getBlockState(pos);
+            if (!Names.vanilla(state.getBlock().getRegistryName())) {
+                try {
+                    state.getBlock().onEntityCollision(world, pos, state, this);
+                } catch (RuntimeException | LinkageError e) {
+                    Bridge.once("standing in " + state.getBlock().getRegistryName(), e);
+                }
+            }
+        }
+    }
+
     void tick() {
         ticksExisted++;
         FMLCommonHandler.instance().onPlayerPreTick(this);
         getCooldownTracker().tick();
         arrive();
+        try {
+            net.minecraftforge.common.ForgeHooks.onLivingUpdate(this);
+        } catch (RuntimeException | LinkageError e) {
+            Bridge.once("a mod's part in the player's tick", e);
+        }
+        touch();
         for (int i = 0; i < inventory.getSizeInventory(); i++) {
             ItemStack stack = inventory.getStackInSlot(i);
             if (!stack.isEmpty() && !Names.vanilla(stack.getItem().getRegistryName())) {

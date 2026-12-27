@@ -282,6 +282,23 @@ final class Snbt {
         };
     }
 
+    /** As a data file writes it, without the kinds of numbers. */
+    static JsonElement plain(NBTBase tag) {
+        if (tag instanceof NBTTagCompound c) {
+            JsonObject out = new JsonObject();
+            for (Object key : c.getKeySet()) {
+                out.add((String) key, plain(c.getTag((String) key)));
+            }
+            return out;
+        } else if (tag instanceof NBTTagList l) {
+            JsonArray out = new JsonArray();
+            l.tagList.forEach(e -> out.add(plain((NBTBase) e)));
+            return out;
+        }
+        JsonElement told = json(tag);
+        return told.isJsonObject() ? told.getAsJsonObject().entrySet().iterator().next().getValue() : told;
+    }
+
     static JsonElement json(NBTBase tag) {
         JsonObject o = new JsonObject();
         JsonArray a = new JsonArray();

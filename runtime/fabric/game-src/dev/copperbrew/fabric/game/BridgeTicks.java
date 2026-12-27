@@ -186,10 +186,12 @@ final class BridgeTicks {
     static void playerStart(Player player) {
         look();
         neo("firePlayerTickPre", new Class<?>[] {Player.class}, player);
+        neo("fireEntityTickPre", new Class<?>[] {net.minecraft.world.entity.Entity.class}, player);
     }
 
     static void playerEnd(Player player) {
         look();
+        neo("fireEntityTickPost", new Class<?>[] {net.minecraft.world.entity.Entity.class}, player);
         neo("firePlayerTickPost", new Class<?>[] {Player.class}, player);
     }
 }

@@ -91,6 +91,8 @@ Mods often need other mods (a library, Fabric API, Balm, GlitchCore...): put tho
 "Build test game.bat" does the same work without starting the game.
 """
 
+# The build of Horizon the bridge is made for (horizon-bridge/horizon-mod.toml pins its source).
+HORIZON = "nightly-2026-12-20-c666da0"
 BAT = """@echo off
 cd /d "%~dp0"
 python "{script}"{args}
@@ -148,7 +150,8 @@ class NotStarted(SystemExit):
     def __init__(self, log):
         super().__init__(1)
         self.mods = set(re.findall(r"mixin/FATAL\] Mixin \w+ for mod (\S+) failed|Mod ID: '(\S+?)'"
-                                   r"|provided by '(\S+?)'|from mod (\S+?) fail", log))
+                                   r"|provided by '(\S+?)'|from mod (\S+?) fail"
+                                   r"|Mod (?:§.)*([\w-]+)(?:§.)* is incompatible with", log))
         self.mods = {name for found in self.mods for name in found if name}
         self.files = set(re.findall(r"Error transforming file (.+?\.jar)", log))
 
@@ -250,9 +253,53 @@ def without_newer(engines, jars, notes):
     return left, shown
 
 
+@once
+def drawing_conflicts(jar):
+    """By the ids of a NeoForge jar's mods, those they will not run beside on a player's own side only: that is about
+    drawing (the cases seen: flickering, a renderer replaced), which Horizon does here."""
+    with zipfile.ZipFile(jar) as z:
+        if "META-INF/neoforge.mods.toml" not in z.namelist():
+            return {}
+        told = tomllib.loads(z.read("META-INF/neoforge.mods.toml").decode("utf-8")).get("dependencies", {})
+    found = {mod: sorted({d["modId"] for d in needs if str(d.get("type")).lower() == "incompatible" and str(d.get("side")).upper() == "CLIENT"})
+             for mod, needs in told.items() if isinstance(needs, list)}
+    return {mod: ids for mod, ids in found.items() if ids}
+
+
+def allow_together(jars, settings):
+    """Tells NeoForge, in its own settings file, to let mods run beside those they only conflict with in drawing."""
+    conflicts = {mod: ids for jar in jars for mod, ids in drawing_conflicts(jar).items()}
+    was = settings.read_text(encoding="utf-8") if settings.exists() else ""
+    rest = re.sub(r"(?ms)^dependencyOverrides[^\n]*\n?|^\[dependencyOverrides\].*", "", was)
+    if conflicts or rest != was:
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(rest.rstrip() + "\n[dependencyOverrides]\n" + "".join(
+            f"{json.dumps(mod)} = {json.dumps(['-' + i for i in ids])}\n" for mod, ids in sorted(conflicts.items())), encoding="utf-8")
+
+
+def no_update_checks(config):
+    """The loaders ask the web about each mod's newest version at every start: hundreds of requests nobody sees the answers of."""
+    new = config / "fml.toml"
+    if new.exists():
+        was = new.read_text(encoding="utf-8")
+        now = re.sub(r"(?m)^(\s*versionCheck\s*=\s*)true", r"\1false", was)
+        if "versionCheck" not in now:
+            now = "versionCheck = false\n" + now
+        if now != was:
+            new.write_text(now, encoding="utf-8")
+    old = config / "forge.cfg"
+    if old.exists():
+        was = old.read_text(encoding="utf-8")
+        now = was.replace("B:disableVersionCheck=false", "B:disableVersionCheck=true").replace("B:Global=true", "B:Global=false")
+        if now != was:
+            old.write_text(now, encoding="utf-8")
+
+
 def place(jars, mods_dir):
     """Makes a loader's mods folder hold copies of exactly these jars (and the front end's own); the others are moved out."""
     mods_dir.mkdir(parents=True, exist_ok=True)
+    allow_together(jars, mods_dir.parent / "config" / "fml.toml")
+    no_update_checks(mods_dir.parent / "config")
     wanted = {j.name for j in jars}
     # Old mods fetch their libraries into a folder in there: those are asked for anew when the mods change.
     if {j.name for j in mods_dir.glob("*.jar") if not j.name.startswith("copperbrew-")} == wanted and all(
@@ -442,6 +489,18 @@ def pinned_version():
     return version if version.startswith("native-") else None
 
 
+def tell_launcher():
+    """Packs the bridge as it was just built into the instance as a .hmod, the form the launcher's own Play counts:
+    with none there it starts plain Horizon. Only straight after a build: the launcher compares it with the build."""
+    built = APPDATA / "horizon-launcher" / "versions" / pinned_version() / "horizon-native-mods" / "copperbrew_bridge"
+    hmod, fresh = INSTANCE / "horizon-native-mods" / "copperbrew_bridge.hmod", WORK / "copperbrew_bridge.hmod"
+    with zipfile.ZipFile(fresh, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(built.rglob("*")):
+            if f.is_file():
+                z.writestr(f.relative_to(built).as_posix(), f.read_bytes())  # no file times: the zip format has none before 1980
+    shutil.copyfile(fresh, hmod)
+
+
 def refresh_build():
     """Gives the built game the mods' new content, answering whether that is enough: the game reads
     it from files beside it at each start, so only a change to the bridge's own code needs a build."""
@@ -475,9 +534,22 @@ def made_from(command, cwd):
     return hashlib.sha256(json.dumps([command, about, lists]).encode()).hexdigest()
 
 
+def set_blank_aside(cwd):
+    """A computer that crashes can leave the settings it was writing full of zero bytes, and no mod starts with
+    those: they are set aside, and the mods write new ones."""
+    aside = []
+    for f in [f for folder in ("config", "defaultconfigs") for f in (Path(cwd) / folder).rglob("*")]:
+        if f.is_file() and f.suffix != ".damaged" and (data := f.read_bytes()) and not data.strip(b"\0"):
+            f.replace(f.with_name(f.name + ".damaged"))
+            say(f"  {f} was blank (a crash?): set aside")
+            aside.append(f.name)
+    return aside
+
+
 def run_export(command, cwd, export, label):
     """Starts one loader's front end once, exporting instead of serving the game; not if nothing changed since it last did.
     shortcut: a mod's own settings that change what it registers do not count, until someone changes one of those."""
+    set_blank_aside(cwd)
     now, stamp = made_from(command, cwd), export.with_suffix(".from")
     if export.exists() and stamp.exists() and stamp.read_text(encoding="utf-8") == now:
         say(f"- {label}: the same mods as last time")
@@ -498,6 +570,8 @@ def run_export(command, cwd, export, label):
     summary = [l for l in lines if "Horizon export" in l or "entrypoints ran" in l or "mods loaded" in l]
     for l in summary[-3:]:
         say(f"    {l.strip()[:200]}")
+    if export.exists() and any("Cowardly refusing to send event" in l for l in lines):
+        export.unlink()  # Forge and NeoForge go on without any mod when one of them cannot be there
     if not export.exists():
         say(f"  {label} export failed (exit {r.returncode}); from {log}:")
         at = next((i for i, l in enumerate(lines) if l.startswith("FAILED ")), len(lines) - 20)
@@ -810,10 +884,11 @@ def prepare_jars(args, notes):
         with open(log, "w", encoding="utf-8", errors="replace") as f:
             r = subprocess.run([str(LAUNCHER), "native-build",
                                 str(INSTANCE / "horizon-native-mods" / "copperbrew_bridge"),
-                                "--instance", "copperbrew-test", "--trust-native-code"],
+                                "--instance", "copperbrew-test", "--version", HORIZON, "--trust-native-code"],
                                stdout=f, stderr=subprocess.STDOUT)
         if r.returncode:
             say(f"  the bridge build failed; see {log}"); sys.exit(1)
+        tell_launcher()
     return [j.name for j in [*fabric, *neoforge, *(j for those in engines.values() for j in those if j.parent.name != "connector")]]
 
 

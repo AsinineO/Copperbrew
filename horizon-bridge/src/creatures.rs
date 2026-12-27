@@ -338,10 +338,10 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
             "id": id, "uuid": uuid, "type": kind, "pos": pos, "rot": rot, "fresh": fresh,
         });
         if starting && !fresh {
-            if let Ok(Some(saved)) = SAVED.get_existing(host, mod_api::Holder::Entity(*id)) {
-                if !saved.is_empty() {
-                    entry["saved"] = json!(saved);
-                }
+            match SAVED.get_existing(host, mod_api::Holder::Entity(*id)) {
+                Ok(Some(saved)) if !saved.is_empty() => entry["saved"] = json!(saved),
+                // Made by a command, or the game ended before its first save: what the body has.
+                _ => entry["nbt"] = entity.nbt(host).map_or(Value::Null, |n| json_of(&mod_api::Tag::Compound(n))),
             }
         }
         creatures.push(entry);
@@ -399,6 +399,7 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
         "made_block_entities": made,
         "lights": lights,
         "keys": super::keys::now(),
+        "lit": super::see_through::take_lit(dimension),
         "hud": super::hud::now(),
         "spawn": host.level("minecraft:overworld").and_then(|l| l.respawn_data(host))
             .map(|s| json!({ "dim": "minecraft:overworld", "pos": s.pos, "yaw": s.yaw, "pitch": s.pitch })),
@@ -434,6 +435,7 @@ fn answered(host: &mut dyn ServerHost, dimension: &str, answer: &Value, prepared
     super::drawn::learn_worn(host, answer);
     super::hud::learn(answer);
     super::keys::turn(answer);
+    super::see_through::learn(dimension, answer);
     for c in answer["creatures"].as_array().into_iter().flatten() {
         let Some(entity) = c["id"].as_u64().and_then(|id| host.entity(id as u32)) else { continue };
         follow(host, entity, c);

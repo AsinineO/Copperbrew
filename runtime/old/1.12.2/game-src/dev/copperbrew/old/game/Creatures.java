@@ -112,6 +112,31 @@ final class Creatures {
         return BODIES.entrySet().stream().filter(e -> e.getValue() == body).map(e -> TWINS.get(e.getKey())).findFirst().orElse(null);
     }
 
+    private static String save(Entity twin) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try {
+            CompressedStreamTools.write(twin.writeToNBT(new NBTTagCompound()), new DataOutputStream(bytes));
+            return Base64.getEncoder().encodeToString(bytes.toByteArray());
+        } catch (IOException | RuntimeException e) {
+            Bridge.problem(e);
+            return null;
+        }
+    }
+
+    /** Its save, as the part of its body's data where Rust keeps it: it may unload before its first tick. */
+    static NBTTagCompound kept(Entity twin) {
+        NBTTagCompound kept = new NBTTagCompound();
+        String saved = save(twin);
+        if (saved != null) {
+            NBTTagCompound one = new NBTTagCompound();
+            one.setString("nbt", saved);
+            NBTTagCompound ours = new NBTTagCompound();
+            ours.setTag("twin", one);
+            kept.setTag("copperbrew", ours);
+        }
+        return kept;
+    }
+
     static void adopt(Entity entity) {
         TWINS.put(entity.getUniqueID(), entity);
     }
@@ -259,12 +284,9 @@ final class Creatures {
                 r.add("draw", draw);
             }
             if ((twin.ticksExisted + twin.getEntityId()) % 100 == 0) {
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                try {
-                    CompressedStreamTools.write(twin.writeToNBT(new NBTTagCompound()), new DataOutputStream(bytes));
-                    r.addProperty("saved", Base64.getEncoder().encodeToString(bytes.toByteArray()));
-                } catch (IOException | RuntimeException e) {
-                    Bridge.problem(e);
+                String saved = save(twin);
+                if (saved != null) {
+                    r.addProperty("saved", saved);
                 }
             }
         }

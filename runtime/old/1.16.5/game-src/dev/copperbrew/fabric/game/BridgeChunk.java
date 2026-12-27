@@ -91,6 +91,11 @@ public class BridgeChunk extends LevelChunk {
         }
     }
 
+    void forgetAll() {
+        heights.clear();
+        java.util.Arrays.fill(copies, null);
+    }
+
     /** Keeps a copied section current after a write: {@code state} null forgets it. */
     void written(BlockPos pos, BlockState state) {
         heights.clear();

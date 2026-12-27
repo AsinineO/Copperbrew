@@ -27,21 +27,26 @@ final class OldConditions {
         for (String folder : new String[] {"recipe", "recipes", "advancement", "advancements", "loot_table", "loot_tables"}) {
             for (var id : data.listResources(folder, name -> name.getPath().endsWith(".json")).keySet()) {
                 JsonElement conditions = null;
+                Boolean fabric = null;
                 try (var reader = new InputStreamReader(data.getResource(id).get().open(), StandardCharsets.UTF_8)) {
                     JsonElement json = JsonParser.parseReader(reader);
                     if (!json.isJsonObject()) {
                         continue;
                     }
                     conditions = conditions(json.getAsJsonObject());
+                    fabric = fabric(json.getAsJsonObject(), folder, id);
                 } catch (java.io.IOException | RuntimeException e) {
                     continue; // unreadable to Horizon too
                 }
                 if (conditions == null || !conditions.isJsonArray() || !needsJava(conditions)) {
+                    if (fabric != null) {
+                        answers.addProperty("data/" + id.getNamespace() + "/" + id.getPath(), fabric);
+                    }
                     continue;
                 }
                 boolean holds;
                 try {
-                    holds = holds(conditions.getAsJsonArray());
+                    holds = holds(conditions.getAsJsonArray()) && fabric != Boolean.FALSE;
                 } catch (RuntimeException e) {
                     holds = false; // it asks for what only a running world has
                 }
@@ -51,16 +56,42 @@ final class OldConditions {
         return answers;
     }
 
+    /** What Fabric's API answers to a file with a condition a mod registered there; null when none is. */
+    private static Boolean fabric(JsonObject json, String folder, Object id) {
+        JsonElement asked = json.get("fabric:load_conditions");
+        if (asked == null || !java.util.regex.Pattern.compile("\"condition\":\"(?!fabric:)").matcher(asked.toString()).find()) {
+            return null;
+        }
+        try { // the API is only there with Fabric mods, and says it in another way in each version
+            for (String api : new String[] {"api.resource.conditions.v1.ResourceConditions", "impl.resource.conditions.ResourceConditionsImpl"}) {
+                for (var method : Class.forName("net.fabricmc.fabric." + api, true, Thread.currentThread().getContextClassLoader()).getMethods()) {
+                    if (method.getName().equals("objectMatchesConditions")) {
+                        return (Boolean) method.invoke(null, json);
+                    } else if (method.getName().equals("applyResourceConditions")) {
+                        return (Boolean) method.invoke(null, json, folder, id, null);
+                    }
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            // it asks for what only a running world has
+        }
+        return false;
+    }
+
     private static JsonElement conditions(JsonObject json) {
         for (String key : new String[] {"neoforge:conditions", "forge:conditions", "conditions"}) {
             if (json.has(key)) {
                 return json.get(key);
             }
         }
-        // Forge's recipe that is one of several: the packs take the first.
-        return json.has("recipes") && json.get("recipes").isJsonArray() && json.getAsJsonArray("recipes").size() > 0
-                && json.getAsJsonArray("recipes").get(0).isJsonObject()
-                ? json.getAsJsonArray("recipes").get(0).getAsJsonObject().get("conditions") : null;
+        // Forge's recipe or advancement that is one of several: the packs take the first.
+        for (String several : new String[] {"recipes", "advancements"}) {
+            if (json.has(several) && json.get(several).isJsonArray() && json.getAsJsonArray(several).size() > 0
+                    && json.getAsJsonArray(several).get(0).isJsonObject()) {
+                return json.getAsJsonArray(several).get(0).getAsJsonObject().get("conditions");
+            }
+        }
+        return null;
     }
 
     private static boolean holds(com.google.gson.JsonArray conditions) {

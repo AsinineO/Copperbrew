@@ -32,6 +32,8 @@ final class BridgeRegion extends WorldGenRegion {
     private ChunkPos center;
     private RandomSource random;
     private LevelLightEngine light;
+    /** The chunks around one whose terrain is being made, which Horizon does not have yet; null for a feature's region. */
+    java.util.function.BiFunction<Integer, Integer, ChunkAccess> making;
 
     private BridgeRegion() {
         super(null, null, null, null);
@@ -105,12 +107,12 @@ final class BridgeRegion extends WorldGenRegion {
 
     @Override
     public ChunkAccess getChunk(int x, int z) {
-        return world.getChunkSource().getChunkNow(x, z);
+        return making != null ? making.apply(x, z) : world.getChunkSource().getChunkNow(x, z);
     }
 
     @Override
     public ChunkAccess getChunk(int x, int z, net.minecraft.world.level.chunk.status.ChunkStatus status, boolean load) {
-        return world.getChunkSource().getChunkNow(x, z);
+        return getChunk(x, z);
     }
 
     @Override
@@ -120,7 +122,7 @@ final class BridgeRegion extends WorldGenRegion {
 
     @Override
     public BlockState getBlockState(BlockPos pos) {
-        return world.getBlockState(pos);
+        return making != null ? getChunk(pos.getX() >> 4, pos.getZ() >> 4).getBlockState(pos) : world.getBlockState(pos);
     }
 
     @Override

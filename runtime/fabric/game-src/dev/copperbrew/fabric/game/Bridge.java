@@ -98,7 +98,8 @@ public final class Bridge {
             BridgeServer.runs(bridge.server);
         }
         settled.run();
-        System.gc(); // starting leaves gigabytes nothing uses, and Java gives them back only after this
+        Sides.begin();
+        tidy();
         bridge.send(object("ready", true));
         String line;
         while ((line = bridge.in.readLine()) != null) {
@@ -107,6 +108,34 @@ public final class Bridge {
             }
         }
     }
+
+    /**
+     * Starting leaves gigabytes nothing uses, which Java gives back only after a full collection; Java 8 leaves
+     * out one asked for while any thread is in native code that holds an array, and says nothing.
+     */
+    static void tidy() {
+        long before = collections();
+        for (int i = 0; i < 100 && collections() == before; i++) {
+            System.gc();
+            try {
+                Thread.sleep(i == 0 ? 0 : 20);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    private static long collections() {
+        long count = 0;
+        for (java.lang.management.GarbageCollectorMXBean each : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+            count += each.getName().contains("Old") ? each.getCollectionCount() : 0;
+        }
+        return count;
+    }
+
+    /** What the client side does, all else is the server's. */
+    private static final java.util.Set<String> CLIENT_OPS = new java.util.HashSet<>(
+            java.util.Arrays.asList("render", "input", "predict_use", "item_layers", "held"));
 
     private int requests;
 
@@ -133,6 +162,7 @@ public final class Bridge {
         }
         try {
             String op = request.get("op").getAsString();
+            Sides.client(CLIENT_OPS.contains(op));
             if (PLAYER_BLOCK_OPS.contains(op)) {
                 // A player's action on a block: in the player's dimension (the Overworld if unsaid).
                 BridgeDimensions.enter(request.has("dim") && !request.get("dim").isJsonNull() ? request.get("dim").getAsString() : null,
@@ -148,7 +178,7 @@ public final class Bridge {
                 case "bonemeal_success" -> bonemealSuccess(request, done);
                 case "bonemeal" -> bonemeal(request, done);
                 case "feature" -> feature(request, done);
-                case "chunk" -> BridgeDimensions.chunk(request, done);
+                case "chunk" -> BridgeDimensions.chunk(request, done, level);
                 case "structure" -> BridgeDimensions.structure(request, done);
                 case "piece" -> piece(request, done);
                 case "creatures" -> creatures(request, done);
@@ -166,6 +196,15 @@ public final class Bridge {
                 case "world" -> {
                     // A world opened: the mods' data and block entities follow its folder.
                     java.nio.file.Path folder = java.nio.file.Path.of(request.get("dir").getAsString());
+                    if (worldOpened) {
+                        BridgeLives.stopping();
+                        announced.clear();
+                    }
+                    worldOpened = true;
+                    if (!HELPER) {
+                        ChunkData.save(level.dataFolder());
+                    }
+                    ChunkData.open(folder);
                     server.openWorld(folder);
                     if (!HELPER) {
                         level.openWorld(folder);
@@ -275,6 +314,9 @@ public final class Bridge {
             }
         }
         try {
+            if (!HELPER && "save".equals(request.get("op").getAsString())) {
+                ChunkData.save(level.dataFolder());
+            }
             if (!windowCall && (System.nanoTime() - lastBlockEntitySave > 5_000_000_000L || "save".equals(request.get("op").getAsString()))) {
                 server.save(); // some mods' data always counts as changed
                 level.saveBlockEntities();
@@ -702,6 +744,7 @@ public final class Bridge {
                 p.tickCount++;
                 BridgeTicks.playerStart(p);
                 p.getCooldowns().tick();
+                p.touch(level);
                 BridgeItems.carried(p, level);
             }
             blockTicks(request);
@@ -726,8 +769,16 @@ public final class Bridge {
                 BridgeTicks.playerEnd(p);
                 ImmersivePortals.tick(p, level);
             }
+            ImmersivePortals.lit(level, request.getAsJsonArray("lit"));
+            if (client != null && here.contains(client.serverPlayer()) && client.serverPlayer().level() == level) { // not just gone through one
+                JsonArray portals = ImmersivePortals.near(client.serverPlayer());
+                if (portals != null) {
+                    done.add("portals", portals);
+                }
+            }
             BridgeTicks.levelEnd(level);
             if (client != null && here.contains(client.serverPlayer())) {
+                Sides.client(true);
                 boolean hud = request.has("hud") && request.get("hud").isJsonObject();
                 if (hud) {
                     client.aim(request.getAsJsonObject("hud"));
@@ -736,6 +787,7 @@ public final class Bridge {
                 if (hud) {
                     done.add("hud", client.hud(request.getAsJsonObject("hud").getAsJsonArray("size")));
                 }
+                Sides.client(false);
             }
             if (request.has("server_end") && request.get("server_end").getAsBoolean()) {
                 BridgeTicks.serverEnd(server);
@@ -794,10 +846,13 @@ public final class Bridge {
             }
             net.minecraft.world.level.portal.TeleportTransition transition;
             try {
+                runsAgain = true;
                 transition = portal.getPortalDestination(level, entity, pos);
             } catch (ChunkNotLoaded loading) {
                 done.addProperty("retry", true);
                 return;
+            } finally {
+                runsAgain = false;
             }
             if (transition == null) {
                 return;
@@ -820,6 +875,7 @@ public final class Bridge {
     }
 
     /** Players the mods were told joined. */
+    private boolean worldOpened;
     private final java.util.Set<java.util.UUID> announced = new java.util.HashSet<>();
 
     /** The player a request names ({@code "player":{"uuid","name","pos","sneaking","creative"}}), or null. */
@@ -848,7 +904,9 @@ public final class Bridge {
         if (withClient && (client == null || client.serverPlayer() == null)) {
             try {
                 if (client == null) {
+                    boolean side = Sides.client(true);
                     client = BridgeClient.create(this);
+                    Sides.client(side);
                 }
                 client.follow(player);
             } catch (ReflectiveOperationException | IOException e) {
@@ -857,11 +915,15 @@ public final class Bridge {
         }
         if (!HELPER && client != null && client.serverPlayer() == player && announced.add(uuid)) {
             // Once the client side follows them, so what the mods send on joining reaches it.
+            boolean side = Sides.client(true);
+            BridgeLives.level(net.minecraft.client.Minecraft.getInstance().level, "Load");
+            Sides.client(side);
             server.playerJoined(player);
         }
         JsonArray at = o.has("pos") && o.get("pos").isJsonArray() ? o.getAsJsonArray("pos") : null;
         net.minecraft.world.phys.Vec3 position = at == null ? net.minecraft.world.phys.Vec3.ZERO
                 : new net.minecraft.world.phys.Vec3(at.get(0).getAsDouble(), at.get(1).getAsDouble(), at.get(2).getAsDouble());
+        player.windowed = o.has("windowed") && o.get("windowed").getAsBoolean();
         player.update(level, position, o.has("sneaking") && o.get("sneaking").getAsBoolean(),
                 o.has("creative") && o.get("creative").getAsBoolean(), o.has("spectator") && o.get("spectator").getAsBoolean());
         player.body(o);
@@ -985,7 +1047,9 @@ public final class Bridge {
                 net.minecraft.util.ProblemReporter.DISCARDING, HorizonExport.registries());
         entity.saveWithoutId(out);
         var tag = out.buildResult();
-        if (!twin) {
+        if (twin) {
+            tag.put("horizon:attachments", BridgeCreatures.kept(entity, level));
+        } else {
             tag.remove("UUID");
         }
         tag.remove("Pos");
@@ -1291,10 +1355,11 @@ public final class Bridge {
 
     /**
      * The height of heightmap {@code type} at (x, z) in the world Horizon answers for, or
-     * {@code fallback} where it can't say. {@code keep} is handed the whole chunk's, if they came.
+     * {@code fallback} where it can't say. {@code keep} is handed the whole chunk's, if they came;
+     * {@code none} runs where Horizon has none.
      */
     int height(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z, int fallback,
-            java.util.function.Consumer<int[]> keep) {
+            java.util.function.Consumer<int[]> keep, Runnable none) {
         JsonObject q = object("q", "height");
         q.addProperty("kind", type.name());
         q.addProperty("x", x);
@@ -1310,7 +1375,11 @@ public final class Bridge {
             return heights[(x & 15) + (z & 15) * 16];
         }
         JsonElement y = answer.get("y");
-        return y != null && !y.isJsonNull() ? y.getAsInt() : fallback;
+        if (y == null || y.isJsonNull()) {
+            none.run();
+            return fallback;
+        }
+        return y.getAsInt();
     }
 
     void note(String what) {
@@ -1341,8 +1410,10 @@ public final class Bridge {
 
     /**
      * The mods' code read a chunk of another dimension that was not loaded: on Java the read would
-     * load it; here Horizon loads it after the call, and the code runs again then.
+     * load it; here Horizon loads it after the call, and the code runs again then (only where {@link #runsAgain}).
      */
+    boolean runsAgain;
+
     static final class ChunkNotLoaded extends RuntimeException {
         ChunkNotLoaded() {
             super("a chunk of another dimension is loading", null, false, false);
@@ -1404,7 +1475,13 @@ public final class Bridge {
                 if (!message.has("op")) {
                     if (message.has("missing")) {
                         // Another dimension's chunk, not loaded: Horizon loads it after this call.
-                        throw new ChunkNotLoaded();
+                        if (runsAgain) {
+                            throw new ChunkNotLoaded();
+                        }
+                        // A tick or an event that fell over here would leave its mod half made: an empty place instead.
+                        JsonObject nothing = object("ok", false);
+                        nothing.add("state", com.google.gson.JsonNull.INSTANCE);
+                        return nothing;
                     }
                     return message;
                 }

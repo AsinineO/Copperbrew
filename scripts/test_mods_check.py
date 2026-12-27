@@ -19,6 +19,16 @@ def mod(folder, name, age=0, **about):
     return jar
 
 
+shaped = {"type": "minecraft:crafting_shaped", "pattern": ["A "], "key": {"A": ["m:a"]}, "result": {"id": "m:b", "count": 2}}
+assert horizon_pack.recipe_trouble(shaped, {"m:a", "m:b"}) == (None, set())
+assert horizon_pack.recipe_trouble(shaped, {"m:a"}) == (None, {"m:b"})
+for broken in ({"result": {"C": {"id": "m:b"}}}, {"pattern": ["AB"]}, {"key": {"A": {"fabric:type": "fabric:nbt"}}}, {"result": {"id": "m:b", "count": 0}}):
+    assert horizon_pack.recipe_trouble({**shaped, **broken}, {"m:a", "m:b"})[0], broken
+loot = {"type": "m:x", "pools": [{"rolls": {"min": 1, "max": 2}, "entries": [{"type": "m:drop", "weight": 3}, {"type": "m:loot_table", "value": "a:b"}]}]}
+assert horizon_pack.loot_as_known(loot) == {"pools": [{"rolls": {"type": "minecraft:uniform", "min": 1, "max": 2}, "entries": [
+    {"type": "minecraft:empty", "weight": 3}, {"type": "minecraft:loot_table", "value": "a:b"}]}]}
+assert horizon_pack.asks_unknown([{"condition": "m:on"}]) and not horizon_pack.asks_unknown([{"type": "neoforge:not", "value": {"type": "neoforge:mod_loaded", "modid": "m"}}])
+
 with tempfile.TemporaryDirectory() as folder:
     jars = [
         mod(folder, "good", depends={"minecraft": "26.3"}),
@@ -37,6 +47,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert before != test_mods.jar_list(Path(folder))
     failed = test_mods.NotStarted("[mixin/FATAL] Mixin apply for mod good failed good.mixins.json:A from mod good -> b")
     assert failed.mods == {"good"} == test_mods.mod_ids(jars[0]), failed.mods
+    assert test_mods.NotStarted("pre-loading phase: Mod pmweather is incompatible with immersive_portals any").mods == {"pmweather"}
     assert test_mods.NotStarted("[mixin/INFO] Mixin prepare for mod good failed preparing A").mods == set()
     library = Path(folder) / "library.jar"
     with zipfile.ZipFile(library, "w") as z:
@@ -108,6 +119,13 @@ assert horizon_pack.own_scores("execute unless score @s a.b matches ..-5 if scor
 for kept in ("execute if score @s a > @s b run x", "$execute if score @s a matches $(n).. run x"):
     assert horizon_pack.own_scores(kept) == kept
 
+calls = {"data/a/function/id.mcfunction": "scoreboard players set @s x 1", "data/a/function/up.mcfunction": "tp @s ~ ~1 ~"}
+for line, wanted in {"execute as @e[tag=a,scores={x=1..}] at @s run say": "execute at @a[tag=copperbrew.first] as @e[tag=a,scores={x=1..}] at @s run say",
+                     "execute as @e[tag=a] unless score @s x > y z run function a:id": "execute at @a[tag=copperbrew.first] as @e[tag=a] at @s unless score @s x > y z run function a:id",
+                     "execute as @e[tag=a] run function a:up": None, "execute as @e[tag=a,limit=1] at @s run say": None,
+                     "execute as @e[distance=..5] at @s run say": None, "$execute as @e at @s run say $(a)": None}.items():
+    assert horizon_pack.in_each_dimension(line, calls) == (wanted or line), line
+
 # As `quad` in horizon-bridge/src/baked.rs reads it; drawn twice, or a point, it is left out.
 face = ["still", "up", 2, False, *range(20)]
 assert horizon_pack.packed_faces([face, face, ["t0", None, 0, True, *[0] * 20]], ["t0", "a", "b", "still"]) == \
@@ -118,5 +136,36 @@ changed = [{"add": True, "kind": "features", "step": 9, "what": f, "biomes": ["m
 assert horizon_pack.biome_modifiers(changed) == [
     {"type": "neoforge:add_features", "biomes": ["m:x"], "step": "vegetal_decoration", "features": ["a:b", "a:c"]},
     {"type": "neoforge:remove_spawns", "biomes": "#m:y", "entity_types": ["a:cow"]}]
+
+with tempfile.TemporaryDirectory() as folder:
+    (Path(folder) / "config" / "a").mkdir(parents=True)
+    for name, data in {"blank.toml": b"\0" * 9, "good.toml": b"x = 1", "a/empty.toml": b""}.items():
+        (Path(folder) / "config" / name).write_bytes(data)
+    assert test_mods.set_blank_aside(folder) == ["blank.toml"] and test_mods.set_blank_aside(folder) == []
+
+with tempfile.TemporaryDirectory() as folder:
+    folder = Path(folder)
+    with zipfile.ZipFile(folder / "a.jar", "w") as z:
+        z.writestr("data/a/function/b.mcfunction", "say @e[type=#a:cows,tag=x]\nsay @e[type=#a:signs]\nsay @e[type=!#a:signs]")
+    (folder / "data/a/tags/entity_type").mkdir(parents=True)
+    for name, kinds in {"cows": ["cow"], "signs": ["cow", "minecraft:marker"]}.items():
+        horizon_pack.write_json(folder / f"data/a/tags/entity_type/{name}.json", {"values": kinds})
+    (folder / "data/a/function").mkdir()
+    horizon_pack.kind_lists([folder / "a.jar"], folder, None, folder / "kinds.json")
+    horizon_pack.opened.forget()
+    cows, signs, no_signs = (folder / "data/a/function/b.mcfunction").read_text().splitlines()
+    assert (cows, no_signs) == ("say @e[tag=copperbrew.a.cows,tag=x]", "say @e[tag=!copperbrew.a.signs,type=!minecraft:marker]")
+    assert signs.startswith("say @e[tag=!copperbrew.a.signs.not,type=!minecraft:block_display,") and "marker" not in signs
+    assert json.loads((folder / "kinds.json").read_text()) == {
+        "in": {"minecraft:cow": ["copperbrew.a.cows", "copperbrew.a.signs"]}, "out": {"copperbrew.a.signs.not": ["minecraft:cow", "minecraft:marker"]}}
+
+with tempfile.TemporaryDirectory() as folder:
+    folder = Path(folder)
+    for text, wanted in {"a = 1\n\tversionCheck = true\n": "a = 1\n\tversionCheck = false\n", "a = 1\n": "versionCheck = false\na = 1\n"}.items():
+        (folder / "fml.toml").write_text(text)
+        (folder / "forge.cfg").write_text("B:disableVersionCheck=false\nB:Global=true")
+        test_mods.no_update_checks(folder)
+        assert (folder / "fml.toml").read_text() == wanted
+        assert (folder / "forge.cfg").read_text() == "B:disableVersionCheck=true\nB:Global=false"
 
 print("ok")

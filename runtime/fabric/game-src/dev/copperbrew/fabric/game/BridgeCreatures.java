@@ -170,10 +170,11 @@ public final class BridgeCreatures {
                     continue;
                 }
                 twin = made;
-                if (c.has("saved") && !fresh) {
+                if ((c.has("saved") || c.has("nbt") && c.get("nbt").isJsonObject()) && !fresh) {
                     // The twin as it was saved with its body: its health, gear, goals' state.
                     try {
-                        var tag = net.minecraft.nbt.NbtIo.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(
+                        var tag = !c.has("saved") ? (net.minecraft.nbt.CompoundTag) BridgeNeighbours.tag(c.get("nbt"))
+                                : net.minecraft.nbt.NbtIo.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(
                                 java.util.Base64.getDecoder().decode(c.get("saved").getAsString()))));
                         twin.load(net.minecraft.world.level.storage.TagValueInput.create(
                                 net.minecraft.util.ProblemReporter.DISCARDING, level.registryAccess(), tag));
@@ -384,6 +385,20 @@ public final class BridgeCreatures {
     }
 
     /** The twin's save ({@code Entity.saveWithoutId}), as base64 NBT. */
+    /** Its save, as the part of its body's data where Rust keeps it: it may unload before its first tick. */
+    static net.minecraft.nbt.CompoundTag kept(Entity twin, BridgeLevel level) {
+        var kept = new net.minecraft.nbt.CompoundTag();
+        String saved = save(twin, level);
+        if (saved != null) {
+            var one = new net.minecraft.nbt.CompoundTag();
+            one.putString("nbt", saved);
+            var ours = new net.minecraft.nbt.CompoundTag();
+            ours.put("twin", one);
+            kept.put("copperbrew", ours);
+        }
+        return kept;
+    }
+
     private static String save(Entity twin, BridgeLevel level) {
         try {
             var out = net.minecraft.world.level.storage.TagValueOutput.createWithContext(

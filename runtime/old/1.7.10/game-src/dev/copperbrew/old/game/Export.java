@@ -35,6 +35,7 @@ import net.minecraft.item.crafting.FurnaceRecipes;
 import net.minecraft.item.crafting.IRecipe;
 import net.minecraft.item.crafting.ShapedRecipes;
 import net.minecraft.item.crafting.ShapelessRecipes;
+import net.minecraft.nbt.NBTBase;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraftforge.oredict.OreDictionary;
@@ -261,6 +262,9 @@ final class Export {
                     Sprites.name(Pictures.sprite(false, block.getIcon(2, 0)), "block")));
         }
         out.addProperty("java_own_behaviour", !fluid); // it flows in Horizon
+        // What it does nothing about, so that Horizon need not ask.
+        out.addProperty("java_neighbour", overrides(block, Block.class, "func_149695_a") || overrides(block, Block.class, "onNeighborChange"));
+        out.addProperty("java_shape", false);
         boolean tile = false;
         JsonArray numbers = new JsonArray();
         for (int meta = 0; meta < 16; meta++) {
@@ -587,12 +591,30 @@ final class Export {
             out.addProperty("type", "minecraft:smelting");
             out.addProperty("category", "misc");
             out.add("ingredient", ids(List.of(takes)));
-            out.add("result", Snbt.json(Names.write(gives)));
+            out.add("result", result(gives));
             out.addProperty("experience", FurnaceRecipes.smeltingBase.getSmeltingExperience(gives));
             out.addProperty("cookingtime", 200);
             String from = Names.id(takes);
             file("data/" + namespace(Names.vanilla(takes.getItem()) ? Names.id(gives) : from) + "/recipe/smelting/" + from.replace(':', '_') + ".json", out);
         }
+    }
+
+    /** A stack as a recipe's file writes one; a mod's data as text, which keeps what kind of number each is. */
+    private static JsonObject result(ItemStack stack) {
+        NBTTagCompound told = Names.write(stack);
+        JsonObject out = new JsonObject();
+        out.addProperty("id", told.getString("id"));
+        out.addProperty("count", stack.stackSize);
+        if (told.hasKey("components")) {
+            NBTTagCompound all = told.getCompoundTag("components");
+            JsonObject components = new JsonObject();
+            for (Object key : all.getKeySet()) {
+                NBTBase one = all.getTag((String) key);
+                components.add((String) key, key.equals("minecraft:custom_data") ? new JsonPrimitive(Snbt.write(one)) : Snbt.plain(one));
+            }
+            out.add("components", components);
+        }
+        return out;
     }
 
     /** A recipe of the game's or Forge's kinds as a file; one of a mod's own kind is worked out here when Horizon asks. */
@@ -653,7 +675,7 @@ final class Export {
             each.stream().filter(java.util.Objects::nonNull).forEach(all::add);
             out.add("ingredients", all);
         }
-        out.add("result", Snbt.json(Names.write(result)));
+        out.add("result", result(result));
         return out;
     }
 

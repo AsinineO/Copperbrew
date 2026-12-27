@@ -91,6 +91,72 @@ final class BridgeLives {
         }
     }
 
+    /** Posts the loader's event of that class, made from these. */
+    private static void post(Class<?> event, Object... args) throws ReflectiveOperationException {
+        for (var made : event.getConstructors()) {
+            if (made.getParameterCount() == args.length) {
+                Object bus = first("net.neoforged.neoforge.common.NeoForge", "net.minecraftforge.common.MinecraftForge").getField("EVENT_BUS").get(null);
+                Object said = made.newInstance(args);
+                for (Method m : bus.getClass().getMethods()) {
+                    if (m.getName().equals("post") && m.getParameterCount() == 1) {
+                        m.setAccessible(true);
+                        m.invoke(bus, said);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /** A world is there, or about to go ({@code when}: Load or Unload): mods set up and save what they keep of it. */
+    static void level(net.minecraft.world.level.Level level, String when) {
+        Class<?> event = first("net.neoforged.neoforge.event.level.LevelEvent$" + when, "net.minecraftforge.event.level.LevelEvent$" + when,
+                "net.minecraftforge.event.world.WorldEvent$" + when);
+        if (event != null) {
+            try {
+                post(event, level);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                failed("world " + when.toLowerCase(java.util.Locale.ROOT), e);
+            }
+        } else if (level instanceof net.minecraft.server.level.ServerLevel) { // Fabric API on Forge hears the above
+            for (String events : new String[] {"ServerLevelEvents", "ServerWorldEvents"}) {
+                fabric("net.fabricmc.fabric.api.event.lifecycle.v1." + events, when.toUpperCase(java.util.Locale.ROOT), BridgeServer.current(), level);
+            }
+        }
+    }
+
+    /** Every world of the server, as one starts or stops. */
+    static void levels(String when) {
+        BridgeServer server = BridgeServer.current();
+        level(server.overworld(), when);
+        for (var id : HorizonExport.levelStems().keySet()) {
+            if (!id.toString().equals("minecraft:overworld")) {
+                level(BridgeLevel.other(((BridgeLevel) server.overworld()).bridge(), id.toString()), when);
+            }
+        }
+    }
+
+    /** The server stops: a world is left for another. */
+    static void stopping() {
+        BridgeServer server = BridgeServer.current();
+        for (String when : new String[] {"Stopping", "Stopped"}) {
+            Class<?> event = first("net.neoforged.neoforge.event.server.Server" + when + "Event", "net.minecraftforge.event.server.Server" + when + "Event",
+                    "net.minecraftforge.fml.event.server.FMLServer" + when + "Event");
+            if (event != null) {
+                try {
+                    post(event, server);
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                    failed("server " + when, e);
+                }
+            } else {
+                fabric("net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents", "SERVER_" + when.toUpperCase(java.util.Locale.ROOT), server);
+            }
+            if (when.equals("Stopping")) {
+                levels("Unload");
+            }
+        }
+    }
+
     /** One is seen for the first time. */
     static void joined(Entity entity, BridgeLevel level) {
         // shortcut: a mod that keeps one from appearing is not heard; ask as Horizon's own spawns when one is seen to
@@ -98,19 +164,7 @@ final class BridgeLives {
                 "net.minecraftforge.event.entity.EntityJoinWorldEvent");
         if (event != null) {
             try {
-                for (var made : event.getConstructors()) {
-                    if (made.getParameterCount() == 2) {
-                        Object bus = first("net.neoforged.neoforge.common.NeoForge", "net.minecraftforge.common.MinecraftForge").getField("EVENT_BUS").get(null);
-                        Object said = made.newInstance(entity, level);
-                        for (Method m : bus.getClass().getMethods()) {
-                            if (m.getName().equals("post") && m.getParameterCount() == 1) {
-                                m.setAccessible(true);
-                                m.invoke(bus, said);
-                                break;
-                            }
-                        }
-                    }
-                }
+                post(event, entity, level);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                 failed("entity joining", e);
             }

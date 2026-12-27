@@ -545,6 +545,22 @@ All general, found by adding Terralith and its library Lithostitched:
 - **Fixed: dark parts away from a solid block** (the quarry's arm): lit from where they are.
 - **Open:** energy and fluids do not cross between versions; a storage with more than 2048 slots shows its first ones.
 
+## Commands, added hooks, portals and faster starts (26 December 2026)
+
+- **Mods' chat commands work, from every version** (125 with the test mods): each front end lists its
+  mods' command tree, Horizon registers it and hands the typed line back. `execute as` is not told to
+  the mod yet: the command runs as the player who typed it.
+- **What mods add to Minecraft methods the bridge does not run is run** (`BridgeMixins`): making a
+  server, creating its worlds, the client's tick. Seen running for TerraBlender, WorldWeaver, Fabric API,
+  Immersive Portals and others.
+- **Immersive Portals (1.21.1): a portal made with `/portal make_portal` takes the player** to the place and
+  facing its own numbers give, both ways between the Overworld and the Nether. **Open: the view
+  through the portal is not drawn.** It needs a second world drawn by the renderer, which Horizon's mod
+  interface does not offer; a loading screen shows instead of a seamless step.
+- **Preparing mods uses every core and keeps what is done**: 3 min 27 s to 34 s for an unchanged folder;
+  packing 170 s to 31 s. 274 of 275 packed jars came out byte for byte the same, the other by a known change.
+- **All versions start at once**: from the title into a world went from 2 min 20 s to about 1 min 35 s.
+
 ## The launcher's Play button starts plain Horizon (24 December 2026)
 
 - Launcher 0.2.111 starts the plain nightly for an instance set to a Copperbrew build when its only

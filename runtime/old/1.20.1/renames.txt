@@ -72,6 +72,8 @@ encoded\.isError\(\) => encoded.error().isPresent()
 ^    @Override\n(    public void playSound\([^)]*Holder) => \1
 [BridgeTicks.java]
 onP(re|ost)PlayerTick" => onPlayerP\1Tick"
+neo\("fireEntityTickPre".*; => try {\n            net.minecraftforge.common.ForgeHooks.onLivingTick(player);\n        } catch (RuntimeException | LinkageError e) {\n            report("onLivingTick", e);\n        }
+neo\("fireEntityTickPost".*; => 
 [BridgeClicks.java]
 canceled\(neo\("fireBlockBreak", (.*), player, pos, state\)\) => Integer.valueOf(-1).equals(neo("onBlockBreakEvent", \1, player, pos))
 [BridgeServer.java]
@@ -190,3 +192,7 @@ advancement\.id\(\) => advancement.getId()
 [Worn.java]
 net\.minecraftforge\.event\.ForgeEventFactory\.getArmorModel => net.minecraftforge.client.ForgeHooksClient.getArmorModel
 put layers => private static JsonArray layers(ArmorItem armor, ItemStack stack, EquipmentSlot slot) {\n        JsonArray out = new JsonArray();\n        var layer = new net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer<>(null, null, null, net.minecraft.client.Minecraft.getInstance().getModelManager());\n        boolean dyed = armor instanceof net.minecraft.world.item.DyeableLeatherItem;\n        layer(out, layer.getArmorResource(null, stack, slot, null), dyed ? 0xFF000000 | ((net.minecraft.world.item.DyeableLeatherItem) armor).getColor(stack) : 0);\n        if (dyed) {\n            layer(out, layer.getArmorResource(null, stack, slot, "overlay"), 0);\n        }\n        return out;\n    }
+[BridgePlayer.java]
+# A mod's portal says `handleInsidePortal` and leaves the waiting to the game.
+processPortalCooldown\(\); => handleNetherPortal();
+\|\| state\.getBlock\(\) instanceof net\.minecraft\.world\.level\.block\.Portal\) \{ // asked by Rust => ) {

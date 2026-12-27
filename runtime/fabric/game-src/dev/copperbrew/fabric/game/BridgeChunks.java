@@ -119,13 +119,18 @@ public class BridgeChunks extends ServerChunkCache {
 
     @Override
     public net.minecraft.world.level.chunk.LevelChunk getChunkNow(int x, int z) {
-        return chunks().computeIfAbsent(net.minecraft.world.level.ChunkPos.pack(x, z), key -> {
+        long key = net.minecraft.world.level.ChunkPos.pack(x, z);
+        BridgeChunk chunk = chunks().get(key);
+        if (chunk == null) {
             try {
-                return BridgeChunk.create(level, x, z);
+                chunk = BridgeChunk.create(level, x, z);
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException("no stand-in chunk", e);
             }
-        });
+            chunks().put(key, chunk);
+            ChunkData.share(chunk, level, x, z); // mods may ask for the chunk while it is given its data
+        }
+        return chunk;
     }
 
     /** A block written through the bridge: copied sections holding it follow. */
@@ -169,6 +174,7 @@ public class BridgeChunks extends ServerChunkCache {
             for (var c : unloaded) {
                 var at = c.getAsJsonArray();
                 chunks.remove(net.minecraft.world.level.ChunkPos.pack(at.get(0).getAsInt(), at.get(1).getAsInt()));
+                ChunkData.unloaded(dimension, at.get(0).getAsInt(), at.get(1).getAsInt());
             }
         }
         copies = chunks;

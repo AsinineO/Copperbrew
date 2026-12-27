@@ -337,11 +337,13 @@ public class BridgeServer extends DedicatedServer {
      * smeltery fuels and casting recipes). Configs and the server's data are set up already.
      */
     void announceStarted() {
+        boolean forge = false;
         try {
             Class<?> hooks = Class.forName("net.neoforged.neoforge.server.ServerLifecycleHooks");
             Field current = hooks.getDeclaredField("currentServer");
             current.setAccessible(true);
             current.set(null, this);
+            forge = true;
             Object bus = Class.forName("net.neoforged.neoforge.common.NeoForge").getField("EVENT_BUS").get(null);
             var post = Class.forName("net.neoforged.bus.api.IEventBus").getMethod("post", Class.forName("net.neoforged.bus.api.Event"));
             // The tags are loaded (NeoForge's TagsUpdatedEvent, as ReloadableServerResources posts it
@@ -365,6 +367,9 @@ public class BridgeServer extends DedicatedServer {
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                     Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
                     System.err.println("Copperbrew: " + name + " failed: " + cause);
+                }
+                if (name.equals("ServerAboutToStartEvent")) {
+                    BridgeLives.levels("Load");
                 }
             }
         } catch (ClassNotFoundException notNeoForge) {
@@ -406,6 +411,9 @@ public class BridgeServer extends DedicatedServer {
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                     Throwable cause = e instanceof java.lang.reflect.InvocationTargetException t ? t.getCause() : e;
                     System.err.println("Copperbrew: Fabric's " + name + " failed: " + cause);
+                }
+                if (name.equals("SERVER_STARTING") && !forge) {
+                    BridgeLives.levels("Load");
                 }
             }
         } catch (ClassNotFoundException notFabric) {

@@ -50,6 +50,9 @@ def older(path, value):
     if len(parts) < 4:
         return path, value
     folder = parts[3] if parts[2] == "worldgen" and len(parts) > 4 else parts[2]
+    if folder == "advancement" and isinstance(value, dict) and value.get("advancements"):  # Forge's one of several: as for recipes
+        first = value["advancements"][0]
+        value = {**first["advancement"], "conditions": first.get("conditions", [])}
     value = names(numbers(value))
     if isinstance(value, dict) and "conditions" in value and folder not in ("loot_modifiers", "predicate", "item_modifier"):
         value = dict(value)
@@ -176,7 +179,7 @@ def ingredient(v):
     """What a recipe takes: an item's id, a tag's with #, or a list of those."""
     if isinstance(v, list):
         return [ingredient(i) for i in v] if len(v) != 1 else ingredient(v[0])
-    if isinstance(v, dict) and set(v) == {"item"}:
+    if isinstance(v, dict) and set(v) - {"count"} == {"item"}:  # a count was never looked at
         return v["item"]
     if isinstance(v, dict) and set(v) == {"tag"}:
         return "#" + (common(v["tag"][len("forge:"):]) if v["tag"].startswith("forge:") else v["tag"])

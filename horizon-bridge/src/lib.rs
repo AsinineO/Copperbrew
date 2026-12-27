@@ -46,6 +46,8 @@ mod recipes;
 mod settings;
 mod settings_screen;
 mod portals;
+mod see_through;
+
 mod worn;
 mod dimensions;
 mod drawn;
@@ -93,10 +95,20 @@ impl Group {
     /// The link, for the game itself: ahead of world generation, whose dozen threads would else take it
     /// again and again before a waiting tick gets it (the lock is not a queue).
     fn first(&self) -> Option<std::sync::MutexGuard<'_, Option<Link>>> {
+        let started = std::time::Instant::now();
         self.wanted.fetch_add(1, Ordering::AcqRel);
         let guard = self.link.lock().ok();
         self.wanted.fetch_sub(1, Ordering::AcqRel);
+        self.waited(started);
         guard
+    }
+
+    /// Says who stood still for this group.
+    fn waited(&self, since: std::time::Instant) {
+        let ms = since.elapsed().as_millis();
+        if ms > 1000 {
+            log(&format!("{} waited {ms} ms for {}", std::thread::current().name().unwrap_or("a thread"), self.name));
+        }
     }
 
     /// The link, for world generation: after the game's calls, but never kept waiting for long.
@@ -107,6 +119,7 @@ impl Group {
                 std::thread::sleep(std::time::Duration::from_micros(200));
             }
             let guard = self.link.lock().ok()?;
+            self.waited(started);
             if self.wanted.load(Ordering::Acquire) == 0 || started.elapsed().as_millis() >= 100 {
                 return Some(guard);
             }
@@ -397,7 +410,7 @@ fn for_group(g: usize, request: &Value) -> Value {
 }
 
 /// A world generation request: on a free helper (brought up to date with the world's setup),
-/// else the main link if it is free, else the next helper as it frees up.
+/// else the next one as it frees up; the main link only while no helper runs.
 fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<Value> {
     let g = match route(request) {
         Route::One(g) => g,
@@ -417,11 +430,7 @@ fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<V
                 if helpers.iter().any(|h| h.state.load(Ordering::Acquire) == HELPER_STOPPED) {
                     wake_helper(g);
                 }
-                if let Ok(mut guard) = group(g)?.link.try_lock() {
-                    if let Some(link) = guard.as_mut().filter(|l| l.ready && !l.taken()) {
-                        return exchange(link, blocks, request);
-                    }
-                }
+                // Not the main link while a helper runs: the game's tick would stand still behind each request.
                 let live: Vec<&Helper> = helpers.iter().filter(running).collect();
                 if live.is_empty() {
                     let mut guard = group(g)?.behind()?;
@@ -576,6 +585,23 @@ fn mirror(from: &std::path::Path, to: &std::path::Path, top: bool) -> std::io::R
     Ok(())
 }
 
+/// A computer that crashes can leave the settings it was writing full of zero bytes, and no mod
+/// starts with those: they are set aside, and the mods write new ones (as `test_mods.py` does).
+fn set_blank_aside(folder: &std::path::Path) {
+    for path in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.path()) {
+        if path.is_dir() {
+            set_blank_aside(&path);
+        } else if path.extension().is_none_or(|e| e != "damaged")
+            && std::fs::read(&path).is_ok_and(|b| !b.is_empty() && b.iter().all(|b| *b == 0))
+        {
+            let mut aside = path.clone().into_os_string();
+            aside.push(".damaged");
+            log(&format!("{} was blank (a crash?): set aside", path.display()));
+            let _ = std::fs::rename(&path, aside);
+        }
+    }
+}
+
 fn start(command: &Value, dir: Option<&str>, group: usize) -> Option<Link> {
     let command: Vec<String> = command.as_array()?.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     let (program, args) = command.split_first()?;
@@ -587,6 +613,9 @@ fn start(command: &Value, dir: Option<&str>, group: usize) -> Option<Link> {
     }
     cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     if let Some(dir) = dir {
+        for settings in ["config", "defaultconfigs"] {
+            set_blank_aside(&std::path::Path::new(dir).join(settings));
+        }
         cmd.current_dir(dir);
     }
     match cmd.spawn() {
@@ -1320,6 +1349,21 @@ static DEBUG_ELSEWHERE: std::sync::LazyLock<AtomicBool> =
 /// Block writes to parked levels, in order: dimension, position, state, flags, ticks waited.
 static PARKED: Mutex<Vec<(String, [i32; 3], String, mod_api::BlockUpdateFlags, u32)>> = Mutex::new(Vec::new());
 
+/// The time a mod's dimension is always drawn at, if it is one whose time stands still.
+fn drawn_time(dimension: &str) -> Option<i64> {
+    static DRAWN: OnceLock<std::collections::HashMap<String, i64>> = OnceLock::new();
+    let drawn = DRAWN.get_or_init(|| {
+        let config: Value = serde_json::from_str(&CONFIG).unwrap_or_default();
+        config["java_dimensions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| Some((d["id"].as_str()?.to_owned(), d["shape"]["drawn_time"].as_i64()?)))
+            .collect()
+    });
+    drawn.get(dimension).copied()
+}
+
 /// Makes the writes kept for parked levels whose level has woken, in their order; gives up on
 /// one after five minutes.
 fn write_parked(host: &mut dyn ServerHost) {
@@ -1330,6 +1374,17 @@ fn write_parked(host: &mut dyn ServerHost) {
     let mut still = Vec::new();
     for (dim, pos, name, flags, waited) in waiting {
         let (Some(level), Some(state)) = (host.level(&dim), host.block_state_id(&name)) else { continue };
+        // Awake, but this chunk is not there: the write would be refused as if nothing had changed.
+        let chunk = [pos[0] >> 4, pos[2] >> 4];
+        if waited < 6000 && level.chunk_ref(host, chunk).is_some_and(|c| !c.loaded(host)) {
+            if let Ok(mut wanted) = WANTED.lock() {
+                if !wanted.iter().any(|(d, c)| *d == dim && *c == chunk) {
+                    wanted.push((dim.clone(), chunk));
+                }
+            }
+            still.push((dim, pos, name, flags, waited + 1));
+            continue;
+        }
         match level.set_block(host, pos, state, flags) {
             Err(mod_api::LevelWriteError::Unavailable) if waited < 6000 => still.push((dim, pos, name, flags, waited + 1)),
             Err(e) => log(&format!("a write to {dim} that waited for the level could not be made: {e:?}")),
@@ -1365,6 +1420,11 @@ fn loaded_for(server: &mut dyn ServerHost, dim: &str, message: &Value) -> bool {
     let Some(level) = server.level(dim) else {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| log(&format!("the mods asked about {dim}, which the server has not opened yet")));
+        if let Ok(mut wanted) = WANTED.lock() {
+            if !wanted.iter().any(|(d, _)| d == dim) {
+                wanted.push((dim.to_owned(), chunk));
+            }
+        }
         return false;
     };
     // Ready as a chunk a player could stand in: generated to the end, its blocks writable.
@@ -1382,6 +1442,27 @@ fn loaded_for(server: &mut dyn ServerHost, dim: &str, message: &Value) -> bool {
     false
 }
 
+/// The chunks just asked for, with two more on every side: code that looks around a place (for a
+/// portal's far side) reads those next, and would be told of one more each time.
+fn want_around() {
+    let Ok(mut wanted) = WANTED.lock() else { return };
+    for (dim, chunk) in wanted.clone() {
+        for i in 0..25 {
+            let near = (dim.clone(), [chunk[0] + i % 5 - 2, chunk[1] + i / 5 - 2]);
+            if !wanted.contains(&near) {
+                wanted.push(near);
+            }
+        }
+    }
+}
+
+/// Opens a dimension nobody was in yet: any command that names one does.
+fn open_dimension(host: &mut dyn ServerHost, dim: &str) {
+    if TICKS.load(Ordering::Relaxed) % 40 == 0 {
+        host.commands().run_command(&format!("execute in {dim} run forceload query"));
+    }
+}
+
 /// Loads the chunks the mods asked for (force-loading them, as `/forceload` does) and lets go,
 /// after 30 seconds, of those held long enough. A chunk someone else forced is left as it was.
 fn load_wanted(host: &mut dyn ServerHost) {
@@ -1389,7 +1470,10 @@ fn load_wanted(host: &mut dyn ServerHost) {
     let wanted = WANTED.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default();
     let mut held = HELD.lock().map(|h| h.clone()).unwrap_or_default();
     for (dim, chunk) in wanted {
-        let Some(level) = host.level(&dim) else { continue };
+        let Some(level) = host.level(&dim) else {
+            open_dimension(host, &dim);
+            continue;
+        };
         let Some(c) = level.chunk_ref(host, chunk) else { continue };
         if c.set_forced(host, true) {
             held.push((dim, chunk, now + 600));
@@ -1646,6 +1730,8 @@ fn player_json(host: &dyn ServerHost, player: PlayerRef) -> Value {
         "name": player.name(host),
         "pos": player.entity().position(host),
         "sneaking": player.entity().is_shift_key_down(host).unwrap_or(false),
+        "windowed": player.entity().level(host).and_then(|l| l.dimension().id(host)).zip(player.entity().position(host))
+            .is_some_and(|(dimension, feet)| portals::windowed(&dimension, feet)),
         "creative": player.is_creative(host).unwrap_or(false),
         "spectator": player.is_spectator(host).unwrap_or(false),
         "selected": player.selected_slot(host),
@@ -2124,6 +2210,10 @@ fn deliver(host: &mut dyn ServerHost, items: &Value) {
                 let at = &item["at"];
                 let pos = [at[0].as_f64().unwrap_or(0.0), at[1].as_f64().unwrap_or(0.0), at[2].as_f64().unwrap_or(0.0)];
                 let rotation = item["rotation"].as_array().map(|r| [num(&r[0]), num(&r[1])]);
+                let (pos, rotation) = match item["dimension"].as_str() {
+                    Some(dimension) if item["through"].is_object() => see_through::arrive(host, dimension, pos, rotation, &item["through"]),
+                    _ => (pos, rotation),
+                };
                 let moved = match item["dimension"].as_str() {
                     Some(dimension) if !host.level(dimension).and_then(|l| l.online_players(host)).is_some_and(|all| all.iter().any(|p| p.entity().id() == player.entity().id())) => player.entity().teleport_to_level(host, dimension, pos, rotation),
                     _ => player.entity().teleport_to(host, pos, rotation),
@@ -2206,6 +2296,14 @@ struct Clicked;
 struct Behaving;
 
 /// The blocks `Behaving` is on.
+/// Blocks whose own code does nothing about a changed neighbour, and those with nothing to say about their shape.
+static DEAF: OnceLock<[std::collections::HashSet<String>; 2]> = OnceLock::new();
+
+/// `of`: 0 a changed neighbour, 1 its shape.
+fn deaf(of: usize, state: &str) -> bool {
+    DEAF.get().is_some_and(|d| d[of].contains(state.split('[').next().unwrap_or(state)))
+}
+
 static TICKING_BLOCKS: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
 
 /// A mod's plant, where world generation scatters it: on what its own rule allowed when it was exported.
@@ -2293,10 +2391,13 @@ impl BlockPart for Behaving {
 
     /// A neighbour changed: the block's own `neighborChanged` runs (a waystone's half, a mod's
     /// redstone part); its writes are made at the end of the tick.
-    fn neighbor_changed(&self, level: &mut dyn mod_api::LevelTicksHost, event: &mut mod_api::NeighborChangedEvent) {
+    fn neighbor_changed(&self, level: &mut dyn mod_api::LevelWriteHost, event: &mut mod_api::NeighborChangedEvent) {
         let Some(state) = level.state_string(event.state) else {
             return;
         };
+        if deaf(0, &state) {
+            return;
+        }
         let changed = BLOCK_NAMES
             .get()
             .and_then(|names| names.iter().find(|(_, (key, _))| *key == event.changed))
@@ -2314,6 +2415,9 @@ impl BlockPart for Behaving {
 
     fn update_shape(&self, level: &mut dyn mod_api::LevelTicksHost, event: &mut mod_api::UpdateShapeEvent) -> Option<mod_api::BlockState> {
         let state = level.state_string(event.state)?;
+        if deaf(1, &state) {
+            return Some(event.state);
+        }
         let neighbour = level.state_string(event.neighbour)?;
         let request = json!({
             "op": "shape",
@@ -2930,7 +3034,7 @@ impl ItemPart for Acting {
         }
     }
 
-    fn use_animation(&self, _host: &dyn ClientHost, event: &mut mod_api::UseAnimationEvent<'_>) {
+    fn use_animation(&self, _host: &dyn mod_api::Host, event: &mut mod_api::UseAnimationEvent<'_>) {
         if let Some(animation) = self.animation {
             *event.animation = animation;
         }
@@ -3228,6 +3332,10 @@ impl Hooks for Mod {
         mods_folder::server_tick(host);
         creatures::server_tick(host);
         portals::server_tick(host);
+        if TICKS.load(Ordering::Relaxed) % 10 == 0 {
+            kinds::first_players(host);
+        }
+        see_through::server_tick(host);
         crafting::server_tick(host);
         load_wanted(host);
         write_parked(host);
@@ -3364,6 +3472,34 @@ impl Hooks for Mod {
 
     fn setting_changed(&self, host: &mut dyn ClientHost, event: &mut mod_api::SettingChangedEvent<'_>) {
         save_setting(host, event.key);
+    }
+
+    fn camera_pose(&self, host: &dyn ClientHost, event: &mut mod_api::CameraPoseEvent<'_>) {
+        let (yaw, pitch) = (event.yaw, event.pitch);
+        see_through::camera(host.dimension(), &mut event.position, yaw, pitch);
+    }
+
+    /// Horizon takes a mod's own kinds in loot tables where a mod listens for them, and refuses every world otherwise.
+    /// shortcut: the mods' code is not asked yet: such a function changes nothing, such a condition never holds.
+    fn loot_function(&self, _event: &mut mod_api::LootFunctionEvent<'_>) {}
+
+    fn loot_condition(&self, _event: &mut mod_api::LootConditionEvent<'_>) {}
+
+    fn register_render_pipelines(&self, _context: &RegistrationContext, event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
+        see_through::register(event);
+    }
+
+    fn render_level_stage(&self, host: &dyn ClientHost, event: &mut mod_api::RenderLevelStageEvent<'_>) {
+        see_through::draw(host, event);
+    }
+
+    fn portal_spawn(&self, _host: &dyn mod_api::LevelHost, event: &mut mod_api::PortalSpawnEvent) -> Flow {
+        let dimension = event.dimension.key().to_string();
+        if see_through::lit(&dimension, [event.pos.x, event.pos.y, event.pos.z]) { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn client_resources_reloaded(&self, _host: &mut dyn ClientHost, _event: &mut mod_api::ClientResourcesReloadedEvent) {
+        see_through::reloaded();
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
@@ -3555,20 +3691,7 @@ impl Hooks for Mod {
     /// A mod dimension whose time stands still under its mod's own timeline is drawn at the time
     /// the packer chose (`drawn_time`), as its fixed sky looks on Java; the clock is untouched.
     fn sky_environment(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::SkyEnvironmentEvent) {
-        static DRAWN: std::sync::OnceLock<std::collections::HashMap<String, i64>> = std::sync::OnceLock::new();
-        let drawn = DRAWN.get_or_init(|| {
-            let config: Value = serde_json::from_str(&CONFIG).unwrap_or_default();
-            config["java_dimensions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|d| Some((d["id"].as_str()?.to_owned(), d["shape"]["drawn_time"].as_i64()?)))
-                .collect()
-        });
-        if drawn.is_empty() {
-            return;
-        }
-        if let Some(time) = drawn.get(host.dimension()) {
+        if let Some(time) = drawn_time(host.dimension()) {
             event.day_time = event.day_time.div_euclid(24000) * 24000 + time;
         }
     }
@@ -3627,11 +3750,15 @@ impl Hooks for Mod {
     /// A world opened: the mods' saved data and block entities are kept in its folder
     /// (`<world>/copperbrew/`), so they travel with the world and its backups.
     fn server_started(&self, host: &mut dyn ServerHost, _: &mut mod_api::ServerStartedEvent) {
+        see_through::forget();
         let Some(dir) = host.world_dir() else {
+            portals::opened(None);
             log("no world folder: the mods' data stays in the instance's copperbrew folder");
             return;
         };
         let dir = dir.join("copperbrew");
+        let _ = std::fs::create_dir_all(&dir);
+        portals::opened(Some(&dir));
         let world = json!({ "op": "world", "dir": dir.to_string_lossy() });
         call(host, world.clone());
         // The mods' code reads the world's game rules, as Horizon has them.
@@ -3808,6 +3935,9 @@ impl Hooks for Mod {
             config["own_behaviour"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
         );
         let mut behaving = 0;
+        let _ = DEAF.set(["neighbour", "shape"].map(|of| {
+            config["deaf"][of].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+        }));
         for block in config["own_behaviour"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let key = r.block_key(block);
             r.block_part(key, Behaving);

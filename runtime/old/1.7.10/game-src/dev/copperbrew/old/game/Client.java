@@ -184,6 +184,7 @@ public final class Client {
         }
         return Sides.onClient(() -> {
             boolean any = !manager.receivedPacketsQueue.isEmpty();
+            Object before = minecraft.theWorld;
             try {
                 manager.processReceivedPackets();
             } catch (RuntimeException | LinkageError e) {
@@ -205,7 +206,8 @@ public final class Client {
                     Bridge.problem(e.getCause());
                 }
             }
-            if (minecraft.currentScreen instanceof GuiDownloadTerrain) {
+            // The loading screen, or what a mod shows instead: the game closes it once the player has a place.
+            if (minecraft.currentScreen instanceof GuiDownloadTerrain || minecraft.theWorld != before && minecraft.currentScreen != null) {
                 minecraft.displayGuiScreen(null);
             }
             return any;

@@ -184,6 +184,7 @@ public final class Client {
                     return any;
                 }
                 any = true;
+                Object before = minecraft.world;
                 task.run();
                 try {
                     task.get();
@@ -191,7 +192,8 @@ public final class Client {
                     Bridge.problem(e.getCause());
                 }
                 world();
-                if (minecraft.currentScreen instanceof GuiDownloadTerrain) {
+                // The loading screen, or what a mod shows instead: the game closes it once the player has a place.
+                if (minecraft.currentScreen instanceof GuiDownloadTerrain || minecraft.world != before && minecraft.currentScreen != null) {
                     minecraft.displayGuiScreen(null);
                 }
             }

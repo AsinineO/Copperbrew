@@ -269,6 +269,10 @@ final class Export {
                     Sprites.name(atlas.getAtlasSprite(of.getFlowing().toString()), "block")));
         }
         out.addProperty("java_own_behaviour", !fluid); // it flows in Horizon
+        // What it does nothing about, so that Horizon need not ask.
+        boolean looks = overrides(block, Block.class, "func_176221_a");
+        out.addProperty("java_neighbour", looks || overrides(block, Block.class, "func_189540_a") || overrides(block, Block.class, "onNeighborChange"));
+        out.addProperty("java_shape", looks);
         out.addProperty("java_block_entity", block.hasTileEntity(usual));
         if (!properties.isEmpty()) {
             JsonObject declared = new JsonObject();

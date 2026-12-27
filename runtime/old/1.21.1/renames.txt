@@ -471,3 +471,5 @@ neo\("onInteractEntity", player, entity, hand, entity\.position\(\)\) instanceof
 net\.minecraft\.server\.permissions\.LevelBasedPermissionSet\.forLevel\(\s*net\.minecraft\.server\.permissions\.PermissionLevel\.byId\(level\)\) => level
 [ImmersivePortals.java]
 , yaw, pitch, false\); => , yaw, pitch);
+[BridgePlayer.java]
+, net\.minecraft\.world\.entity\.InsideBlockEffectApplier\.NOOP, true\) => )

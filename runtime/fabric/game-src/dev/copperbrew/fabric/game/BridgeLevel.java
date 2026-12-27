@@ -528,13 +528,25 @@ public class BridgeLevel extends ServerLevel {
     public int getHeight(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z) {
         BridgeChunk chunk = (BridgeChunk) chunks.getChunkNow(x >> 4, z >> 4);
         int[] known = chunk == null ? null : chunk.heights.get(type);
+        long key = net.minecraft.world.level.ChunkPos.pack(x >> 4, z >> 4);
+        if (known == null && heightless != null && heightless.contains(key)) {
+            return getMinY(); // unknown
+        }
         return known != null ? known[(x & 15) + (z & 15) * 16] : bridge.askingIn(elsewhere,
                 () -> bridge.height(type, x, z, getMinY(), all -> {
                     if (chunk != null) {
                         chunk.heights.put(type, all);
                     }
+                }, () -> {
+                    if (heightless == null) {
+                        heightless = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+                    }
+                    heightless.add(key);
                 }));
     }
+
+    /** Chunks Horizon has no heights of (not loaded), so that they are asked for once a request, not per column. */
+    private it.unimi.dsi.fastutil.longs.LongOpenHashSet heightless;
 
     /** Forgets every copied section: called as each request starts. */
     int blockEntityCount() {
@@ -553,6 +565,7 @@ public class BridgeLevel extends ServerLevel {
     }
 
     void forgetSections() {
+        heightless = null;
         alreadyState = null;
         chunks.forgetSections();
     }

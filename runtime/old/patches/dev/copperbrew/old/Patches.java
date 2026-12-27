@@ -10,7 +10,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.InsnList;
+import org.objectweb.asm.tree.InsnNode;
+import org.objectweb.asm.tree.JumpInsnNode;
+import org.objectweb.asm.tree.LabelNode;
+import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
+import org.objectweb.asm.tree.VarInsnNode;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.Mixins;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
@@ -54,7 +62,8 @@ public final class Patches implements IMixinErrorHandler {
                 }
                 while (true) {
                     try {
-                        return method.invoke(mixin, args);
+                        Object done = method.invoke(mixin, args);
+                        return node != null && HELPER && drawsNothing(node) ? (method.getReturnType() == boolean.class ? (Object) true : done) : done;
                     } catch (InvocationTargetException e) {
                         if (before == null || !leftOut(node.name, e.getCause())) {
                             throw e.getCause();
@@ -72,6 +81,46 @@ public final class Patches implements IMixinErrorHandler {
         } catch (ReflectiveOperationException e) {
             System.err.println("Copperbrew: a mod's patch that fails stops the others: " + e);
         }
+    }
+
+    /** A process that only makes land: see {@code own_folder} and the helpers in horizon-bridge. */
+    private static final boolean HELPER = Boolean.getBoolean("copperbrew.bridge.helper");
+    /** What loads the pictures, models and sounds, by the names of 1.20 and later, then 1.16.5's. */
+    private static final List<String> DRAWING = java.util.Arrays.asList(
+            "resources/model/ModelManager", "sounds/SoundManager", "particle/ParticleEngine", "resources/PaintingTextureManager",
+            "resources/MobEffectTextureManager", "renderer/block/BlockRenderDispatcher", "renderer/entity/ItemRenderer",
+            "renderer/model/ModelManager", "audio/SoundHandler", "particle/ParticleManager", "renderer/texture/PaintingSpriteUploader",
+            "renderer/texture/PotionSpriteUploader", "renderer/BlockRendererDispatcher", "renderer/ItemRenderer");
+
+    /** The game's resource manager takes no listener that loads {@link #DRAWING}; whether this was its class. */
+    private static boolean drawsNothing(ClassNode node) {
+        if (!node.name.endsWith("ReloadableResourceManager") || (node.access & Opcodes.ACC_INTERFACE) != 0) {
+            return false;
+        }
+        boolean found = false;
+        for (MethodNode method : node.methods) {
+            if (!method.desc.matches("\\(Lnet/minecraft/[\\w/]*ReloadListener;\\)V") || (method.access & Opcodes.ACC_STATIC) != 0) {
+                continue;
+            }
+            InsnList first = new InsnList();
+            for (String each : DRAWING) {
+                String name = "net/minecraft/client/" + each;
+                if (Thread.currentThread().getContextClassLoader().getResource(name + ".class") == null) {
+                    continue; // another version's
+                }
+                LabelNode next = new LabelNode();
+                first.add(new VarInsnNode(Opcodes.ALOAD, 1));
+                first.add(new TypeInsnNode(Opcodes.INSTANCEOF, name));
+                first.add(new JumpInsnNode(Opcodes.IFEQ, next));
+                first.add(new InsnNode(Opcodes.RETURN));
+                first.add(next);
+                first.add(new org.objectweb.asm.tree.FrameNode(Opcodes.F_SAME, 0, null, 0, null));
+            }
+            method.instructions.insert(first);
+            found = true;
+        }
+        System.err.println("Copperbrew: a helper " + (found ? "loads no pictures, models and sounds" : "loads all the game draws with"));
+        return found;
     }
 
     /** A patch no longer must find its place, unless it says so itself. */

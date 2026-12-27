@@ -306,6 +306,7 @@ final class Neighbours {
                 nbt.setString("id", kind.toString());
                 nbt.setIntArray("UUID", id);
                 Creatures.adopt(entity);
+                nbt.setTag("horizon:attachments", Creatures.kept(entity));
             }
             m = Bridge.tell(world, "entity");
             m.addProperty("type", nbt.getString("id"));

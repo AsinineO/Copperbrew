@@ -116,7 +116,9 @@ final class BridgeChunk extends Chunk {
         if (entity != null && entity.shouldRefresh(world, pos, old, state)) {
             world.removeTileEntity(pos);
         }
-        if (!Ops.set(world, pos, world.actual(pos, state), world.flags)) {
+        // The same block in another state, told to nobody: newer versions would still ask its neighbours (16: not).
+        int flags = other || (world.flags & 1) != 0 ? world.flags : world.flags | 16;
+        if (!Ops.set(world, pos, world.actual(pos, state), flags)) {
             read[pos.getY() >> 4] = NEVER;
             return null;
         }

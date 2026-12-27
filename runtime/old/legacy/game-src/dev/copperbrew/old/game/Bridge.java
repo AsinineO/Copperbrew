@@ -58,12 +58,36 @@ final class Bridge {
         }
     }
 
+    /**
+     * Starting leaves gigabytes nothing uses, which Java gives back only after a full collection; Java 8 leaves
+     * out one asked for while any thread is in native code that holds an array, and says nothing.
+     */
+    static void tidy() {
+        long before = collections();
+        for (int i = 0; i < 100 && collections() == before; i++) {
+            System.gc();
+            try {
+                Thread.sleep(i == 0 ? 0 : 20);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    private static long collections() {
+        long count = 0;
+        for (java.lang.management.GarbageCollectorMXBean each : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+            count += each.getName().contains("Old") ? each.getCollectionCount() : 0;
+        }
+        return count;
+    }
+
     static void serve() throws IOException {
         in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         JsonObject ready = new JsonObject();
         ready.addProperty("ready", true);
         forgetClassFiles();
-        System.gc(); // starting leaves gigabytes nothing uses, and Java 8 gives them back only after this
+        tidy();
         send(ready);
         String line;
         while ((line = in.readLine()) != null) {
