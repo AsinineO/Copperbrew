@@ -65,6 +65,7 @@ final class BridgeWorld extends WorldServer {
     BridgeWorld(MinecraftServer server, ISaveHandler saves, WorldSettings settings, int dimension, Profiler profiler) {
         super(server, saves, "bridge", dimension, settings, profiler);
         name = BridgeServer.name(dimension);
+        difficultySetting = net.minecraft.world.EnumDifficulty.NORMAL; // until Horizon says
         thePlayerManager = new Watched(this);
         addWorldAccess(new Told());
     }

@@ -739,6 +739,7 @@ public final class Bridge {
             if (first) {
                 BridgeTicks.serverStart(server);
             }
+            BridgeLives.loaded(level);
             BridgeTicks.levelStart(level);
             for (BridgePlayer p : here) {
                 p.tickCount++;
@@ -1196,19 +1197,28 @@ public final class Bridge {
         at.add(sy);
         at.add(sz);
         q.add("at", at);
+        List<Integer> place = List.of(sx, sy, sz);
+        Copied before = featureWrites == null ? null : COPIED.get(place);
+        if (before != null) {
+            q.addProperty("have", before.hash);
+        }
         JsonObject answer = ask(q);
         var section = new net.minecraft.world.level.chunk.LevelChunkSection(
                 sectionFactory());
         JsonArray palette = answer.getAsJsonArray("palette");
-        String data = palette == null ? "" : answer.get("data").getAsString();
-        if (palette == null || data.length() != 4096 && palette.size() != 1) {
+        boolean same = before != null && answer.has("same");
+        String data = same ? before.data : palette == null ? "" : answer.get("data").getAsString();
+        if (!same && (palette == null || data.length() != 4096 && palette.size() != 1)) {
             MISSING_SECTIONS.add(section);
             return section;
         }
-        BlockState[] states = new BlockState[palette.size()];
-        for (int i = 0; i < states.length; i++) {
+        BlockState[] states = same ? before.states : new BlockState[palette.size()];
+        for (int i = 0; i < states.length && !same; i++) {
             states[i] = palette.get(i).isJsonNull() ? net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()
                     : parse(palette.get(i).getAsString());
+        }
+        if (answer.has("hash")) {
+            COPIED.put(place, new Copied(answer.get("hash").getAsString(), states, data));
         }
         for (int i = 0; i < 4096 && !(data.isEmpty() && states[0].isAir()); i++) {
             BlockState state = states[data.isEmpty() ? 0 : data.charAt(i) - 0x100];
@@ -1218,6 +1228,17 @@ public final class Bridge {
         }
         return section;
     }
+
+    /** What a section held when world generation last read it; Horizon says whether it still does. */
+    private record Copied(String hash, BlockState[] states, String data) {
+    }
+
+    private static final java.util.Map<List<Integer>, Copied> COPIED = new java.util.LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(java.util.Map.Entry<List<Integer>, Copied> eldest) {
+            return size() > 1024;
+        }
+    };
 
     private static net.minecraft.core.RegistryAccess sectionRegistries;
     private static net.minecraft.world.level.chunk.PalettedContainerFactory sectionFactory;

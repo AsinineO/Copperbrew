@@ -139,7 +139,9 @@ def main(build, minecraft):
                 for name in z.namelist():
                     if name.endswith((".dll", ".so", ".dylib", ".jnilib")):
                         (natives / name).write_bytes(z.read(name))
-    command = [str(build.runtime_8()), "-XX:+IgnoreUnrecognizedVMOptions", f"-Djava.library.path={natives}", f"-Dcopperbrew.later.java={build.tool('java')}",
+    command = [str(build.runtime_8()), "-XX:+IgnoreUnrecognizedVMOptions",
+               "-XX:InitiatingHeapOccupancyPercent=45",  # its own default: Java 8 looks later than it says, and then stops the game
+               f"-Djava.library.path={natives}", f"-Dcopperbrew.later.java={build.tool('java')}",
                "-Dcopperbrew.later=" + build.later(), "-Dfml.ignoreInvalidMinecraftCertificates=true", "-Dfml.ignorePatchDiscrepancies=true",
                "-cp", os.pathsep.join(map(str, [launch, game, *classpath, shipped])),
                "dev.copperbrew.old.Start", "--tweakClass", "dev.copperbrew.tweak.Tweaker", "--version", minecraft,

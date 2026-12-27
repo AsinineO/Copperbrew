@@ -53,6 +53,7 @@ public final class Lean {
         step("block states", Lean::states);
         step("models", () -> Quads.page(Path.of(System.getProperty("copperbrew.gameDir", "."), "quads.bin")));
         step("textures", Lean::textures);
+        step("drawing buffers", Lean::buffers);
         System.out.println("Copperbrew: made lean in " + (System.nanoTime() - before) / 1_000_000 + " ms");
     }
 
@@ -404,6 +405,24 @@ public final class Lean {
     // Textures
 
     /** The atlases leave the graphics card and the smaller copies of each sprite go; nothing is shown in this window. */
+    /** What the world's chunks would be drawn with, one set for each core: this world is never drawn. */
+    private static String buffers() throws Exception {
+        Class<?> kind;
+        try {
+            kind = Class.forName("net.minecraft.client.renderer.SectionBufferBuilderPool");
+        } catch (ClassNotFoundException absent) {
+            return "none kept in this version";
+        }
+        var all = Minecraft.getInstance().renderBuffers();
+        java.util.Queue<?> free = (java.util.Queue<?>) field(kind, java.util.Queue.class).get(field(all.getClass(), kind).get(all));
+        int count = free.size();
+        for (Object pack : free) {
+            ((AutoCloseable) pack).close();
+        }
+        free.clear();
+        return count + " let go";
+    }
+
     private static String textures() throws ReflectiveOperationException {
         var manager = Minecraft.getInstance().getTextureManager();
         long[] pixels = {0, 0};

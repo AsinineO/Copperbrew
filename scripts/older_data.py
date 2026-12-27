@@ -338,7 +338,9 @@ def dimension_type(o):
             o |= {"timelines": "#minecraft:in_overworld", "default_clock": "minecraft:overworld"} if fixed is None else {}
     if fixed is not None:
         o["has_fixed_time"] = True
-    return {**o, "attributes": a, "has_ender_dragon_fight": False}
+    if not o.get("infiniburn", "#").startswith("#"):  # until 1.18.1
+        o["infiniburn"] = "#" + o["infiniburn"]
+    return {"min_y": 0, "height": 256, **o, "attributes": a, "has_ender_dragon_fight": False}  # both unsaid until 1.17
 
 
 def feature(o):

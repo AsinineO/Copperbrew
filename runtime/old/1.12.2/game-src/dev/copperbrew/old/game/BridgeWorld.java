@@ -78,6 +78,29 @@ final class BridgeWorld extends WorldServer {
         addEventListener(new Told());
     }
 
+    /** As {@code WorldServerMulti}: every dimension shares the surface's loot tables, advancements and saved data. */
+    @Override
+    public net.minecraft.world.World init() {
+        BridgeWorld surface = provider.getDimension() == 0 ? null : BridgeServer.world(0);
+        if (surface == null) {
+            return super.init();
+        }
+        mapStorage = surface.mapStorage;
+        worldScoreboard = surface.worldScoreboard;
+        lootTable = surface.lootTable;
+        advancementManager = surface.advancementManager;
+        String kept = net.minecraft.village.VillageCollection.fileNameForProvider(provider);
+        villageCollection = (net.minecraft.village.VillageCollection) perWorldStorage.getOrLoadData(net.minecraft.village.VillageCollection.class, kept);
+        if (villageCollection == null) {
+            villageCollection = new net.minecraft.village.VillageCollection(this);
+            perWorldStorage.setData(kept, villageCollection);
+        } else {
+            villageCollection.setWorldsForAll(this);
+        }
+        initCapabilities();
+        return this;
+    }
+
     @Override
     public IChunkProvider createChunkProvider() {
         return new Chunks(this, saveHandler.getChunkLoader(provider), provider.createChunkGenerator());

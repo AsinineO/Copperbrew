@@ -260,6 +260,7 @@ getDataVersion\(\)\.getVersion\(\) => getWorldVersion()
 p\.sendSystemMessage\(message, overlay\) => p.sendMessage(message, type, from)
 
 [BridgeServer.java]
+^    private static volatile BridgeServer current; =>     /** Enough of a server for mods' code to read a new world's settings from, and to add to them. */\n    static BridgeServer toAsk(net.minecraft.world.level.storage.WorldData settings) throws ReflectiveOperationException {\n        BridgeServer server = Allocate.instance(BridgeServer.class);\n        server.registries = HorizonExport.registries();\n        set(server, "worldData", settings);\n        return server;\n    }\n\n    private static volatile BridgeServer current;
 drop withStandIn
 drop stem
 drop addFields
@@ -279,6 +280,7 @@ drop sequences
 ^ +sequences = null;\n => 
 
 [BridgePlayer.java]
+setPortalCooldown\(0\); => try {\n                var wait = Names.declaredField(net.minecraft.world.entity.Entity.class, "portalCooldown");\n                wait.setAccessible(true);\n                wait.setInt(this, 0);\n            } catch (ReflectiveOperationException e) {\n                throw new IllegalStateException(e);\n            }
 super\(server, level, new GameProfile\(uuid, name\)\) => super(server, level, new GameProfile(uuid, name), new net.minecraft.server.level.ServerPlayerGameMode(level))
 ^        setBoundingBox\(makeBoundingBox\(\)\);\n =>         setBoundingBox(getDimensions(getPose()).makeBoundingBox(position));\n
 \bgetAbilities\(\) => abilities

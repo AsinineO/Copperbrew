@@ -474,8 +474,7 @@ All general, found by adding Terralith and its library Lithostitched:
   too were left out, Horizon's screen pictures must be under `gui/`, and a menu larger than the screen was cut by OpenGL.
 - **Fixed (general): creatures and players in mods' menus** are drawn (Hats' preview), and machines drawn by a mod's code
   are lit by the block beside them.
-- **Immersive Portals (1.21.1) loads and its portals tick in the engine, but nothing can be seen through one**: Java's
-  renderer draws the other side, and Horizon offers mods no way to draw a second view.
+- **Immersive Portals (1.21.1)**: its portals are see-through since 27 December 2026, see "Windows into other dimensions".
 
 ## Every version in one game: memory, ticks and settings (26 December 2026)
 
@@ -554,12 +553,29 @@ All general, found by adding Terralith and its library Lithostitched:
   server, creating its worlds, the client's tick. Seen running for TerraBlender, WorldWeaver, Fabric API,
   Immersive Portals and others.
 - **Immersive Portals (1.21.1): a portal made with `/portal make_portal` takes the player** to the place and
-  facing its own numbers give, both ways between the Overworld and the Nether. **Open: the view
-  through the portal is not drawn.** It needs a second world drawn by the renderer, which Horizon's mod
-  interface does not offer; a loading screen shows instead of a seamless step.
+  facing its own numbers give, both ways between the Overworld and the Nether. The view through it: see above.
 - **Preparing mods uses every core and keeps what is done**: 3 min 27 s to 34 s for an unchanged folder;
   packing 170 s to 31 s. 274 of 275 packed jars came out byte for byte the same, the other by a known change.
 - **All versions start at once**: from the title into a world went from 2 min 20 s to about 1 min 35 s.
+
+## Windows into other dimensions (27 December 2026)
+
+With Immersive Portals among the mods, every portal is a window one walks through: vanilla's, its own, and other
+mods' (Twilight Forest's pool, Aether, Aurorian, Blue Skies, DivineRPG), without their own waits. Earlier notes said this
+needs a second world drawn by the renderer; it does not. `see_through.rs` sends the far side's blocks to a pipeline
+that follows each line of sight through them (`portal.wgsl`), `portals.rs` learns where each portal leads.
+
+- **Mods' portals that do not say where they lead become windows after the first trip.** The far land must be made
+  first: 1 to 60 seconds, longest right after a world opens.
+- **Not drawn in a window**: creatures, blocks with models of their own, clouds, another portal, and what is over
+  about 100 blocks away. Irregular shapes are shown as a rectangle; one biome's colours for the whole window.
+- Guests on a LAN world do not get windows.
+- **Fixed: old mods' return portals were missing.** Their engines read land not made yet as air, and Horizon drops
+  writes to a dimension in the moments around waking: reads now say the land is not there, writes are checked and
+  done again (`written`, `write_parked` in `lib.rs`).
+- **Fixed: a whole version's dimensions were sometimes empty** ("no dimension blue_skies:everbright"). Two threads
+  added to one of Minecraft's plain maps while mods loaded, Forge then skipped every mod's setup. Those methods now
+  let one in at a time (`oneAtATime` in `Patches.java`). Chunks saved empty before the fix stay empty.
 
 ## The launcher's Play button starts plain Horizon (24 December 2026)
 

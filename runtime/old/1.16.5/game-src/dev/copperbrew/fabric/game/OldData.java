@@ -42,7 +42,28 @@ final class OldData {
                 System.err.println("Copperbrew: dimension " + id + " not read: " + e);
             }
         }
+        coded(made);
         return made;
+    }
+
+    /** The dimensions no data file says: until 1.18 a mod's code, or its library's, could add them as a server loads its levels. */
+    static final java.util.Set<ResourceLocation> CODED = new java.util.LinkedHashSet<>();
+
+    private static void coded(MappedRegistry<LevelStem> made) {
+        try {
+            var settings = world("world");
+            BridgeServer server = BridgeServer.toAsk(settings);
+            BridgeMixins.run(server, net.minecraft.server.MinecraftServer.class, "loadLevel");
+            for (var entry : settings.worldGenSettings().dimensions().entrySet()) {
+                ResourceLocation id = entry.getKey().location();
+                if (!id.getNamespace().equals("minecraft") && made.get(id) == null) {
+                    made.register(entry.getKey(), entry.getValue(), Lifecycle.stable());
+                    CODED.add(id);
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            System.err.println("Copperbrew: the dimensions mods add in code not read: " + e);
+        }
     }
 
     /** Recipes, loot, tags and the rest a server loads; its tags become the game's. */

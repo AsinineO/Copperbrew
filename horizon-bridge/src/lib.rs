@@ -81,6 +81,10 @@ struct Group {
     link: Mutex<Option<Link>>,
     /// Calls of the game itself waiting for the link: world generation lets them go first.
     wanted: AtomicU64,
+    /// When the game last took the link (`now_ms`): its next call mostly follows at once.
+    taken: AtomicU64,
+    /// The milliseconds world generation had the link since then.
+    generated: AtomicU64,
     /// Helpers serve only world generation (mod features, terrain, structures, biomes), whose
     /// requests carry all they need, so Horizon's world generation threads place mods' features
     /// side by side instead of queueing for the one link the game's ticks also use. Each keeps the
@@ -98,6 +102,8 @@ impl Group {
         let started = std::time::Instant::now();
         self.wanted.fetch_add(1, Ordering::AcqRel);
         let guard = self.link.lock().ok();
+        self.taken.store(now_ms(), Ordering::Release);
+        self.generated.store(0, Ordering::Release);
         self.wanted.fetch_sub(1, Ordering::AcqRel);
         self.waited(started);
         guard
@@ -115,14 +121,21 @@ impl Group {
     fn behind(&self) -> Option<std::sync::MutexGuard<'_, Option<Link>>> {
         let started = std::time::Instant::now();
         loop {
-            while self.wanted.load(Ordering::Acquire) > 0 && started.elapsed().as_millis() < 100 {
-                std::thread::sleep(std::time::Duration::from_micros(200));
+            // Never in the lock's own line, where a dozen threads would each go before the waiting tick.
+            // Between two calls of a busy game there is time for little things, or for one big one.
+            let since = now_ms().saturating_sub(self.taken.load(Ordering::Acquire));
+            let room = since >= 5 && self.generated.load(Ordering::Acquire) < 25 || since >= 60;
+            if self.wanted.load(Ordering::Acquire) == 0 && room || started.elapsed().as_secs() >= 2 {
+                match self.link.try_lock() {
+                    Ok(guard) => {
+                        self.waited(started);
+                        return Some(guard);
+                    }
+                    Err(std::sync::TryLockError::Poisoned(_)) => return None,
+                    Err(std::sync::TryLockError::WouldBlock) => {}
+                }
             }
-            let guard = self.link.lock().ok()?;
-            self.waited(started);
-            if self.wanted.load(Ordering::Acquire) == 0 || started.elapsed().as_millis() >= 100 {
-                return Some(guard);
-            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
         }
     }
 }
@@ -141,8 +154,12 @@ const HELPER_RUNNING: u8 = 2;
 
 /// Seconds since the bridge started: helpers' idle clock.
 fn now_s() -> u64 {
+    now_ms() / 1000
+}
+
+fn now_ms() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_secs()
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 
 /// How long a helper may go without world generation work before it is stopped to free its
@@ -298,6 +315,8 @@ fn start_groups(config: &Value) {
             name: entry["name"].as_str().unwrap_or("java").to_owned(),
             link: Mutex::new(start(&entry["command"], dir, g)),
             wanted: AtomicU64::new(0),
+            taken: AtomicU64::new(0),
+            generated: AtomicU64::new(0),
             helpers: (0..helpers)
                 .map(|i| {
                     // With many loaders most have no part in most worlds' generation: theirs start when asked.
@@ -409,6 +428,18 @@ fn for_group(g: usize, request: &Value) -> Value {
     request
 }
 
+/// A world generation request on the group's main link, while it has no helper for it.
+fn generate_on_main(g: usize, blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<Value> {
+    let group = group(g)?;
+    let mut guard = group.behind()?;
+    let link = guard.as_mut()?;
+    link.wait_ready()?;
+    let started = std::time::Instant::now();
+    let answer = exchange(link, blocks, request);
+    group.generated.fetch_add(started.elapsed().as_millis() as u64, Ordering::AcqRel);
+    answer
+}
+
 /// A world generation request: on a free helper (brought up to date with the world's setup),
 /// else the next one as it frees up; the main link only while no helper runs.
 fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<Value> {
@@ -433,10 +464,7 @@ fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<V
                 // Not the main link while a helper runs: the game's tick would stand still behind each request.
                 let live: Vec<&Helper> = helpers.iter().filter(running).collect();
                 if live.is_empty() {
-                    let mut guard = group(g)?.behind()?;
-                    let link = guard.as_mut()?;
-                    link.wait_ready()?;
-                    return exchange(link, blocks, request);
+                    return generate_on_main(g, blocks, request);
                 }
                 static NEXT: AtomicU64 = AtomicU64::new(0);
                 let i = NEXT.fetch_add(1, Ordering::Relaxed) as usize % live.len();
@@ -447,9 +475,7 @@ fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<V
             if slot.0.is_none() {
                 // Stopped while this request waited for it.
                 drop(slot);
-                let mut guard = group(g)?.behind()?;
-                let link = guard.as_mut()?;
-                return exchange(link, blocks, request);
+                return generate_on_main(g, blocks, request);
             }
             let (link, seen) = &mut *slot;
             let link = link.as_mut()?;
@@ -463,12 +489,7 @@ fn call_generation(blocks: Option<&mut dyn Blocks>, request: &Value) -> Option<V
             }
             exchange(link, blocks, request)?
         }
-        None => {
-            let mut guard = group(g)?.behind()?;
-            let link = guard.as_mut()?;
-            link.wait_ready()?;
-            return exchange(link, blocks, request);
-        }
+        None => return generate_on_main(g, blocks, request),
     };
     if let Some(made) = answer["adopt"].as_array().filter(|m| !m.is_empty()) {
         if let Ok(mut adopt) = ADOPT.lock() {
@@ -511,11 +532,14 @@ const JAVA_MEMORY: &[&str] = &[
     "-XX:MinHeapFreeRatio=5",
     "-XX:MaxHeapFreeRatio=10",
     "-XX:GCTimeRatio=4", // collect more often before taking more memory: as quick to start, 0.4 GB less at its highest
+    "-XX:-G1UseAdaptiveIHOP", // a heap kept this small is always nearly full: Java would look for garbage without end, most of a core in each process
+    "-XX:InitiatingHeapOccupancyPercent=93",
     "-XX:ParallelGCThreads=4", // Java would make one for each core in each process, with memory of its own
     "-XX:ConcGCThreads=2",
     "-XX:+UseStringDeduplication",
     "-XX:+UnlockExperimentalVMOptions",
     "-XX:G1MaxNewSizePercent=8", // new objects: Java 8 never gives back what they once took (0.7 GB seen)
+    "-Dorg.lwjgl.system.allocator=system", // LWJGL's own keeps what was freed: a gigabyte once the pictures are loaded
     "-Xms64m",
     "-Xmx3g",
     "-XX:ReservedCodeCacheSize=160m",
@@ -1110,6 +1134,10 @@ trait Blocks {
     fn state(&mut self, _pos: [i32; 3]) -> Option<mod_api::BlockState> {
         None
     }
+    /// Whether the chunk is there to be read: one still being made reads as air.
+    fn there(&mut self, _chunk: [i32; 2]) -> bool {
+        true
+    }
     /// The name of a state `state` gave.
     fn name(&mut self, _state: mod_api::BlockState) -> Option<String> {
         None
@@ -1161,6 +1189,11 @@ struct ServerBlocks<'a>(&'a mut dyn ServerHost, &'a str);
 impl Blocks for ServerBlocks<'_> {
     fn dimension(&self) -> Option<&str> {
         Some(self.1)
+    }
+
+    fn there(&mut self, chunk: [i32; 2]) -> bool {
+        // Its neighbours may still be missing: what stands in it can be read all the same.
+        self.0.level(self.1).and_then(|level| level.chunk_ref(self.0, chunk)).is_none_or(|c| c.loaded(self.0))
     }
 
     fn server(&mut self) -> Option<&mut dyn ServerHost> {
@@ -1241,7 +1274,7 @@ impl Blocks for ServerBlocks<'_> {
             return false;
         };
         match host.block_state_id(name) {
-            Some(state) => match level.set_block(host, pos, state, flags) {
+            Some(state) => match written(host, self.1, level, pos, state, flags) {
                 Ok(changed) => changed,
                 Err(mod_api::LevelWriteError::Unavailable) => {
                     // A parked level (no player in it): the write waits until it wakes, as the
@@ -1346,6 +1379,33 @@ impl Blocks for ReadBlocks<'_> {
 static DEBUG_ELSEWHERE: std::sync::LazyLock<AtomicBool> =
     std::sync::LazyLock::new(|| AtomicBool::new(std::env::var_os("COPPERBREW_DEBUG_ELSEWHERE").is_some()));
 
+/// For how many ticks somebody has been in each dimension, for those somebody is in.
+static SETTLED: Mutex<std::collections::BTreeMap<String, u32>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// Whether somebody has been in `dim` for that many ticks.
+fn settled(dim: &str, ticks: u32) -> bool {
+    SETTLED.lock().is_ok_and(|s| s.get(dim).is_some_and(|so_far| *so_far >= ticks))
+}
+
+/// What is written before a player wakes a level, or in its first moments, may be gone again: looked after so long,
+/// and no longer: a player there changes blocks too.
+const UNSURE: u32 = 40;
+
+/// [`mod_api::LevelRef::set_block`], looked after where it may not stay (see `write_parked`).
+fn written(host: &mut dyn ServerHost, dim: &str, level: mod_api::LevelRef, pos: [i32; 3], state: mod_api::BlockState, flags: mod_api::BlockUpdateFlags) -> Result<bool, mod_api::LevelWriteError> {
+    if settled(dim, 20) {
+        return level.set_block(host, pos, state, flags);
+    }
+    let before = level.block_state(host, pos);
+    let made = level.set_block(host, pos, state, flags);
+    if let (Ok(true), Some(before), Ok(mut kept)) = (&made, before, KEPT.lock()) {
+        // Written twice: what stood there first is what it goes back to.
+        let first = kept.iter().position(|k| k.0 == dim && k.1 == pos).map(|i| kept.remove(i).3);
+        kept.push((dim.to_owned(), pos, state, first.unwrap_or(before), flags, 0));
+    }
+    made
+}
+
 /// Block writes to parked levels, in order: dimension, position, state, flags, ticks waited.
 static PARKED: Mutex<Vec<(String, [i32; 3], String, mod_api::BlockUpdateFlags, u32)>> = Mutex::new(Vec::new());
 
@@ -1365,18 +1425,59 @@ fn drawn_time(dimension: &str) -> Option<i64> {
 }
 
 /// Makes the writes kept for parked levels whose level has woken, in their order; gives up on
-/// one after five minutes.
-fn write_parked(host: &mut dyn ServerHost) {
+/// one after five minutes. `ticked`: the dimension whose tick just ended, the one Horizon surely
+/// takes writes to then; `None` at the end of the server's tick, for those that do not tick.
+fn write_parked(host: &mut dyn ServerHost, ticked: Option<&str>) {
+    if let (None, Ok(mut settled)) = (ticked, SETTLED.lock()) {
+        let there: std::collections::BTreeSet<String> = creatures::dimensions().into_iter()
+            .filter(|dim| host.level(dim).and_then(|l| l.online_players(host)).is_some_and(|all| !all.is_empty()))
+            .map(|dim| dim.to_string()).collect();
+        settled.retain(|dim, _| there.contains(dim));
+        for dim in there {
+            *settled.entry(dim).or_insert(0) += 1;
+        }
+    }
     let waiting = PARKED.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
-    if waiting.is_empty() {
+    let kept = KEPT.lock().map(|mut k| std::mem::take(&mut *k)).unwrap_or_default();
+    if waiting.is_empty() && kept.is_empty() {
         return;
+    }
+    let awake = SETTLED.lock().map(|s| s.clone()).unwrap_or_default();
+    let others = |dim: &str| ticked.map_or(awake.contains_key(dim), |t| t != dim);
+    let mut keep = Vec::new();
+    for (dim, pos, state, before, flags, ticks) in kept {
+        if others(&dim) {
+            keep.push((dim, pos, state, before, flags, ticks));
+            continue;
+        }
+        if settled(&dim, 20) && ticks % 20 == 0 {
+            if let Some(level) = host.level(&dim).filter(|l| l.block_state(host, pos) == Some(before)) {
+                let again = level.set_block(host, pos, state, flags);
+                if *creatures::DEBUG {
+                    log(&format!("debug: written again at {pos:?} in {dim} after {ticks}: {again:?}"));
+                }
+            }
+        }
+        if !settled(&dim, UNSURE) && ticks < 6000 {
+            keep.push((dim, pos, state, before, flags, ticks + 1));
+        }
     }
     let mut still = Vec::new();
     for (dim, pos, name, flags, waited) in waiting {
-        let (Some(level), Some(state)) = (host.level(&dim), host.block_state_id(&name)) else { continue };
+        if others(&dim) || (1..20).contains(&awake.get(&dim).copied().unwrap_or(0)) {
+            still.push((dim, pos, name, flags, waited));
+            continue;
+        }
+        let Some(state) = host.block_state_id(&name) else { continue };
+        let Some(level) = host.level(&dim) else {
+            if waited < 6000 {
+                still.push((dim, pos, name, flags, waited + 1));
+            }
+            continue;
+        };
         // Awake, but this chunk is not there: the write would be refused as if nothing had changed.
         let chunk = [pos[0] >> 4, pos[2] >> 4];
-        if waited < 6000 && level.chunk_ref(host, chunk).is_some_and(|c| !c.loaded(host)) {
+        if waited < 6000 && !ready(host, level, chunk) {
             if let Ok(mut wanted) = WANTED.lock() {
                 if !wanted.iter().any(|(d, c)| *d == dim && *c == chunk) {
                     wanted.push((dim.clone(), chunk));
@@ -1385,17 +1486,31 @@ fn write_parked(host: &mut dyn ServerHost) {
             still.push((dim, pos, name, flags, waited + 1));
             continue;
         }
-        match level.set_block(host, pos, state, flags) {
+        let made = written(host, &dim, level, pos, state, flags);
+        if *creatures::DEBUG && (waited == 0 || made.is_ok()) {
+            log(&format!("debug: parked {name} at {pos:?} in {dim} after {waited}: {made:?}"));
+        }
+        match made {
             Err(mod_api::LevelWriteError::Unavailable) if waited < 6000 => still.push((dim, pos, name, flags, waited + 1)),
+            // Refused as if nothing had changed: its chunk is not ready yet.
+            Ok(false) if waited < 6000 && level.block_state(host, pos) != Some(state) => still.push((dim, pos, name, flags, waited + 1)),
             Err(e) => log(&format!("a write to {dim} that waited for the level could not be made: {e:?}")),
             Ok(_) => {}
         }
+    }
+    if let Ok(mut k) = KEPT.lock() {
+        k.extend(keep);
     }
     if let Ok(mut p) = PARKED.lock() {
         still.extend(std::mem::take(&mut *p));
         *p = still;
     }
 }
+
+/// Writes to a level nobody was in: dimension, place, what was written, what it replaced, flags,
+/// ticks since.
+#[allow(clippy::type_complexity)]
+static KEPT: Mutex<Vec<(String, [i32; 3], mod_api::BlockState, mod_api::BlockState, mod_api::BlockUpdateFlags, u32)>> = Mutex::new(Vec::new());
 
 /// Chunks of other dimensions the mods' code asked for while they were not loaded: dimension,
 /// chunk. They are loaded after the call (see `load_wanted`); the code asks again later.
@@ -1427,11 +1542,7 @@ fn loaded_for(server: &mut dyn ServerHost, dim: &str, message: &Value) -> bool {
         }
         return false;
     };
-    // Ready as a chunk a player could stand in: generated to the end, its blocks writable.
-    let ready = |c: mod_api::ChunkRef| {
-        c.loaded(server) && c.full_status(server).is_some_and(|s| !matches!(s, mod_api::FullChunkStatus::Inaccessible))
-    };
-    if level.chunk_ref(server, chunk).is_none_or(ready) {
+    if ready(server, level, chunk) {
         return true;
     }
     if let Ok(mut wanted) = WANTED.lock() {
@@ -1440,6 +1551,13 @@ fn loaded_for(server: &mut dyn ServerHost, dim: &str, message: &Value) -> bool {
         }
     }
     false
+}
+
+/// Ready as a chunk a player could stand in: generated to the end, its blocks writable.
+fn ready(host: &dyn ServerHost, level: mod_api::LevelRef, chunk: [i32; 2]) -> bool {
+    level.chunk_ref(host, chunk).is_none_or(|c| {
+        c.loaded(host) && c.full_status(host).is_some_and(|s| !matches!(s, mod_api::FullChunkStatus::Inaccessible))
+    })
 }
 
 /// The chunks just asked for, with two more on every side: code that looks around a place (for a
@@ -1519,7 +1637,7 @@ fn lights(host: &mut dyn ServerHost, wanted: Vec<Value>) -> Vec<Value> {
 
 fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
     if message["q"].as_str() == Some("section") {
-        return section(blocks, &message["at"]);
+        return section(blocks, &message["at"], message["have"].as_str());
     }
     if message["q"].as_str() == Some("light") {
         let light = position(&message["box"]).and_then(|corner| light_box(blocks, corner));
@@ -1610,8 +1728,8 @@ fn forget_section(dimension: &str, x: i32, y: Option<i32>, z: i32) {
 
 /// A 16x16x16 section of the world (section coordinates `at`): a palette of state names and 4096
 /// indices into it, x fastest, then z, then y, each a character from U+0100 on (none when the
-/// palette has one state). An unloaded block reads as air (null).
-fn section(blocks: &mut dyn Blocks, at: &Value) -> Value {
+/// palette has one state); nothing where the chunk is not there yet.
+fn section(blocks: &mut dyn Blocks, at: &Value, have: Option<&str>) -> Value {
     let Some([sx, sy, sz]) = position(at) else {
         return json!({});
     };
@@ -1619,12 +1737,16 @@ fn section(blocks: &mut dyn Blocks, at: &Value) -> Value {
     if let Some(known) = key.as_ref().and_then(|key| SECTIONS.lock().ok()?.get(key).cloned()) {
         return known;
     }
+    if !blocks.there([sx, sz]) {
+        return json!({});
+    }
     let mut palette: Vec<Option<String>> = Vec::new();
     let mut data = String::with_capacity(8192);
     // Horizon's state values where it gives them: each distinct state named once.
     let valued = blocks.state([sx * 16, sy * 16, sz * 16]).is_some();
     let mut seen: std::collections::HashMap<Option<mod_api::BlockState>, usize> = std::collections::HashMap::new();
     let mut last = None;
+    let mut content = std::hash::DefaultHasher::new();
     for y in 0..16 {
         for z in 0..16 {
             for x in 0..16 {
@@ -1639,6 +1761,7 @@ fn section(blocks: &mut dyn Blocks, at: &Value) -> Value {
                                 palette.len() - 1
                             });
                             last = Some((state, index));
+                            std::hash::Hash::hash(&(state, x, y, z), &mut content);
                             index
                         }
                     }
@@ -1655,6 +1778,11 @@ fn section(blocks: &mut dyn Blocks, at: &Value) -> Value {
     }
     if palette.len() == 1 {
         data.clear();
+    }
+    // World generation asks again for what another feature may have changed: most often none did.
+    if key.is_none() && valued {
+        let hash = std::hash::Hasher::finish(&content).to_string();
+        return if have == Some(&hash) { json!({ "same": true }) } else { json!({ "palette": palette, "data": data, "hash": hash }) };
     }
     let answer = json!({ "palette": palette, "data": data });
     if let (Some(key), true, Ok(mut sections)) = (key, valued, SECTIONS.lock()) {
@@ -2733,6 +2861,22 @@ impl mod_api::FeatureType for JavaFeature {
             FEATURE_JAVA_MICROS.fetch_add(a["java_us"].as_u64().unwrap_or(0), Ordering::Relaxed);
             FEATURE_ASKS.fetch_add(a["asks"].as_u64().unwrap_or(0), Ordering::Relaxed);
         }
+        if *creatures::DEBUG {
+            // Which features the time goes to.
+            static EACH: Mutex<std::collections::BTreeMap<String, (u64, u64, u64)>> = Mutex::new(std::collections::BTreeMap::new());
+            if let Ok(mut each) = EACH.lock() {
+                let one = each.entry(feature).or_default();
+                let of = |key: &str| answer.as_ref().and_then(|a| a[key].as_u64()).unwrap_or(0);
+                *one = (one.0 + 1, one.1 + of("java_us"), one.2 + of("asks"));
+                if n % 10_000 == 0 {
+                    let mut most: Vec<_> = std::mem::take(&mut *each).into_iter().collect();
+                    most.sort_by_key(|m| std::cmp::Reverse(m.1.1));
+                    for (feature, (times, us, asks)) in most.into_iter().take(12) {
+                        log(&format!("debug: feature {feature}: {times} times, {} ms in Java, {asks} questions", us / 1000));
+                    }
+                }
+            }
+        }
         if n % 1000 == 0 {
             log(&format!(
                 "{n} mod features placed: {:.1} ms each on average, {:.1} ms of it in Java, {:.0} questions each",
@@ -3338,7 +3482,7 @@ impl Hooks for Mod {
         see_through::server_tick(host);
         crafting::server_tick(host);
         load_wanted(host);
-        write_parked(host);
+        write_parked(host, None);
         write_inventories(host);
         let adopt = ADOPT.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
         for g in 0..group_count() {
@@ -3368,6 +3512,7 @@ impl Hooks for Mod {
         if let mod_api::HostSide::Server(host) = host {
             let Some(dimension) = event.level.dimension().id(host) else { return };
             creatures::level_tick(host, &dimension);
+            write_parked(host, Some(&dimension));
         }
     }
 
@@ -3493,6 +3638,10 @@ impl Hooks for Mod {
         see_through::draw(host, event);
     }
 
+    fn biome_colors(&self, _host: &dyn ClientHost, event: &mut mod_api::BiomeColorsEvent<'_>) {
+        see_through::biome_colors(event.biome, &event.colors);
+    }
+
     fn portal_spawn(&self, _host: &dyn mod_api::LevelHost, event: &mut mod_api::PortalSpawnEvent) -> Flow {
         let dimension = event.dimension.key().to_string();
         if see_through::lit(&dimension, [event.pos.x, event.pos.y, event.pos.z]) { Flow::Cancel } else { Flow::Continue }
@@ -3509,6 +3658,7 @@ impl Hooks for Mod {
             SCREEN_TICKS.fetch_add(1, Ordering::Relaxed);
         }
         send_input();
+        see_through::client_tick(host);
         keys::client_tick(host);
         mods_folder::leave_out_refused();
         mods_folder::client_tick(host);

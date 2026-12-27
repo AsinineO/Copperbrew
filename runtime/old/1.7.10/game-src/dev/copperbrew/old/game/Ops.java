@@ -268,6 +268,7 @@ final class Ops {
         }
         if (request.has("difficulty")) {
             BridgeServer.current.setDifficultyForAllWorlds(net.minecraft.world.EnumDifficulty.getDifficultyEnum(request.get("difficulty").getAsInt()));
+            world.difficultySetting = net.minecraft.world.EnumDifficulty.getDifficultyEnum(request.get("difficulty").getAsInt());
         }
         world.keep(list(request, "changed"), list(request, "unloaded"));
         Neighbours.load(world, request.getAsJsonArray("entities"));

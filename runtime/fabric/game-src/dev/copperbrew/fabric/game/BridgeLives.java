@@ -128,12 +128,29 @@ final class BridgeLives {
     /** Every world of the server, as one starts or stops. */
     static void levels(String when) {
         BridgeServer server = BridgeServer.current();
-        level(server.overworld(), when);
-        for (var id : HorizonExport.levelStems().keySet()) {
-            if (!id.toString().equals("minecraft:overworld")) {
-                level(BridgeLevel.other(((BridgeLevel) server.overworld()).bridge(), id.toString()), when);
+        if (when.equals("Load")) {
+            LOADED.clear();
+            loaded(server.overworld());
+            for (var id : HorizonExport.levelStems().keySet()) {
+                loaded(world(server, id.toString()));
             }
+        } else {
+            LOADED.forEach(id -> level(world(server, id), when));
         }
+    }
+
+    /** The worlds the mods were told of. */
+    private static final java.util.Set<String> LOADED = new java.util.LinkedHashSet<>();
+
+    /** Tells the mods of a world they were not told of yet: another engine's mods made it, and a player is there now. */
+    static void loaded(net.minecraft.world.level.Level level) {
+        if (LOADED.add(level.dimension().identifier().toString())) {
+            level(level, "Load");
+        }
+    }
+
+    private static net.minecraft.world.level.Level world(BridgeServer server, String id) {
+        return id.equals("minecraft:overworld") ? server.overworld() : BridgeLevel.other(((BridgeLevel) server.overworld()).bridge(), id);
     }
 
     /** The server stops: a world is left for another. */

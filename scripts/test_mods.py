@@ -37,6 +37,7 @@ import zipfile
 from pathlib import Path
 
 import legacy_layer
+import old_data
 import older_data
 import translate
 
@@ -501,6 +502,18 @@ def tell_launcher():
     shutil.copyfile(fresh, hmod)
 
 
+def coded_data(export, jar):
+    """The data files an engine wrote for what its mods add in code alone, as a jar like the mods' own: [it], or [] for none."""
+    files = json.loads(export.read_text(encoding="utf-8")).get("code_data")
+    if not files:
+        return []
+    with zipfile.ZipFile(jar, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, value in files.items():
+            name, value = old_data.convert(*older_data.older(name, value))
+            z.writestr(zipfile.ZipInfo(name), json.dumps(value))
+    return [jar]
+
+
 def refresh_build():
     """Gives the built game the mods' new content, answering whether that is enough: the game reads
     it from files beside it at each start, so only a change to the bridge's own code needs a build."""
@@ -847,6 +860,8 @@ def prepare_jars(args, notes):
             continue
         assets += translate.layers([j for j in those if j in shown], engine / "client" / "versions" / version / f"{version}.jar",
                                    MC_CLASSPATH.read_text(encoding="utf-8").split(os.pathsep)[0], WORK / "layers" / version)
+
+        assets += coded_data(WORK / f"export-{version}.json", WORK / "layers" / version / "code.jar")
 
     def legacy(version):
         (WORK / "layers" / version).mkdir(parents=True, exist_ok=True)

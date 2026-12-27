@@ -383,6 +383,26 @@ def later():
     return os.pathsep.join(map(str, [out, *beside]))
 
 
+INSIDES = ("java.io java.lang java.lang.invoke java.lang.reflect java.net java.nio java.text java.util java.util.concurrent java.util.jar "
+           "jdk.internal.misc sun.nio.ch sun.security.util").split()
+
+
+def on_new_java(classpath, folder):
+    """What a Java 8 version needs to run on the newest Java, which starts it twice as fast in half the memory:
+    a library that reads classes of that Java, and one its mixins look for (older Javas said nothing of it missing)."""
+    out = []
+    for p in classpath:
+        if p.parts[-5:-2] == ("ow2", "asm", p.parts[-3]):
+            new = folder / "org" / "ow2" / "asm" / p.parts[-3] / "9.11" / f"{p.parts[-3]}-9.11.jar"  # Forge finds its folder from this one's
+            if not new.exists():
+                new.parent.mkdir(parents=True, exist_ok=True)
+                url = CENTRAL + new.relative_to(folder).as_posix()
+                new.write_bytes(get(url, get(url + ".sha1").decode().strip()))
+            p = new
+        out.append(p)
+    return [*out, fetched("https://libraries.minecraft.net/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar")]
+
+
 def main(minecraft):
     check()
     if (HERE / minecraft).is_dir() and minecraft in legacy.NAMES:
@@ -435,10 +455,12 @@ def main(minecraft):
     java, beside = tool("java"), []
     if minecraft in JAVA_8:
         beside = [f"-Dcopperbrew.game={game}", f"-Dcopperbrew.later.java={java}"]
-        java = str(runtime_8())
         for made in (launch, game):
             java_8(made, [*patched, *classpath])
         classpath.append(fetched(DOWNGRADER + "jvmdowngrader-java-api/2.0.1/jvmdowngrader-java-api-2.0.1-downgraded-8.jar"))
+        classpath = on_new_java(classpath, folder)
+        beside += [f"--add-{how}=java.base/{package}=ALL-UNNAMED" for how in ("opens", "exports") for package in INSIDES]
+        beside += ["--add-opens=java.desktop/java.awt.font=ALL-UNNAMED", "--enable-native-access=ALL-UNNAMED"]
     fill = {"${library_directory}": folder.as_posix(), "${classpath_separator}": os.pathsep, "${version_name}": version["id"] if numbered else minecraft}
 
     def filled(text):

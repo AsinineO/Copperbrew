@@ -98,7 +98,7 @@ fn add(a: V, b: V) -> V {
 fn times(a: V, by: f64) -> V {
     [a[0] * by, a[1] * by, a[2] * by]
 }
-fn less(a: V, b: V) -> V {
+pub(super) fn less(a: V, b: V) -> V {
     add(a, times(b, -1.0))
 }
 fn cross(a: V, b: V) -> V {
@@ -289,6 +289,23 @@ fn within(side: &Side, at: V, far: f64) -> bool {
         && (at[1] - f64::from((side.from[1] + HIGH / 2) * 16)).abs() < far / 2.0
 }
 
+/// Each biome's grass, foliage and water, as the client draws them.
+static COLORS: Mutex<Option<HashMap<String, [u32; 3]>>> = Mutex::new(None);
+/// A window shows a biome not in `COLORS`: the client is asked for them all.
+static COLORS_WANTED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn biome_colors(biome: &str, colors: &mod_api::BiomeColors) {
+    if let Ok(mut known) = COLORS.lock() {
+        known.get_or_insert_with(HashMap::new).insert(biome.to_owned(), [colors.grass, colors.foliage, colors.water]);
+    }
+}
+
+pub(super) fn client_tick(host: &mut dyn ClientHost) {
+    if COLORS_WANTED.load(Ordering::Relaxed) && COLORS.lock().is_ok_and(|c| c.is_none()) {
+        host.refresh_biome_colors(); // they stay as they are, so nothing is drawn again
+    }
+}
+
 /// The far side of `portal`, with its dimension's colours there.
 fn side(host: &dyn ServerHost, portal: &Portal) -> Option<Side> {
     let level = host.level(&portal.dim)?;
@@ -314,6 +331,8 @@ fn side(host: &dyn ServerHost, portal: &Portal) -> Option<Side> {
         .map(|p| (p.temperature.clamp(0.0, 1.0), p.downfall.clamp(0.0, 1.0)))
         .unwrap_or((0.8, 0.4));
     let water = level.biome_effects(host, &biome).map_or(0x3f76e4, |e| e.water);
+    COLORS_WANTED.store(true, Ordering::Relaxed);
+    let own = COLORS.lock().ok().and_then(|c| c.as_ref()?.get(&biome).copied());
     Some(Side {
         dim: portal.dim.clone(),
         from: [section(0) - WIDE / 2, section(1) - HIGH / 2, section(2) - WIDE / 2],
@@ -324,11 +343,11 @@ fn side(host: &dyn ServerHost, portal: &Portal) -> Option<Side> {
             with(dim(color("visual/sky_light_color").unwrap_or([1.0; 3]), [0.115, 0.115, 0.24]).map(|c| c * number("visual/sky_light_factor").unwrap_or(1.0)), if lit { 1.0 } else { 0.0 }),
             with(color("visual/block_light_tint").unwrap_or([1.0, 0.85, 0.7]), 0.0),
         ],
-        tints: [
+        tints: own.unwrap_or([
             climate([0x80b497, 0xbfb755, 0x47cd33], warm, wet),
             climate([0x60a17b, 0xaea42a, 0x1abf00], warm, wet),
             water,
-        ],
+        ]),
     })
 }
 
@@ -437,9 +456,9 @@ static CROSSING: Mutex<Option<Crossing>> = Mutex::new(None);
 /// The dimension just walked into, and when: until its own blocks are drawn, the window's are.
 static LANDED: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
 
-/// How much of the far side is still drawn over the world just walked into, 1 to 0.
+/// How much of the far side is still drawn behind the world just walked into, whose blocks cover it as they come, 1 to 0.
 fn fading(since: std::time::Duration) -> f32 {
-    (1.0 - (since.as_secs_f32() - 0.5) / 0.4).clamp(0.0, 1.0)
+    (1.0 - (since.as_secs_f32() - 3.5) / 0.4).clamp(0.0, 1.0)
 }
 
 pub(super) fn turned(turn: &[V; 3], v: V) -> V {
@@ -456,7 +475,11 @@ pub(super) fn arrive(host: &dyn ServerHost, dim: &str, feet: V, rotation: Option
     };
     let turn = [x, y, z];
     let Ok((view, yaw, pitch)) = CAMERA.lock().map(|c| *c) else { return (feet, rotation) };
-    let ahead = less(view, eyes);
+    let mut ahead = less(view, eyes);
+    // A view a frame late is still in front of the portal: arriving there would be going in again.
+    if vector(&through["way"]).is_some_and(|way| dot(ahead, way) < 0.0) {
+        ahead = [0.0; 3];
+    }
     if dot(ahead, ahead) > 9.0 {
         return (feet, rotation); // someone else's view
     }
@@ -544,15 +567,23 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut mod_api::RenderLevelStageE
     static SHOWN: Mutex<Vec<Shown>> = Mutex::new(Vec::new());
     /// The portals the camera was last in front of (a two-sided one is two, facing apart), and whether it has gone through since.
     static FRONT: Mutex<Vec<(V, V, bool)>> = Mutex::new(Vec::new());
-    let Ok(portals) = PORTALS.lock().map(|p| p.1.clone()) else { return };
+    // Those of the dimension just left stay listed until the server's next word: at the same place here, one would cover everything.
+    let Ok(portals) = PORTALS.lock().map(|p| if p.0 == host.dimension() { p.1.clone() } else { Vec::new() }) else { return };
     let (Ok(mut shown), Ok(mut front)) = (SHOWN.lock(), FRONT.lock()) else { return };
     shown.resize_with(SIDES, Shown::default);
-    let landed = LANDED.lock().ok().and_then(|l| l.as_ref().map(|(dim, at)| (dim.clone(), fading(at.elapsed())))).filter(|l| l.1 > 0.0);
+    let landed = LANDED.lock().ok().and_then(|l| l.as_ref().map(|(dim, at)| (dim.clone(), fading(at.elapsed()), at.elapsed().as_millis() < 300))).filter(|l| l.1 > 0.0);
     if portals.is_empty() && landed.is_none() && QUEUE.lock().map_or(true, |q| q.is_empty()) {
         return;
     }
+    let news = QUEUE.lock().map_or(0, |q| q.len());
     take_news(host, event, &mut shown);
     let eye = event.view.camera;
+    if *super::creatures::DEBUG {
+        if let Some((dim, left, _)) = &landed {
+            let sides: Vec<_> = shown.iter().filter_map(|s| s.side.as_ref().map(|k| (k.dim.clone(), within(k, eye, 100.0), s.states.len()))).collect();
+            super::log(&format!("debug: landed in {dim}, {left}: eye {eye:?}, sides {sides:?}, {news} news"));
+        }
+    }
     let (yaw, pitch) = CAMERA.lock().map(|c| (f64::from(c.1).to_radians(), f64::from(c.2).to_radians())).unwrap_or_default();
     let look = [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()];
     let mut now_front = Vec::new();
@@ -575,8 +606,9 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut mod_api::RenderLevelStageE
             [(-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (1.0, 1.0)].map(|(r, u)| add(middle, add(times(right, r * 2.0), times(up, u * 2.0))))
         };
         let corner = [0, 1, 2].map(|i| f64::from(side.from[i] * 16));
-        if let Some((_, left)) = landed.as_ref().filter(|(dim, _)| *dim == side.dim && within(side, eye, 100.0)) {
-            for (v, w) in [([0.0; 3], *left), ([0.0; 3], 0.0), ([0.0; 3], 0.0), ([0.0; 3], 0.0), ([1.0, 0.0, 0.0], 0.0), ([0.0, 1.0, 0.0], 0.0), ([0.0, 0.0, 1.0], 0.0), (less(eye, corner), 0.0)] {
+        if let Some((_, left, first)) = landed.as_ref().filter(|(dim, ..)| *dim == side.dim && within(side, eye, 100.0)) {
+            // At first over everything, as in the portal: the view still has to leave the far portal's own blocks.
+            for (v, w) in [([0.0; 3], *left), ([0.0; 3], if *first { 0.0 } else { 1.0 }), ([0.0; 3], 0.0), ([0.0; 3], 0.0), ([1.0, 0.0, 0.0], 0.0), ([0.0, 1.0, 0.0], 0.0), ([0.0, 0.0, 1.0], 0.0), (less(eye, corner), 0.0)] {
                 heads.extend([v[0] as f32, v[1] as f32, v[2] as f32, w]);
             }
             heads.extend(side.fog);
@@ -839,6 +871,6 @@ mod tests {
         assert!(!door.crossed([0.5, 1.0, -0.1], [0.5, 1.0, 0.2]), "out of its back");
         assert!(!door.crossed([1.5, 1.0, 0.2], [1.5, 1.0, -0.1]), "past its side");
         let after = |ms| fading(std::time::Duration::from_millis(ms));
-        assert!(after(0) == 1.0 && after(1000) == 0.0 && (0.1..0.9).contains(&after(700)));
+        assert!(after(0) == 1.0 && after(4000) == 0.0 && (0.1..0.9).contains(&after(3700)));
     }
 }

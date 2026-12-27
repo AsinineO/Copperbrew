@@ -63,6 +63,9 @@ public final class Patches implements IMixinErrorHandler {
                 while (true) {
                     try {
                         Object done = method.invoke(mixin, args);
+                        if (node != null && done != null && (remembersHeights(node) | oneAtATime(node))) {
+                            done = done instanceof Integer ? (Object) ((Integer) done | 0x100) : (Object) true; // written again
+                        }
                         return node != null && HELPER && drawsNothing(node) ? (method.getReturnType() == boolean.class ? (Object) true : done) : done;
                     } catch (InvocationTargetException e) {
                         if (before == null || !leftOut(node.name, e.getCause())) {
@@ -81,6 +84,98 @@ public final class Patches implements IMixinErrorHandler {
         } catch (ReflectiveOperationException e) {
             System.err.println("Copperbrew: a mod's patch that fails stops the others: " + e);
         }
+    }
+
+    /**
+     * The noise generators work the noise at four corners out for each height they are asked for, and mods' features
+     * ask for whole areas, again and again: {@link Heights} remembers the heights, and the corners that heights share.
+     */
+    private static boolean remembersHeights(ClassNode node) {
+        if (!node.name.startsWith("net/minecraft/") || !node.name.matches(".*/(NoiseChunkGenerator|NoiseBasedChunkGenerator)")) {
+            return false;
+        }
+        boolean found = false;
+        for (MethodNode method : new java.util.ArrayList<>(node.methods)) {
+            boolean corner = method.desc.equals("(II)[D");
+            if (!corner && !method.desc.matches("\\(IIL[\\w/]*Heightmap\\$Types?;(L[\\w/]+;)*\\)I") || (method.access & (Opcodes.ACC_STATIC | Opcodes.ACC_ABSTRACT)) != 0) {
+                continue;
+            }
+            int args = org.objectweb.asm.Type.getArgumentTypes(method.desc).length;
+            MethodNode asked = new MethodNode(method.access, method.name, method.desc, method.signature, null);
+            method.name += "$worked_out";
+            method.access = Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL;
+            LabelNode unknown = new LabelNode();
+            InsnList code = asked.instructions;
+            for (int i = 0; i <= args; i++) {
+                code.add(new VarInsnNode(i == 1 || i == 2 ? Opcodes.ILOAD : Opcodes.ALOAD, i));
+            }
+            code.add(new org.objectweb.asm.tree.MethodInsnNode(Opcodes.INVOKEVIRTUAL, node.name, method.name, method.desc, false));
+            // Asked before: the answer is there, and the call above is jumped over.
+            InsnList first = new InsnList();
+            key(first, args);
+            first.add(new org.objectweb.asm.tree.MethodInsnNode(Opcodes.INVOKESTATIC, HEIGHTS, "known", KEY + "Z", false));
+            first.add(new JumpInsnNode(Opcodes.IFEQ, unknown));
+            first.add(new org.objectweb.asm.tree.MethodInsnNode(Opcodes.INVOKESTATIC, HEIGHTS, corner ? "corner" : "height", corner ? "()[D" : "()I", false));
+            first.add(new InsnNode(corner ? Opcodes.ARETURN : Opcodes.IRETURN));
+            first.add(unknown);
+            first.add(new org.objectweb.asm.tree.FrameNode(Opcodes.F_SAME, 0, null, 0, null));
+            code.insert(first);
+            key(code, args);
+            code.add(new org.objectweb.asm.tree.MethodInsnNode(Opcodes.INVOKESTATIC, HEIGHTS, "keep", (corner ? "([D" : "(I") + KEY.substring(1) + (corner ? "[D" : "I"), false));
+            code.add(new InsnNode(corner ? Opcodes.ARETURN : Opcodes.IRETURN));
+            asked.maxLocals = args + 1;
+            asked.maxStack = Math.max(6, args + 1);
+            node.methods.add(asked);
+            found = true;
+        }
+        return found;
+    }
+
+    /**
+     * The game's lists that mods add to while they load (an item's looks, a dispenser's ways) are plain maps, and mods load
+     * beside the main thread: two adding at once broke the loader's state, and with it every mod's setup. One waits for the other now.
+     */
+    private static boolean oneAtATime(ClassNode node) {
+        if (!node.name.startsWith("net/minecraft/")) {
+            return false;
+        }
+        boolean found = false;
+        for (MethodNode method : node.methods) {
+            int kind = method.access & (Opcodes.ACC_STATIC | Opcodes.ACC_SYNCHRONIZED);
+            if (kind != Opcodes.ACC_STATIC || !method.desc.endsWith(")V") || method.desc.startsWith("()") || method.name.startsWith("lambda$")) {
+                continue;
+            }
+            boolean shared = false;
+            boolean adds = false;
+            for (org.objectweb.asm.tree.AbstractInsnNode one = method.instructions.getFirst(); one != null; one = one.getNext()) {
+                if (one.getOpcode() == Opcodes.GETSTATIC) {
+                    shared |= ((org.objectweb.asm.tree.FieldInsnNode) one).desc.equals("Ljava/util/Map;");
+                } else if (one instanceof org.objectweb.asm.tree.MethodInsnNode) {
+                    String called = ((org.objectweb.asm.tree.MethodInsnNode) one).name;
+                    adds |= called.equals("put") || called.equals("putIfAbsent") || called.equals("computeIfAbsent");
+                }
+            }
+            if (shared && adds) {
+                method.access |= Opcodes.ACC_SYNCHRONIZED;
+                found = true;
+            }
+        }
+        if (found) {
+            System.err.println("Copperbrew: added to one at a time: " + node.name);
+        }
+        return found;
+    }
+
+    private static final String HEIGHTS = "dev/copperbrew/old/Heights";
+    private static final String KEY = "(Ljava/lang/Object;IILjava/lang/Object;Ljava/lang/Object;)";
+
+    /** The generator, the column, the kind of height and the world's random state, where this version hands one. */
+    private static void key(InsnList code, int args) {
+        code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        code.add(new VarInsnNode(Opcodes.ILOAD, 1));
+        code.add(new VarInsnNode(Opcodes.ILOAD, 2));
+        code.add(args > 2 ? new VarInsnNode(Opcodes.ALOAD, 3) : new InsnNode(Opcodes.ACONST_NULL));
+        code.add(args > 3 ? new VarInsnNode(Opcodes.ALOAD, args) : new InsnNode(Opcodes.ACONST_NULL));
     }
 
     /** A process that only makes land: see {@code own_folder} and the helpers in horizon-bridge. */

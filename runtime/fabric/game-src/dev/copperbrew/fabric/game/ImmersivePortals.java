@@ -236,7 +236,7 @@ final class ImmersivePortals {
         }
         Vec3 eyes = player.getEyePosition();
         Vec3 before = LAST_EYES.put(player.getUUID(), eyes);
-        if (LAST_LEVEL.put(player.getUUID(), level) != level || before == null || before.equals(eyes) || before.distanceTo(eyes) > 10) {
+        if (LAST_LEVEL.put(player.getUUID(), level) != level || before == null || before.equals(eyes) || before.distanceTo(eyes) > 4) {
             return; // stood still, or was sent elsewhere
         }
         try {
@@ -251,6 +251,7 @@ final class ImmersivePortals {
                     float pitch = (float) -Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, look.y / look.length()))));
                     player.through = new com.google.gson.JsonObject();
                     player.through.add("eyes", list(eyes));
+                    player.through.add("way", list(eyes.subtract(before)));
                     player.through.add("turn", turn(portal));
                     player.teleportTo(to, feet.x, feet.y, feet.z, java.util.Set.of(), yaw, pitch, false);
                     LAST_LEVEL.remove(player.getUUID());

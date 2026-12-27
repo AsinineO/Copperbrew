@@ -100,6 +100,8 @@ public final class Client {
             manager.sendPacket(hello);
             manager.sendPacket(new CPacketLoginStart(profile));
             minecraft.networkManager = Client.manager = manager;
+            // The world is never drawn here: one buffer to draw it with, not the 92 of 10 MB each it would make by itself.
+            minecraft.renderGlobal.renderDispatcher = new net.minecraft.client.renderer.chunk.ChunkRenderDispatcher(1);
             return null;
         });
         long until = System.nanoTime() + 30_000_000_000L;

@@ -211,6 +211,8 @@ struct Windows {
     links: Vec<Link>,
     sought: Vec<Sought>,
     trails: HashMap<u32, Trail>,
+    /// Where each player came into the dimension they are in, and the ticks since its land was there.
+    came: HashMap<u32, (V, u32)>,
     /// Portals seen near a player that lead nowhere known: how often each was asked.
     asked: Vec<(Blocks, u32)>,
     /// Players a floor window let through, until they have been out of every portal a while.
@@ -385,9 +387,16 @@ impl Windows {
     /// Looks for the far sides of portals just used or asked.
     fn seek(&mut self, host: &dyn ServerHost) {
         for mut s in std::mem::take(&mut self.sought) {
-            // An older mod builds its far side once the traveller is there, and moves them to it.
-            if let Some(t) = s.player.and_then(|p| self.trails.get(&p)).filter(|t| t.dim == s.dim && s.tries < 40) {
-                s.at = t.feet;
+            // An older mod builds its far side once the traveller and the land are there, and moves them
+            // to it; falling is no such move.
+            if let Some(t) = s.player.and_then(|p| self.trails.get(&p)).filter(|t| t.dim == s.dim && s.tries < 60) {
+                if (t.feet[0] - s.at[0]).abs() > 0.9 || (t.feet[2] - s.at[2]).abs() > 0.9 || t.feet[1] > s.at[1] + 0.9 {
+                    s.at = t.feet;
+                }
+                if host.level(&s.dim).is_some_and(|l| !super::ready(host, l, [s.at[0].floor() as i32 >> 4, s.at[2].floor() as i32 >> 4])) {
+                    self.sought.push(s);
+                    continue;
+                }
             }
             s.tries += 1;
             if s.tries % 10 != 0 {
@@ -462,6 +471,7 @@ fn windows_tick(host: &mut dyn ServerHost) {
     let mut ask = Vec::new();
     let mut through = Vec::new();
     let mut stuck = Vec::new();
+    let mut held = Vec::new();
     {
         let Ok(mut guard) = WINDOWS.lock() else { return };
         let Some(w) = guard.as_mut() else { return };
@@ -469,8 +479,22 @@ fn windows_tick(host: &mut dyn ServerHost) {
             let id = player.entity().id();
             let Some(feet) = player.entity().position(host) else { continue };
             let before = w.trails.get(&id).cloned();
-            if w.dims.insert(id, dim.clone()).is_some_and(|last| last != *dim) && see_through::viewed(dim) {
-                stuck.push(*player);
+            if w.dims.insert(id, dim.clone()).is_some_and(|last| last != *dim) {
+                w.came.insert(id, (feet, 0));
+                if see_through::viewed(dim) {
+                    stuck.push(*player);
+                }
+            }
+            // Nobody drops through land that is not there yet: they stay where they came until it is.
+            if let (Some((at, ticks)), Some(level)) = (w.came.get_mut(&id), host.level(dim)) {
+                let land = super::ready(host, level, [at[0].floor() as i32 >> 4, at[2].floor() as i32 >> 4]);
+                *ticks += u32::from(land);
+                let under = level.height(host).is_some_and(|(min_y, _)| feet[1] < f64::from(min_y));
+                if under || !land && feet[1] < at[1] - 0.5 {
+                    held.push((*player, *at));
+                } else if *ticks > 200 {
+                    w.came.remove(&id);
+                }
             }
             let mut trail = Trail { dim: dim.clone(), feet, stood: before.as_ref().and_then(|t| t.stood.clone()).map(|(b, t)| (b, t + 1)) };
             // The portal they stand in, if any.
@@ -500,14 +524,16 @@ fn windows_tick(host: &mut dyn ServerHost) {
             }
             if let Some(before) = &before {
                 if before.dim != *dim {
-                    // Gone to another dimension out of a portal: that is where it leads.
-                    if let Some((near, _)) = trail.stood.take().filter(|(b, t)| b.dim == before.dim && *t < 20) {
+                    // Gone to another dimension out of a portal: that is where it leads. They may stand in
+                    // its other end already.
+                    trail.stood = trail.stood.filter(|(b, _)| b.dim == *dim);
+                    if let Some((near, _)) = before.stood.clone().filter(|(b, t)| b.dim == before.dim && *t < 20) {
                         if !w.links.iter().any(|l| l.near == near) {
                             w.sought.retain(|s| s.near != near); // they know better than what was asked
                             w.sought.push(Sought { near, dim: dim.clone(), at: feet, player: Some(id), tries: 0 });
                         }
                     }
-                } else if (0..3).all(|i| (feet[i] - before.feet[i]).abs() < 10.0) {
+                } else if (0..3).all(|i| (feet[i] - before.feet[i]).abs() < 4.0) {
                     // Not sent elsewhere.
                     'links: for l in w.links.iter().filter(|l| l.near.close(dim, feet, 8.0)) {
                         let pool = l.near.thin() == 1;
@@ -518,7 +544,7 @@ fn windows_tick(host: &mut dyn ServerHost) {
                         let (from, to) = ([before.feet[0], before.feet[1] + up, before.feet[2]], [feet[0], feet[1] + up, feet[2]]);
                         for p in l.windows() {
                             if p.crossed(from, to) {
-                                through.push((*player, dim.clone(), feet, to, p, pool));
+                                through.push((*player, dim.clone(), feet, from, to, p, pool));
                                 break 'links;
                             }
                         }
@@ -546,9 +572,11 @@ fn windows_tick(host: &mut dyn ServerHost) {
                     if w.links.len() != count {
                         w.keep();
                     }
-                    if let Some(a) = w.asked.iter_mut().find(|a| a.1 < 60 && a.0.close(dim, feet, 12.0) && !w.sought.iter().any(|s| s.near == a.0)) {
-                        a.1 += 1;
-                        ask.push((*player, a.0.clone()));
+                    if let Some(i) = w.asked.iter().position(|a| a.1 < 60 && a.0.close(dim, feet, 12.0) && !w.sought.iter().any(|s| s.near == a.0)) {
+                        // To the back of the line: one whose far side takes long does not hold up the others.
+                        let (near, times) = w.asked.remove(i);
+                        ask.push((*player, near.clone()));
+                        w.asked.push((near, times + 1));
                     }
                 }
             }
@@ -590,15 +618,18 @@ fn windows_tick(host: &mut dyn ServerHost) {
     // Horizon's client takes a world it already viewed as its own at once, and then waits for ever for
     // that world to be loaded: its player stands still (`adopt_viewed_world` leaves `loaded_sent` false).
     // A new player in the same world, which is what a changed skin gets, is told that it is.
+    for (player, at) in held {
+        player.entity().teleport_to(host, at, None);
+    }
     for player in stuck {
         player.apply_skin(host);
     }
-    for (player, dim, feet, seen, p, pool) in through {
+    for (player, dim, feet, from, seen, p, pool) in through {
         let entity = player.entity();
         let rest = [0, 1, 2].map(|i| feet[i] - p.at[i]);
         let turned = see_through::turned(&p.turn, rest);
         let to = [0, 1, 2].map(|i| p.to[i] + turned[i]);
-        let (to, rotation) = see_through::arrive(host, &p.dim, to, entity.rotation(host), &json!({ "eyes": [seen[0], feet[1] + EYES, seen[2]], "turn": p.turn }));
+        let (to, rotation) = see_through::arrive(host, &p.dim, to, entity.rotation(host), &json!({ "eyes": [seen[0], feet[1] + EYES, seen[2]], "way": see_through::less(seen, from), "turn": p.turn }));
         let sent = if p.dim == dim { entity.teleport_to(host, to, rotation) } else { entity.teleport_to_level(host, &p.dim, to, rotation) };
         log(&format!("a window from {dim} to {} at {to:.1?}: {}", p.dim, if sent { "gone through" } else { "refused" }));
         if let Ok(mut a) = ARRIVED.lock() {

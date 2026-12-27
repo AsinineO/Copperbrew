@@ -340,6 +340,7 @@ final class BridgePlayer extends EntityPlayerMP {
     private net.minecraft.world.Teleporter arriving;
     private double[] arrival;
     private int waited;
+    private int there;
 
     /** Horizon takes the player there, and says so before the next call. */
     void travel(int to, net.minecraft.world.Teleporter how) {
@@ -351,6 +352,7 @@ final class BridgePlayer extends EntityPlayerMP {
         arrival = new double[] {to, Math.max(-29999872, Math.min(29999872, posX * scale)), posY, Math.max(-29999872, Math.min(29999872, posZ * scale))};
         arriving = how;
         waited = 0;
+        this.there = 0;
         teleport(there.name, arrival[1], arrival[2], arrival[3]);
     }
 
@@ -358,10 +360,13 @@ final class BridgePlayer extends EntityPlayerMP {
         if (arriving == null || dimension != arrival[0] && ++waited < 200) {
             return;
         }
+        if (dimension == arrival[0] && ++there < 20) {
+            return; // what is written or moved in the first moments there is gone again
+        }
         int x = (int) Math.floor(arrival[1]) >> 4;
         int z = (int) Math.floor(arrival[3]) >> 4;
         for (int i = 0; i < 9 && dimension == arrival[0]; i++) {
-            if (!((BridgeWorld) worldObj).loaded(x + i % 3 - 1, z + i / 3 - 1) && ++waited < 200) {
+            if (!((BridgeWorld) worldObj).loaded(x + i % 3 - 1, z + i / 3 - 1) && ++waited < 6000) {
                 return;
             }
         }

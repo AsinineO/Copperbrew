@@ -1034,8 +1034,15 @@ public final class BridgeClient {
             throw new AssertionError("allocated, never constructed");
         }
 
+        /** None are known here: a sound resolves to the empty one, not to nothing. */
+        @Override
+        public net.minecraft.client.sounds.WeighedSoundEvents getSoundEvent(net.minecraft.resources.Identifier sound) {
+            return null;
+        }
+
         @Override
         public net.minecraft.client.sounds.SoundEngine.PlayResult play(net.minecraft.client.resources.sounds.SoundInstance sound) {
+            sound.getOrResolve(this); // mods ask how loud it is afterwards
             if (client.serverPlayer != null && !quiet) {
                 client.bridge.toPlayer(client.serverPlayer, "ui_sound", o -> {
                     o.addProperty("sound", sound.getIdentifier().toString());

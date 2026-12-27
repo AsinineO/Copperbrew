@@ -88,8 +88,13 @@ public final class BridgeDimensions {
         return level;
     }
 
-    private static List<Biome> possible(LevelStem stem) {
+    static List<Biome> possible(LevelStem stem) {
         List<Biome> list = new java.util.ArrayList<>(stem.generator().getBiomeSource().possibleBiomes());
+        // A mod's own list may name the biomes as it made them, of which a world has copies.
+        list.replaceAll(biome -> {
+            Biome copy = biomes().getKey(biome) != null ? null : biomes().get(net.minecraft.data.BuiltinRegistries.BIOME.getKey(biome));
+            return copy == null ? biome : copy;
+        });
         list.sort(java.util.Comparator.comparing(b -> String.valueOf(biomes().getKey(b))));
         return list;
     }
@@ -237,10 +242,64 @@ public final class BridgeDimensions {
         done.addProperty("data", Base64.getEncoder().encodeToString(out.array()));
     }
 
-    /** A new chunk's terrain: each section that is not all air, its palette and 4096 indices (x, then z, then y). */
-    public static void chunk(JsonObject request, JsonObject done) {
+    private record Place(Level level, int x, int z) {
+    }
+
+    /** Terrain made before it was asked for; the oldest goes when nobody came for it. */
+    private static final Map<Place, java.util.concurrent.FutureTask<JsonArray>> AHEAD = new java.util.LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Place, java.util.concurrent.FutureTask<JsonArray>> eldest) {
+            return size() > 256 && eldest.getValue().cancel(false) | true;
+        }
+    };
+    /** The places asked for already: Horizon keeps those chunks. */
+    private static final java.util.Set<Place> ASKED = new java.util.HashSet<>();
+    private static final java.util.concurrent.ExecutorService HANDS = java.util.concurrent.Executors.newFixedThreadPool(
+            Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 4)), work -> {
+                Thread thread = new Thread(work, "copperbrew-terrain");
+                thread.setDaemon(true);
+                thread.setPriority(Thread.MIN_PRIORITY);
+                return thread;
+            });
+
+    /**
+     * A new chunk's terrain. It asks the game nothing, so other threads make the chunks around it meanwhile,
+     * as Minecraft's own workers do: they are asked for next.
+     */
+    public static void chunk(JsonObject request, JsonObject done) throws InterruptedException {
         Level level = level(request.get("dim").getAsString(), request.get("seed").getAsLong());
-        ChunkPos pos = new ChunkPos(request.get("x").getAsInt(), request.get("z").getAsInt());
+        Place place = new Place(level, request.get("x").getAsInt(), request.get("z").getAsInt());
+        if (ASKED.size() > 100_000) {
+            ASKED.clear();
+        }
+        ASKED.add(place);
+        var made = AHEAD.remove(place);
+        for (int z = -1; z <= 1; z++) {
+            for (int x = -1; x <= 1; x++) {
+                Place next = new Place(level, place.x + x, place.z + z);
+                if (!ASKED.contains(next) && !AHEAD.containsKey(next)) {
+                    var task = new java.util.concurrent.FutureTask<>(() -> terrain(next));
+                    AHEAD.put(next, task);
+                    HANDS.execute(task);
+                }
+            }
+        }
+        JsonArray sections = null;
+        if (made != null) {
+            made.run(); // does nothing where another thread began it
+            try {
+                sections = made.get();
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException e) {
+                // made here instead, where what goes wrong is told
+            }
+        }
+        done.add("sections", sections == null ? terrain(place) : sections);
+    }
+
+    /** Each section that is not all air, its palette and 4096 indices (x, then z, then y). */
+    private static JsonArray terrain(Place place) {
+        Level level = place.level;
+        ChunkPos pos = new ChunkPos(place.x, place.z);
         ProtoChunk chunk = new ProtoChunk(pos, UpgradeData.EMPTY);
         ChunkGenerator generator = level.generator();
         // Generators read the chunks around the one they make: empty ones, as nothing is there yet.
@@ -287,6 +346,6 @@ public final class BridgeDimensions {
             s.addProperty("data", Base64.getEncoder().encodeToString(data.array()));
             sections.add(s);
         }
-        done.add("sections", sections);
+        return sections;
     }
 }

@@ -471,7 +471,15 @@ public class BridgePlayer extends ServerPlayer {
 
     /** The mods' blocks they stand in (a portal, thorns, a conveyor) act on them, as when Minecraft moves an entity. */
     void touch(BridgeLevel level) {
-        processPortalCooldown();
+        try {
+            bridge.runsAgain = true;
+            processPortalCooldown();
+        } catch (Bridge.ChunkNotLoaded loading) {
+            setPortalCooldown(0); // they did not travel: the portal has them again next tick
+            return;
+        } finally {
+            bridge.runsAgain = false;
+        }
         if (isSpectator() || windowed) {
             return;
         }

@@ -71,6 +71,9 @@ fn sky(d: vec3<f32>, head: u32) -> vec3<f32> {
     return mix(looks[head + 8u].rgb, looks[head + 9u].rgb, smoothstep(0.0, 0.5, d.y));
 }
 
+// How far off the line of sight just followed met a block, 0 where it met none.
+var<private> met: f32;
+
 // What a line of sight from `o` along `d` meets, in the far side's own blocks.
 fn march(o: vec3<f32>, direction: vec3<f32>, head: u32) -> vec3<f32> {
     let d = select(direction, vec3<f32>(1e-5), abs(direction) < vec3<f32>(1e-5));
@@ -155,6 +158,7 @@ fn march(o: vec3<f32>, direction: vec3<f32>, head: u32) -> vec3<f32> {
                 }
             }
             if (found.a > 0.0) {
+                if (met == 0.0) { met = at; }
                 let p = o + d * at;
                 var front = cell;
                 if (flush) { front[face] -= step[face]; }
@@ -200,5 +204,10 @@ fn pipeline_fragment(input: PipelineInput) -> PipelineSurface {
     }
     let turn = mat3x3<f32>(looks[head + 4u].xyz, looks[head + 5u].xyz, looks[head + 6u].xyz);
     let color = march(turn * off + looks[head + 7u].xyz, normalize(turn * sight), head);
+    if (looks[head + 1u].w > 0.0) {
+        // The world just walked into: only where its own blocks are not drawn yet.
+        if (met == 0.0) { discard; }
+        shown = max(quad, met * 1.005 + 0.1);
+    }
     return PipelineSurface(vec4<f32>(pow(max(color, vec3<f32>(0.0)), vec3<f32>(2.2)), select(1.0, looks[head].w, looks[head].w > 0.0)), frame.eye + sight * shown);
 }

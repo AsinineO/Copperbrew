@@ -168,4 +168,13 @@ with tempfile.TemporaryDirectory() as folder:
         assert (folder / "fml.toml").read_text() == wanted
         assert (folder / "forge.cfg").read_text() == "B:disableVersionCheck=true\nB:Global=false"
 
+with tempfile.TemporaryDirectory() as folder:
+    made, jar = Path(folder) / "e.json", Path(folder) / "code.jar"
+    made.write_text("{}")
+    assert test_mods.coded_data(made, jar) == []
+    made.write_text(json.dumps({"code_data": {"data/a/worldgen/biome/b.json": {"precipitation": "snow", "surface_builder": "x", "carvers": {}, "effects": {}}}}))
+    assert test_mods.coded_data(made, jar) == [jar]
+    with zipfile.ZipFile(jar) as z:
+        assert json.loads(z.read("data/a/worldgen/biome/b.json"))["has_precipitation"] is True
+
 print("ok")
