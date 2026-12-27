@@ -1235,6 +1235,9 @@ impl Blocks for ServerBlocks<'_> {
     }
 
     fn get(&mut self, pos: [i32; 3]) -> Option<String> {
+        if let Some(name) = parked_at(self.1, pos) {
+            return Some(name);
+        }
         let host = &mut *self.0;
         let level = host.level(self.1)?;
         level.block_state(host, pos).and_then(|s| host.block_state_string(s))
@@ -1242,6 +1245,9 @@ impl Blocks for ServerBlocks<'_> {
 
     fn state(&mut self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
         let host = &mut *self.0;
+        if let Some(state) = parked_at(self.1, pos).and_then(|name| host.block_state_id(&name)) {
+            return Some(state);
+        }
         host.level(self.1)?.block_state(host, pos)
     }
 
@@ -1281,7 +1287,9 @@ impl Blocks for ServerBlocks<'_> {
                     // far side of a portal does when the player arrives (see `write_parked`).
                     if let Ok(mut parked) = PARKED.lock() {
                         parked.push((self.1.to_owned(), pos, name.to_owned(), flags, 0));
+                        PARKED_ANY.store(true, Ordering::Relaxed);
                     }
+                    forget_section(self.1, pos[0] >> 4, Some(pos[1] >> 4), pos[2] >> 4);
                     true
                 }
                 Err(e) => {
@@ -1408,6 +1416,16 @@ fn written(host: &mut dyn ServerHost, dim: &str, level: mod_api::LevelRef, pos: 
 
 /// Block writes to parked levels, in order: dimension, position, state, flags, ticks waited.
 static PARKED: Mutex<Vec<(String, [i32; 3], String, mod_api::BlockUpdateFlags, u32)>> = Mutex::new(Vec::new());
+static PARKED_ANY: AtomicBool = AtomicBool::new(false);
+
+/// What a mod already wrote at `pos` and Horizon has not taken yet: its code reads it as written, or a
+/// portal finds no frame of its own around it and breaks.
+fn parked_at(dim: &str, pos: [i32; 3]) -> Option<String> {
+    if !PARKED_ANY.load(Ordering::Relaxed) {
+        return None;
+    }
+    PARKED.lock().ok()?.iter().rev().find(|p| p.1 == pos && p.0 == dim).map(|p| p.2.clone())
+}
 
 /// The time a mod's dimension is always drawn at, if it is one whose time stands still.
 fn drawn_time(dimension: &str) -> Option<i64> {
@@ -1437,7 +1455,8 @@ fn write_parked(host: &mut dyn ServerHost, ticked: Option<&str>) {
             *settled.entry(dim).or_insert(0) += 1;
         }
     }
-    let waiting = PARKED.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
+    let waiting = PARKED.lock().map(|p| p.clone()).unwrap_or_default();
+    let count = waiting.len();
     let kept = KEPT.lock().map(|mut k| std::mem::take(&mut *k)).unwrap_or_default();
     if waiting.is_empty() && kept.is_empty() {
         return;
@@ -1502,8 +1521,8 @@ fn write_parked(host: &mut dyn ServerHost, ticked: Option<&str>) {
         k.extend(keep);
     }
     if let Ok(mut p) = PARKED.lock() {
-        still.extend(std::mem::take(&mut *p));
-        *p = still;
+        p.splice(..count, still); // what came meanwhile stands behind these
+        PARKED_ANY.store(!p.is_empty(), Ordering::Relaxed);
     }
 }
 
@@ -1576,9 +1595,17 @@ fn want_around() {
 
 /// Opens a dimension nobody was in yet: any command that names one does.
 fn open_dimension(host: &mut dyn ServerHost, dim: &str) {
-    if TICKS.load(Ordering::Relaxed) % 40 == 0 {
-        host.commands().run_command(&format!("execute in {dim} run forceload query"));
+    // When each was last asked for: what wants one asks once, not at every tick.
+    static ASKED: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+    let now = now_ms();
+    if let Ok(mut asked) = ASKED.lock() {
+        asked.retain(|(_, at)| now.saturating_sub(*at) < 2000);
+        if asked.iter().any(|(d, _)| d == dim) {
+            return;
+        }
+        asked.push((dim.to_owned(), now));
     }
+    host.commands().run_command(&format!("execute in {dim} run forceload query"));
 }
 
 /// Loads the chunks the mods asked for (force-loading them, as `/forceload` does) and lets go,

@@ -97,8 +97,8 @@ final class ImmersivePortals {
         return list;
     }
 
-    /** A portal whose far side is still loading: what to do with it once it is. */
-    private record Lit(ServerLevel from, ServerLevel to, net.minecraft.core.BlockPos there, Object rules, Object form, Object frame) {
+    /** A portal whose far side is still loading: what to do with it once it is. One level stands for whichever dimension is ticked, so {@code dim} says which. */
+    private record Lit(ResourceKey<Level> dim, ServerLevel from, ServerLevel to, net.minecraft.core.BlockPos there, Object rules, Object form, Object frame) {
     }
 
     private static final java.util.List<Lit> LOADING = new java.util.ArrayList<>();
@@ -142,11 +142,11 @@ final class ImmersivePortals {
                 @SuppressWarnings("unchecked")
                 ServerLevel to = level.getServer().getLevel((ResourceKey<Level>) rules.getClass().getField("toDimension").get(rules));
                 Object box = frame.getClass().getField("innerAreaBox").get(frame);
-                LOADING.add(new Lit(level, to, (net.minecraft.core.BlockPos) call(rules, "mapPosition", call(box, "getCenter"), level, to),
+                LOADING.add(new Lit(level.dimension(), level, to, (net.minecraft.core.BlockPos) call(rules, "mapPosition", call(box, "getCenter"), level, to),
                         rules, form, frame));
             }
             for (Lit one : java.util.List.copyOf(LOADING)) {
-                if (one.from != level) {
+                if (one.dim != level.dimension()) {
                     continue;
                 }
                 Bridge bridge = ((BridgeLevel) level).bridge();

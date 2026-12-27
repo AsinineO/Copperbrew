@@ -476,6 +476,10 @@ All general, found by adding Terralith and its library Lithostitched:
   are lit by the block beside them.
 - **Immersive Portals (1.21.1)**: its portals are see-through since 27 December 2026, see "Windows into other dimensions".
 
+Also fixed: a frame lit while its far side was being made was finished in whichever dimension ticked next; a
+new pair broke at once because block changes still waiting for their level were not seen by the mods; a
+dimension nobody had been in was opened only by chance, so a portal's first trip could take a minute.
+
 ## Every version in one game: memory, ticks and settings (26 December 2026)
 
 - **Fixed (general): every request saved every mod's data.** The front ends wrote the mods' saved data after each
