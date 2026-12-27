@@ -730,6 +730,9 @@ public final class Bridge {
         long started = System.nanoTime();
         try {
             level.bridgeChunks().keep(dim, request.getAsJsonArray("changed"), request.getAsJsonArray("unloaded"));
+            for (JsonElement chunk : request.getAsJsonArray("heightless")) {
+                level.heightless(chunk.getAsJsonArray().get(0).getAsInt(), chunk.getAsJsonArray().get(1).getAsInt());
+            }
             BridgeCreatures.enter(here);
             BridgeNeighbours.load(level, request.getAsJsonArray("entities"));
             BridgeNeighbours.tick(level);

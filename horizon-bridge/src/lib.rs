@@ -59,6 +59,8 @@ struct Link {
     to: ChildStdin,
     from: BufReader<ChildStdout>,
     ready: bool,
+    /// Whether it only makes the world (see [`Helper`]).
+    helper: bool,
     /// The group (see [`Group`]) this process belongs to.
     group: usize,
     /// A request sent and not collected yet ([`send_ahead`]), and the thread that will.
@@ -288,6 +290,9 @@ fn helper_count(groups: usize) -> usize {
     std::env::var("COPPERBREW_HELPERS").ok().and_then(|v| v.parse().ok()).unwrap_or(default).min(16)
 }
 
+/// The setting a world generation helper runs with.
+const HELPER: &str = "-Dcopperbrew.bridge.helper=true";
+
 /// The groups the config names (`groups`: each a name, a command and what it owns), or one group
 /// running `command`.
 fn start_groups(config: &Value) {
@@ -309,7 +314,7 @@ fn start_groups(config: &Value) {
         }
         let mut helper = entry["command"].clone();
         if let Some(command) = helper.as_array_mut().filter(|c| !c.is_empty()) {
-            command.insert(1, json!("-Dcopperbrew.bridge.helper=true"));
+            command.insert(1, json!(HELPER));
         }
         groups.push(Group {
             name: entry["name"].as_str().unwrap_or("java").to_owned(),
@@ -642,12 +647,17 @@ fn start(command: &Value, dir: Option<&str>, group: usize) -> Option<Link> {
         }
         cmd.current_dir(dir);
     }
+    // Behind the game while both start (the game waits for none of them until a world opens); world
+    // generation stays there.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x4000); // BELOW_NORMAL_PRIORITY_CLASS
+    let helper = args.iter().any(|a| a == HELPER);
     match cmd.spawn() {
         Ok(mut child) => {
             let to = child.stdin.take()?;
             let from = BufReader::new(child.stdout.take()?);
             log(&format!("started {program} ({} arguments)", args.len()));
-            Some(Link { child, to, from, ready: false, group, owed: None, ahead: false, parked: None })
+            Some(Link { child, to, from, ready: false, helper, group, owed: None, ahead: false, parked: None })
         }
         Err(e) => {
             log(&format!("could not start {}: {e}", command.join(" ")));
@@ -720,7 +730,12 @@ impl Link {
 
     fn send(&mut self, message: &Value) -> Option<()> {
         // One write: formatted straight into the pipe, each of a section's 4096 numbers is its own.
-        self.to.write_all(format!("{message}\n").as_bytes()).ok()?;
+        self.write(message.to_string())
+    }
+
+    fn write(&mut self, mut line: String) -> Option<()> {
+        line.push('\n');
+        self.to.write_all(line.as_bytes()).ok()?;
         self.to.flush().ok()
     }
 
@@ -729,7 +744,8 @@ impl Link {
         !self.ahead && self.owed.is_some_and(|thread| thread != std::thread::current().id())
     }
 
-    /// Lets Windows take back the memory only the start needed; what is used again comes straight back.
+    /// The start is over: Windows takes back the memory only that needed (what is used again comes straight
+    /// back), and the game's own calls are answered at full speed.
     fn rest(&self) {
         #[cfg(windows)]
         {
@@ -737,9 +753,15 @@ impl Link {
             #[link(name = "kernel32")]
             unsafe extern "system" {
                 fn K32EmptyWorkingSet(process: *mut std::ffi::c_void) -> i32;
+                fn SetPriorityClass(process: *mut std::ffi::c_void, class: u32) -> i32;
             }
             // SAFETY: the handle is this link's own child process, open as long as `child` lives.
-            unsafe { K32EmptyWorkingSet(self.child.as_raw_handle()) };
+            unsafe {
+                K32EmptyWorkingSet(self.child.as_raw_handle());
+                if !self.helper {
+                    SetPriorityClass(self.child.as_raw_handle(), 0x20); // NORMAL_PRIORITY_CLASS: ticks wait for it
+                }
+            }
         }
     }
 
@@ -767,7 +789,7 @@ fn call_in(host: &mut dyn ServerHost, dimension: &str, request: Value) -> Option
         Route::All => {
             // Every group, answers merged: their lists (creatures, entities...) side by side. All
             // get the request first and work at once; their questions are answered in turn.
-            collect_all(host, dimension, send_all(&request, false))
+            collect_all(host, dimension, send_all(request, false))
         }
     }
 }
@@ -776,11 +798,23 @@ fn call_in(host: &mut dyn ServerHost, dimension: &str, request: Value) -> Option
 type Sent = Vec<(Value, bool)>;
 
 /// Sends every group its part of `request`; `ahead`: collected with the next tick.
-fn send_all(request: &Value, ahead: bool) -> Sent {
+fn send_all(mut request: Value, ahead: bool) -> Sent {
+    // The long lists of a tick, the same for every group, are written out once.
+    let mut shared = serde_json::Map::new();
+    if let Some(all) = request.as_object_mut().filter(|all| all["op"] == "creatures") {
+        for key in ["entities", "heightless", "changed", "unloaded", "lights", "made_block_entities"] {
+            shared.extend(all.remove_entry(key));
+        }
+    }
+    let text = Value::Object(shared).to_string();
     (0..group_count())
         .map(|g| {
-            let request = for_group(g, request);
-            let sent = send_ahead(g, &request, ahead);
+            let mut request = for_group(g, &request);
+            let sent = send_ahead(g, &request, &text[1..text.len() - 1], ahead);
+            if !sent {
+                let shared = serde_json::from_str::<serde_json::Map<String, Value>>(&text).unwrap_or_default();
+                request.as_object_mut().into_iter().for_each(|all| all.extend(shared.clone()));
+            }
             (request, sent)
         })
         .collect()
@@ -820,8 +854,8 @@ fn collect_all(host: &mut dyn ServerHost, dimension: &str, sent: Sent) -> Option
 }
 
 /// Sends `request` to group `g` without waiting for its answer, which [`collect`] gets; false when
-/// the group is in the middle of another request of this thread.
-fn send_ahead(g: usize, request: &Value, ahead: bool) -> bool {
+/// the group is in the middle of another request of this thread. `shared`: more of the request, written out already.
+fn send_ahead(g: usize, request: &Value, shared: &str, ahead: bool) -> bool {
     if nested_link(g).is_some() {
         return false;
     }
@@ -832,7 +866,12 @@ fn send_ahead(g: usize, request: &Value, ahead: bool) -> bool {
         return false;
     }
     strip_sent(g, &mut request);
-    if link.send(&request).is_none() {
+    let mut text = request.to_string();
+    if !shared.is_empty() {
+        text.pop();
+        text += &format!(",{shared}}}");
+    }
+    if link.write(text).is_none() {
         return false;
     }
     link.owed = Some(std::thread::current().id());
@@ -1052,53 +1091,84 @@ fn serve(link: &mut Link, mut host: Option<&mut dyn Blocks>, request: &Value) ->
             screen_state(&message, link.group);
             return Some(message);
         }
-        let answer = match host.as_deref_mut() {
-            Some(host) => {
-                let g = link.group;
-                let outer = NESTED.with(|nested| {
-                    let mut nested = nested.borrow_mut();
-                    if nested.len() <= g {
-                        nested.resize(g + 1, std::ptr::null_mut());
-                    }
-                    std::mem::replace(&mut nested[g], link as *mut Link)
-                });
-                let asked = std::time::Instant::now();
-                // A question about another dimension's world (a portal's far side), where the
-                // level handed to this call is the server's.
-                let elsewhere = message["dim"].as_str().map(str::to_owned).filter(|_| host.server().is_some());
-                let answer = match elsewhere {
-                    Some(dim) => match host.server() {
-                        Some(server) => {
-                            if loaded_for(server, &dim, &message) {
-                                let answer = answer_question(&mut ServerBlocks(&mut *server, &dim), &message);
-                                if DEBUG_ELSEWHERE.load(Ordering::Relaxed) && message["q"].as_str() != Some("section") {
-                                    log(&format!("elsewhere {dim}: {message} -> {answer}"));
-                                }
-                                answer
-                            } else {
-                                json!({ "missing": true })
-                            }
-                        }
-                        None => json!({ "ok": false }),
-                    },
-                    None => answer_question(host, &message),
-                };
-                NESTED.with(|nested| nested.borrow_mut()[g] = outer);
-                if *creatures::DEBUG {
-                    ASKED.with(|a| {
-                        let mut a = a.borrow_mut();
-                        let kind = a.entry(message["q"].as_str().unwrap_or("?").to_owned()).or_default();
-                        *kind = (kind.0 + 1, kind.1 + asked.elapsed());
-                    });
+        answer_message(link, host.as_deref_mut().map(|host| host as &mut dyn Blocks), &message)?;
+    }
+}
+
+/// Answers one of Copperbrew's questions.
+fn answer_message(link: &mut Link, host: Option<&mut dyn Blocks>, message: &Value) -> Option<()> {
+    let answer = match host {
+        Some(host) => {
+            let g = link.group;
+            let outer = NESTED.with(|nested| {
+                let mut nested = nested.borrow_mut();
+                if nested.len() <= g {
+                    nested.resize(g + 1, std::ptr::null_mut());
                 }
-                answer
+                std::mem::replace(&mut nested[g], link as *mut Link)
+            });
+            let asked = std::time::Instant::now();
+            // A question about another dimension's world (a portal's far side), where the
+            // level handed to this call is the server's.
+            let elsewhere = message["dim"].as_str().map(str::to_owned).filter(|_| host.server().is_some());
+            let answer = match elsewhere {
+                Some(dim) => match host.server() {
+                    Some(server) => {
+                        if loaded_for(server, &dim, message) {
+                            let answer = answer_question(&mut ServerBlocks(&mut *server, &dim), message);
+                            if DEBUG_ELSEWHERE.load(Ordering::Relaxed) && message["q"].as_str() != Some("section") {
+                                log(&format!("elsewhere {dim}: {message} -> {answer}"));
+                            }
+                            answer
+                        } else {
+                            json!({ "missing": true })
+                        }
+                    }
+                    None => json!({ "ok": false }),
+                },
+                None => answer_question(host, message),
+            };
+            NESTED.with(|nested| nested.borrow_mut()[g] = outer);
+            if *creatures::DEBUG {
+                ASKED.with(|a| {
+                    let mut a = a.borrow_mut();
+                    let kind = a.entry(message["q"].as_str().unwrap_or("?").to_owned()).or_default();
+                    *kind = (kind.0 + 1, kind.1 + asked.elapsed());
+                });
             }
-            None => match message["q"].as_str() {
-                Some("get") => json!({ "state": null }),
-                _ => json!({ "ok": false }),
-            },
-        };
-        link.send(&answer)?;
+            answer
+        }
+        None => match message["q"].as_str() {
+            Some("get") => json!({ "state": null }),
+            _ => json!({ "ok": false }),
+        },
+    };
+    link.send(&answer)
+}
+
+/// The questions Java has asked by now in a tick it runs beside Horizon's, answered: it goes on meanwhile,
+/// rather than after it when the tick is collected.
+fn answer_waiting(host: &mut dyn ServerHost, dimension: &str) {
+    for g in 0..group_count() {
+        let Some(mut guard) = group(g).and_then(|group| group.link.try_lock().ok()) else { continue };
+        let Some(link) = guard.as_mut().filter(|link| link.ahead) else { continue };
+        // A call to Java from within an answer is Java's own question's, not one before the owed tick.
+        let owed = link.owed.take();
+        while let Some(message) = link.parked.take().or_else(|| link.next_message(true)) {
+            if message["done"].as_bool() == Some(true) {
+                link.parked = Some(message);
+                break;
+            }
+            if answer_message(link, Some(&mut ServerBlocks(&mut *host, dimension)), &message).is_none() {
+                break;
+            }
+            // Questions come in rows: the next is a moment away, or not before the tick is collected.
+            let answered = std::time::Instant::now();
+            while !link.written() && answered.elapsed().as_micros() < 150 {
+                std::hint::spin_loop();
+            }
+        }
+        link.owed = owed;
     }
 }
 
@@ -1676,7 +1746,13 @@ fn answer_question(blocks: &mut dyn Blocks, message: &Value) -> Value {
         // The whole chunk's where they are at hand: code asking for one asks for its neighbours next.
         return match blocks.heights(kind, x, z) {
             Some(all) => json!({ "all": all }),
-            None => json!({ "y": blocks.height(kind, x, z) }),
+            None => {
+                let y = blocks.height(kind, x, z);
+                if let (None, Some(dimension)) = (y, blocks.dimension()) {
+                    creatures::heightless(dimension, [x >> 4, z >> 4]);
+                }
+                json!({ "y": y })
+            }
         };
     }
     let Some(pos) = position(&message["pos"]) else {
@@ -3534,6 +3610,15 @@ impl Hooks for Mod {
         }
     }
 
+    fn level_tick_pre(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::LevelTickPreEvent) {
+        if let mod_api::HostSide::Server(host) = host {
+            if creatures::ahead() {
+                let Some(dimension) = event.level.dimension().id(host) else { return };
+                creatures::level_tick_pre(host, &dimension);
+            }
+        }
+    }
+
     /// Each dimension's own tick just ended, with that level in place: its creatures tick.
     fn level_tick_post(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::LevelTickPostEvent) {
         if let mod_api::HostSide::Server(host) = host {
@@ -3927,6 +4012,7 @@ impl Hooks for Mod {
     /// A world opened: the mods' saved data and block entities are kept in its folder
     /// (`<world>/copperbrew/`), so they travel with the world and its backups.
     fn server_started(&self, host: &mut dyn ServerHost, _: &mut mod_api::ServerStartedEvent) {
+        mods_folder::PLAYING.store(true, Ordering::Relaxed);
         see_through::forget();
         let Some(dir) = host.world_dir() else {
             portals::opened(None);
@@ -3959,6 +4045,7 @@ impl Hooks for Mod {
 
     /// The world closes: the mods' data and block entities are written now.
     fn server_stopping(&self, host: &mut dyn ServerHost, _: &mut mod_api::ServerStoppingEvent) {
+        mods_folder::PLAYING.store(false, Ordering::Relaxed);
         // The chunks held loaded for the mods are let go, so none stays forced in the save.
         for (dim, chunk, _) in HELD.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default() {
             if let Some(c) = host.level(&dim).and_then(|l| l.chunk_ref(host, chunk)) {

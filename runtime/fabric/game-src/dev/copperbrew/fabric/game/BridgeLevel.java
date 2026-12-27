@@ -529,7 +529,7 @@ public class BridgeLevel extends ServerLevel {
         BridgeChunk chunk = (BridgeChunk) chunks.getChunkNow(x >> 4, z >> 4);
         int[] known = chunk == null ? null : chunk.heights.get(type);
         long key = net.minecraft.world.level.ChunkPos.pack(x >> 4, z >> 4);
-        if (known == null && heightless != null && heightless.contains(key)) {
+        if (known == null && HEIGHTLESS.getOrDefault(dimension(), new it.unimi.dsi.fastutil.longs.LongOpenHashSet()).contains(key)) {
             return getMinY(); // unknown
         }
         return known != null ? known[(x & 15) + (z & 15) * 16] : bridge.askingIn(elsewhere,
@@ -538,15 +538,18 @@ public class BridgeLevel extends ServerLevel {
                         chunk.heights.put(type, all);
                     }
                 }, () -> {
-                    if (heightless == null) {
-                        heightless = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
-                    }
-                    heightless.add(key);
+                    heightless(x >> 4, z >> 4);
                 }));
     }
 
+    /** Horizon has no heights of a chunk: for the rest of this request. */
+    void heightless(int x, int z) {
+        HEIGHTLESS.computeIfAbsent(dimension(), d -> new it.unimi.dsi.fastutil.longs.LongOpenHashSet())
+                .add(net.minecraft.world.level.ChunkPos.pack(x, z));
+    }
+
     /** Chunks Horizon has no heights of (not loaded), so that they are asked for once a request, not per column. */
-    private it.unimi.dsi.fastutil.longs.LongOpenHashSet heightless;
+    private static final java.util.Map<Object, it.unimi.dsi.fastutil.longs.LongOpenHashSet> HEIGHTLESS = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Forgets every copied section: called as each request starts. */
     int blockEntityCount() {
@@ -565,7 +568,7 @@ public class BridgeLevel extends ServerLevel {
     }
 
     void forgetSections() {
-        heightless = null;
+        HEIGHTLESS.clear();
         alreadyState = null;
         chunks.forgetSections();
     }

@@ -287,6 +287,34 @@ pub(super) fn ahead() -> bool {
     AHEAD.lock().is_ok_and(|a| a.is_some())
 }
 
+/// The start of `dimension`'s tick: Java's tick beside it goes on, if it waits for an answer.
+pub(super) fn level_tick_pre(host: &mut dyn ServerHost, dimension: &str) {
+    if AHEAD.lock().is_ok_and(|a| a.as_ref().is_some_and(|(theirs, _)| theirs == dimension)) {
+        super::answer_waiting(host, dimension);
+    }
+}
+
+/// Chunks not loaded that mods asked a height of, and when: told with the next ticks, or a far storm's 50
+/// questions are asked one by one in each.
+static HEIGHTLESS: std::sync::Mutex<std::collections::BTreeMap<(String, [i32; 2]), std::time::Instant>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+pub(super) fn heightless(dimension: &str, chunk: [i32; 2]) {
+    if let Ok(mut all) = HEIGHTLESS.lock() {
+        all.insert((dimension.to_owned(), chunk), std::time::Instant::now());
+    }
+}
+
+/// Those of `dimension` still not loaded, of the last minutes' questions: forgotten a few at a time, as the mods ask
+/// again of all those forgotten in one tick.
+fn still_heightless(host: &mut dyn ServerHost, dimension: &str) -> Vec<[i32; 2]> {
+    let Ok(mut all) = HEIGHTLESS.lock() else { return Vec::new() };
+    all.retain(|(_, [x, z]), asked| asked.elapsed().as_millis() < 60_000 + (x * 31 + z).rem_euclid(1200) as u128 * 50);
+    let here: Vec<[i32; 2]> = all.keys().filter(|(d, _)| d == dimension).map(|(_, chunk)| *chunk).collect();
+    drop(all);
+    let mut blocks = super::ServerBlocks(host, dimension);
+    here.into_iter().filter(|[x, z]| super::Blocks::heights(&mut blocks, "MOTION_BLOCKING", x << 4, z << 4).is_none()).collect()
+}
+
 /// Collects the tick still in Java, if any.
 pub(super) fn settle(host: &mut dyn ServerHost) {
     let Some((dimension, sent)) = AHEAD.lock().ok().and_then(|mut a| a.take()) else { return };
@@ -382,8 +410,10 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
     let entities = near(host, dimension, &online);
     let players: Vec<Value> = online.into_iter().map(|p| super::player_json(host, p)).collect();
     let lights = super::lights(host, LIGHT_WANTED.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default());
+    let heightless = still_heightless(host, dimension);
     let level = host.level(dimension);
     let request = json!({
+        "heightless": heightless,
         "op": "creatures", "dim": dimension, "players": players,
         "game_time": level.and_then(|l| l.game_time(host)),
         "day_time": level.and_then(|l| l.day_time(host)),
@@ -407,7 +437,7 @@ pub(super) fn level_tick(host: &mut dyn ServerHost, dimension: &str) {
     let prepared = began.elapsed();
     if beside {
         if let Ok(mut ahead) = AHEAD.lock() {
-            *ahead = Some((dimension.to_owned(), super::send_all(&request, true)));
+            *ahead = Some((dimension.to_owned(), super::send_all(request, true)));
         }
         return;
     }

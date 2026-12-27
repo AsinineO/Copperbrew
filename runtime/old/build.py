@@ -403,6 +403,17 @@ def on_new_java(classpath, folder):
     return [*out, fetched("https://libraries.minecraft.net/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar")]
 
 
+def no_graphics():
+    """The OpenGL that draws nothing, for the copies nobody reads pictures from: the option that names it, where it can be made."""
+    out, src = OLD / "no-gl" / "libOSMesa.dll", HERE / "no-gl" / "osmesa.rs"
+    if os.name != "nt" or not shutil.which("rustc"):
+        return []
+    if not out.exists() or out.stat().st_mtime < src.stat().st_mtime:
+        out.parent.mkdir(exist_ok=True)
+        subprocess.run(["rustc", "--edition", "2024", "--crate-type", "cdylib", "-O", "-C", "panic=abort", "-o", str(out), str(src)], check=True)
+    return [f"-Dcopperbrew.noGraphics={out}"]
+
+
 def main(minecraft):
     check()
     if (HERE / minecraft).is_dir() and minecraft in legacy.NAMES:
@@ -469,7 +480,7 @@ def main(minecraft):
         return text
     arguments = [filled(a) for a in version["arguments"]["game"]]
     arguments[arguments.index("--launchTarget") + 1] = "copperbrewclient"
-    command = [java, *map(filled, version["arguments"]["jvm"]), "-Dcopperbrew.later=" + later(), *beside,
+    command = [java, *map(filled, version["arguments"]["jvm"]), "-Dcopperbrew.later=" + later(), *no_graphics(), *beside,
                "-cp", os.pathsep.join(map(str, [launch, *classpath])),
                version["mainClass"], *arguments, "--gameDir", "{game}"]
     (base / "command.json").write_text(json.dumps(command, indent=1), encoding="utf-8")

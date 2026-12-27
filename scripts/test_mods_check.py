@@ -119,9 +119,34 @@ assert horizon_pack.own_scores("execute unless score @s a.b matches ..-5 if scor
 for kept in ("execute if score @s a > @s b run x", "$execute if score @s a matches $(n).. run x"):
     assert horizon_pack.own_scores(kept) == kept
 
+pane = {f"n={n},w={w},x={x}": {"model": n + x} for n in "ab" for w in "tf" for x in "12"}
+assert horizon_pack.shorter_variants(pane) == {f"n={n},x={x}": {"model": n + x} for n in "ab" for x in "12"}
+assert horizon_pack.shorter_variants({"a=1": 0, "a=2": 0}) == {"": 0}
+for kept in ({"": 1}, {"a=1": 1, "b=1": 1}, {"a=1": 1, "a=2": 2}):
+    assert horizon_pack.shorter_variants(kept) == kept
+
+made = {}
+def keep(kind, ending, text):
+    made[kind] = text
+    return f"b:{kind}"
+resets = "".join(f"  scoreboard players reset @s a.{i}\n\n# said\n" for i in range(8))
+assert horizon_pack.fewer_commands(f"say 1\n{resets}say 2", keep) == "say 1\nexecute if predicate b:predicate run function b:function\nsay 2"
+assert made["function"] == resets and len(json.loads(made["predicate"])["terms"]) == 8
+few = resets[:resets.index("a.7")] + "\n"
+assert horizon_pack.fewer_commands(few, keep) == few
+line = "execute as @e[tag=a] at @s unless entity @s[scores={x=0..5}] run say"
+assert horizon_pack.fewer_commands(line, keep) == "execute run function b:function"
+assert made["function"] == ("execute store result score #copperbrew.all x if entity @e[tag=a]\n"
+                            "execute store result score #copperbrew.scored x if entity @e[scores={x=0..5},tag=a]\n"
+                            f"execute unless score #copperbrew.all x = #copperbrew.scored x {line[8:]}\n")
+line = "execute at @a as @e[tag=a,nbt={b:1}] if entity @s[scores={x=1..}] run say"
+assert horizon_pack.fewer_commands(line, keep) == line.replace("[tag", "[scores={x=1..},tag")
+line = "execute as @e[scores={y=1}] at @s unless entity @s[scores={x=0..5}] run say"
+assert horizon_pack.fewer_commands(line, keep) == line
+
 calls = {"data/a/function/id.mcfunction": "scoreboard players set @s x 1", "data/a/function/up.mcfunction": "tp @s ~ ~1 ~"}
-for line, wanted in {"execute as @e[tag=a,scores={x=1..}] at @s run say": "execute at @a[tag=copperbrew.first] as @e[tag=a,scores={x=1..}] at @s run say",
-                     "execute as @e[tag=a] unless score @s x > y z run function a:id": "execute at @a[tag=copperbrew.first] as @e[tag=a] at @s unless score @s x > y z run function a:id",
+for line, wanted in {"execute as @e[tag=a,scores={x=1..}] at @s run say": "execute at @a[tag=copperbrew.first] as @e[distance=0..,tag=a,scores={x=1..}] at @s run say",
+                     "execute as @e[tag=a] unless score @s x > y z run function a:id": "execute at @a[tag=copperbrew.first] as @e[distance=0..,tag=a] at @s unless score @s x > y z run function a:id",
                      "execute as @e[tag=a] run function a:up": None, "execute as @e[tag=a,limit=1] at @s run say": None,
                      "execute as @e[distance=..5] at @s run say": None, "$execute as @e at @s run say $(a)": None}.items():
     assert horizon_pack.in_each_dimension(line, calls) == (wanted or line), line

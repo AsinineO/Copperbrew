@@ -710,6 +710,24 @@ def write_json(path, value):
     path.write_bytes(json.dumps(value).encode())
 
 
+def shorter_variants(variants):
+    """A blockstate's variants without the properties that change nothing about the model (`waterlogged`): Horizon
+    compares each variant with each state as it starts, 15,036 with 15,036 for one block of IC2."""
+    rows = [([p.split("=", 1) for p in key.split(",")], json.dumps(model), model) for key, model in variants.items() if key]
+    if len(rows) < 2 or len(rows) != len(variants) or any(len(p) != 2 for row in rows for p in row[0]) \
+            or len({tuple(p[0] for p in row[0]) for row in rows}) != 1:
+        return variants
+    for prop in [p[0] for p in rows[0][0]]:
+        merged = {}
+        for row in rows:
+            rest = [p for p in row[0] if p[0] != prop]
+            if merged.setdefault(",".join(map("=".join, rest)), (rest, *row[1:]))[1] != row[1]:
+                break
+        else:
+            rows = list(merged.values())
+    return {",".join(map("=".join, props)): model for props, _, model in rows}
+
+
 def toml_string(s):
     return json.dumps(s)
 
@@ -760,6 +778,9 @@ def gathered(made, mod, out):
     by one at every start. What Horizon looks for in the mod itself (its declarations) goes there, but the
     blocks and items, thousands of files, go in one file the bridge declares them from (declared.rs)."""
     names, loose, declared = set(), {}, {"block": {}, "item": {}}
+    for name, data in made.files.items():
+        if "/blockstates/" in name and "variants" in (states := json.loads(data)):
+            made.files[name] = json.dumps({**states, "variants": shorter_variants(states["variants"])}).encode()
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
@@ -1103,6 +1124,37 @@ def own_scores(text):
     return OWN_SCORE.sub(r"\1 entity @s[scores={\2=\3}]", text)
 
 
+RESETS = re.compile(r"(?:^[ \t]*scoreboard players reset @s [\w.+-]+[ \t]*\n(?:[ \t]*(?:#.*)?\n)*){8,}", re.M | re.ASCII)
+SCORED = re.compile(r"^(\s*execute )(.*?)(as @e\[((?:[^\[\]{}\n]|\{[^{}\n]*\})*)\](?: at @s)? (if|unless) entity @s\[(scores=\{([\w.+-]+)=[\d.-]+\})\] .*)$", re.M | re.ASCII)
+
+
+def fewer_commands(text, write):
+    """The same with fewer commands run, each of which costs Horizon some 40 microseconds. A long run of
+    `scoreboard players reset @s x` (statistics cleared every tick) is gone through only where one of them is set. Of
+    `as @e[...] if entity @s[scores=...]` only those are looked at, a score being quick to ask for in `@e[]`; for `unless`
+    all are, but only when there are fewer with such a score than in all.
+    `write(kind, ending, text)` keeps a file of the bridge's own and gives its id."""
+    def once(m):
+        terms = [{"type": "minecraft:entity_scores", "entity": "this", "scores": {objective: {}}}
+                 for objective in dict.fromkeys(re.findall(r"^\s*scoreboard players reset @s (\S+)", m[0], re.M))]
+        some = write("predicate", "json", json.dumps({"type": "minecraft:any_of", "terms": terms}))
+        return f"execute if predicate {some} run function {write('function', 'mcfunction', m[0])}\n"
+
+    def sooner(m):
+        start, before, line, which, sense, scores, objective = m.groups()
+        if "scores=" in which:
+            return m[0]
+        scored = f"@e[{scores}{',' if which else ''}{which}]"
+        if sense == "if":
+            return f"{start}{before}{line.replace(f'@e[{which}]', scored, 1)}"
+        # The counts are kept in the pack's own objective; where that cannot be, the line runs as it did.
+        both = "".join(f"execute store result score #copperbrew.{name} {objective} if entity {who}\n"
+                       for name, who in (("all", f"@e[{which}]"), ("scored", scored)))
+        both += f"execute unless score #copperbrew.all {objective} = #copperbrew.scored {objective} {line}\n"
+        return f"{start}{before}run function {write('function', 'mcfunction', both)}"
+    return SCORED.sub(sooner, RESETS.sub(once, text))
+
+
 EACH_ENTITY = re.compile(r"^(\s*)execute (as @e(\[(?:[^\[\]{}]|\{[^{}]*\})*\])?) (at @s )?(?!\s)", re.M)
 NEARBY = re.compile(r"[\[,]\s*(distance|d?[xyz]|limit|sort)\s*=")
 PLACED = re.compile(r"[~^]|\b(distance|sort|d[xyz])\s*=|[\[,]\s*[xyz]\s*=|@[pn]\b|\b(summon|positioned|anchored|facing|rotated)\b|function #")
@@ -1125,7 +1177,9 @@ def in_each_dimension(text, functions):
         rest = text[m.end():end if end >= 0 else len(text)]
         if m[3] and NEARBY.search(m[3]) or not m[4] and placed(rest, set()):
             return m[0]
-        return f"{m[1]}execute at @a[tag=copperbrew.first] {m[2]} at @s "
+        # `distance`: those of that dimension alone. The others would come up every tick, and nothing done to them.
+        who = m[2].replace("@e[", "@e[distance=0..,", 1) if m[3] else m[2] + "[distance=0..]"
+        return f"{m[1]}execute at @a[tag=copperbrew.first] {who} at @s "
     return EACH_ENTITY.sub(each, text)
 
 
@@ -1187,12 +1241,18 @@ def kind_lists(jars, mod, minecraft=None, kinds=None):
         with opened(jar) as z:
             for name in z.namelist():
                 if re.fullmatch(r"data/[^/]+/function/.+\.mcfunction", name):
-                    functions.setdefault(name, z.read(name).decode("utf-8", "replace"))
+                    functions.setdefault(name, z.read(name).decode("utf-8", "replace").replace("\r\n", "\n"))
+    def write(kind, ending, text):
+        name = f"made/{hashlib.sha1(text.encode()).hexdigest()[:16]}"
+        path = mod / "data" / "copperbrew_bridge" / kind / f"{name}.{ending}"
+        path.write_bytes(text.encode())
+        return f"copperbrew_bridge:{name}"
+
     count = 0
     for name, text in functions.items():
         if (mod / name).exists():
             continue
-        changed = in_each_dimension(own_scores(KIND_LIST.sub(asked, text)), functions)
+        changed = fewer_commands(in_each_dimension(own_scores(KIND_LIST.sub(asked, text)), functions), write)
         if changed != text:
             (mod / name).write_bytes(changed.encode())
             count += 1

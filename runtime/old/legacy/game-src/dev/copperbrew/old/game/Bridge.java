@@ -90,9 +90,21 @@ final class Bridge {
         tidy();
         send(ready);
         String line;
+        long tidyAt = Long.MAX_VALUE;
         while ((line = in.readLine()) != null) {
             if (!line.trim().isEmpty()) {
-                handle(new JsonParser().parse(line).getAsJsonObject());
+                JsonObject request = new JsonParser().parse(line).getAsJsonObject();
+                handle(request);
+                // Entering a world leaves as much unused again: given back once its land has come, and later when
+                // much has gathered. A collection stops this Java for half a second, so not often.
+                if (request.get("op").getAsString().equals("world")) {
+                    tidyAt = System.nanoTime() + 40_000_000_000L;
+                } else if (tidyAt != Long.MAX_VALUE && System.nanoTime() - tidyAt > 0) {
+                    tidyAt = System.nanoTime() + 600_000_000_000L;
+                    if (Runtime.getRuntime().freeMemory() > 400L << 20) {
+                        tidy();
+                    }
+                }
             }
         }
     }

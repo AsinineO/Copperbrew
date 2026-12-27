@@ -67,6 +67,7 @@ public final class Hidden {
     public static LongSupplier window(IntSupplier width, IntSupplier height, Supplier<String> title, LongSupplier monitor)
             throws ReflectiveOperationException {
         GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
+        NoGraphics.use("copperbrew.bridge");
         return (LongSupplier) makesWindow.invoke(null, width, height, title, monitor);
     }
 }

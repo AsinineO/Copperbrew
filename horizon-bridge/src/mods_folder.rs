@@ -42,6 +42,9 @@ pub(super) fn prepare_if_changed() {
     }
 }
 
+/// Whether a world is open: the game is not closed then for a file refused (`/reload`), which Horizon has left out itself.
+pub(super) static PLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// How much of the game's log was read, and when it is to be looked at again.
 static LOG: std::sync::Mutex<(u64, u32)> = std::sync::Mutex::new((0, 0));
 
@@ -61,7 +64,7 @@ pub(super) fn leave_out_refused() {
     }
     let Some(end) = new.iter().rposition(|b| *b == b'\n') else { return };
     log.0 += end as u64 + 1;
-    if !write_down(&String::from_utf8_lossy(&new[..end])) {
+    if PLAYING.load(std::sync::atomic::Ordering::Relaxed) || !write_down(&String::from_utf8_lossy(&new[..end])) {
         return;
     }
     if let Some(last) = std::fs::read_to_string("copperbrew/mods_folder.json").ok().and_then(|t| serde_json::from_str(&t).ok()) {

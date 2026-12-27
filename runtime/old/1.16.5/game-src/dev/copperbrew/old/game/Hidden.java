@@ -61,6 +61,7 @@ public final class Hidden {
                         return null;
                     }
                     GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
+                    NoGraphics.use("copperbrew.bridge.helper"); // the main one reads its menus back from the graphics card
                     return GLFW.glfwCreateWindow(((IntSupplier) args[0]).getAsInt(), ((IntSupplier) args[1]).getAsInt(),
                             (CharSequence) ((Supplier<?>) args[2]).get(), ((LongSupplier) args[3]).getAsLong(), 0L);
                 }));
