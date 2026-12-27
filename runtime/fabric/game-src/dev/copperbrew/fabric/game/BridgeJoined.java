@@ -29,9 +29,10 @@ import net.minecraft.world.level.material.FluidState;
  * its first frame; ask with other neighbours too when a mod's look needs it.
  */
 final class BridgeJoined {
-    /** The state's faces with this around it. Each {@code [texture, side, tint, shaded, 12 corners, 8 texture coordinates]}. */
+    /** The state's faces with this around it, of one side at least (null: of all). Each {@code [texture, side, tint, shaded, 12 corners, 8 texture coordinates]}. */
     interface Baker {
-        void bake(BlockState state, net.minecraft.client.renderer.block.BlockAndTintGetter around, JsonObject textures, JsonArray quads) throws ReflectiveOperationException;
+        void bake(BlockState state, net.minecraft.client.renderer.block.BlockAndTintGetter around, net.minecraft.core.Direction side,
+            JsonObject textures, JsonArray quads) throws ReflectiveOperationException;
     }
 
     private static final int U = 1;
@@ -60,12 +61,13 @@ final class BridgeJoined {
 
     private final BridgeResources assets;
     private final Map<String, BufferedImage> pictures = new HashMap<>();
-    private final Map<String, String> made = new HashMap<>();
-    /** {@code {name: {"connect": "block" or "state", "tiles": [47 pictures]}}}. */
+    private final Map<String, String> made = new java.util.concurrent.ConcurrentHashMap<>();
+    /** {@code {name: {"connect": "block" or "state", "tiles": [5 pictures and more], "whole": {way to join: number in tiles}}}}. */
     final JsonObject looks = new JsonObject();
 
     BridgeJoined(BridgeResources assets) {
         this.assets = assets;
+        ImageIO.setUseCache(false); // else each of the many thousand pictures goes through a file of its own
     }
 
     /** Puts a joining picture in place of each side of {@code quads} that joins. */
@@ -76,19 +78,22 @@ final class BridgeJoined {
             if (all == null) {
                 continue;
             }
-            JsonArray tiles = new JsonArray();
-            for (int mask : TILES) {
-                Side one = ask(state, state, side, mask, baker);
-                String picture = one == null ? null : picture(one, side);
-                if (picture == null) {
-                    break;
+            // Side by side, as Minecraft asks models from all its chunk builders at once.
+            List<Side> each = java.util.Arrays.stream(TILES).parallel().mapToObj(mask -> {
+                try {
+                    return ask(state, state, side, mask, baker);
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException(e);
                 }
-                tiles.add(picture);
-            }
-            if (tiles.size() < TILES.length) {
+            }).toList();
+            if (each.stream().anyMatch(java.util.Objects::isNull)) {
                 continue;
             }
-            JsonObject look = new JsonObject();
+            List<String> painted = each.parallelStream().map(one -> picture(one, side)).toList();
+            if (painted.contains("")) {
+                continue;
+            }
+            JsonObject look = compact(painted);
             look.addProperty("connect", "state");
             for (BlockState other : some(state.getBlock().getStateDefinition().getPossibleStates())) {
                 Side beside = other == state ? null : ask(state, other, side, 255, baker);
@@ -97,7 +102,6 @@ final class BridgeJoined {
                     break;
                 }
             }
-            look.add("tiles", tiles);
             String name = UUID.nameUUIDFromBytes(look.toString().getBytes(StandardCharsets.UTF_8)).toString().replace("-", "");
             looks.add(name, look);
             JsonArray first = alone.get(0);
@@ -107,6 +111,60 @@ final class BridgeJoined {
             textures.addProperty("j" + name, "copperbrew_bridge:block/joined/" + name);
             quads.add(whole("j" + name, side, first));
         }
+    }
+
+    /** The ways to join whose quarters make up every other: none, all, up and down, left and right, all but the corners. */
+    private static final int[] QUARTERS = {0, 255, U | D, L | R, U | R | D | L};
+
+    /** The 47 pictures as OptiFine's {@code ctm_compact}: five to cut quarters from, and whole those that are not made of them. */
+    private static JsonObject compact(List<String> painted) throws IOException {
+        List<String> tiles = new ArrayList<>();
+        List<BufferedImage> five = new ArrayList<>();
+        for (int mask : QUARTERS) {
+            String tile = painted.get(java.util.Arrays.stream(TILES).boxed().toList().indexOf(mask));
+            tiles.add(tile);
+            five.add(ImageIO.read(new java.io.ByteArrayInputStream(Base64.getDecoder().decode(tile))));
+        }
+        JsonObject whole = new JsonObject();
+        for (int i = 0; i < TILES.length; i++) {
+            if (!made(ImageIO.read(new java.io.ByteArrayInputStream(Base64.getDecoder().decode(painted.get(i)))), five, TILES[i])) {
+                int at = tiles.lastIndexOf(painted.get(i));
+                if (at < 5) {
+                    at = tiles.size();
+                    tiles.add(painted.get(i));
+                }
+                whole.addProperty(Integer.toString(i), at);
+            }
+        }
+        JsonObject look = new JsonObject();
+        JsonArray all = new JsonArray();
+        tiles.forEach(all::add);
+        look.add("tiles", all);
+        look.add("whole", whole);
+        return look;
+    }
+
+    private static boolean made(BufferedImage picture, List<BufferedImage> five, int mask) {
+        int size = picture.getWidth();
+        for (BufferedImage one : five) {
+            if (one.getWidth() != size) {
+                return false;
+            }
+        }
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                boolean up = y < size / 2;
+                boolean left = x < size / 2;
+                boolean vertical = (mask & (up ? U : D)) != 0;
+                boolean horizontal = (mask & (left ? L : R)) != 0;
+                boolean corner = (mask & (up ? left ? UL : UR : left ? DL : DR)) != 0;
+                int from = vertical && horizontal ? corner ? 1 : 4 : vertical ? 2 : horizontal ? 3 : 0;
+                if (picture.getRGB(x, y) != five.get(from).getRGB(x, y)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** A few states from all over the list: a block can have thousands. */
@@ -123,7 +181,7 @@ final class BridgeJoined {
         for (BlockState state : some(states)) {
             JsonObject textures = new JsonObject();
             JsonArray quads = new JsonArray();
-            baker.bake(state, around(Map.of(BlockPos.ZERO, state)), textures, quads);
+            baker.bake(state, around(Map.of(BlockPos.ZERO, state)), null, textures, quads);
             for (Object[] side : SIDES) {
                 if (joins(state, textures, faces(quads, side), side, baker) != null) {
                     return true;
@@ -177,7 +235,7 @@ final class BridgeJoined {
                 there.put(new BlockPos(r[0] * a + u[0] * b, r[1] * a + u[1] * b, r[2] * a + u[2] * b), beside);
             }
         }
-        baker.bake(state, around(there), textures, quads);
+        baker.bake(state, around(there), net.minecraft.core.Direction.byName((String) side[0]), textures, quads);
         List<JsonArray> faces = faces(quads, side);
         return faces.isEmpty() ? null : new Side(textures, faces);
     }
@@ -235,15 +293,16 @@ final class BridgeJoined {
         return quad;
     }
 
-    /** The faces as one picture; null without their textures. */
-    private String picture(Side faces, Object[] side) throws IOException {
-        String look = side[0] + faces.drawn();
-        String known = made.get(look);
-        if (known == null) {
-            known = paint(faces, side);
-            made.put(look, known);
-        }
-        return known;
+    /** The faces as one picture; empty without their textures. */
+    private String picture(Side faces, Object[] side) {
+        return made.computeIfAbsent(side[0] + faces.drawn(), look -> {
+            try {
+                String painted = paint(faces, side);
+                return painted == null ? "" : painted;
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
     }
 
     private String paint(Side faces, Object[] side) throws IOException {
@@ -323,7 +382,7 @@ final class BridgeJoined {
         return out;
     }
 
-    private BufferedImage source(String sprite) throws IOException {
+    private synchronized BufferedImage source(String sprite) throws IOException {
         BufferedImage known = pictures.get(sprite);
         if (known == null && !pictures.containsKey(sprite)) {
             int at = sprite.indexOf(':');

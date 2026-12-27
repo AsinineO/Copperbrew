@@ -631,6 +631,38 @@ fn set_blank_aside(folder: &std::path::Path) {
     }
 }
 
+/// Hides the windows a front end opens while it starts (a loader's progress, an old Minecraft's own): the game is
+/// the only one the player is to see, and to find in the taskbar.
+#[cfg(windows)]
+fn hide_windows(process: u32) {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(each: extern "system" fn(*mut c_void, isize) -> i32, of: isize) -> i32;
+        fn GetWindowThreadProcessId(window: *mut c_void, process: *mut u32) -> u32;
+        fn IsWindowVisible(window: *mut c_void) -> i32;
+        fn ShowWindowAsync(window: *mut c_void, how: i32) -> i32;
+    }
+    extern "system" fn each(window: *mut c_void, of: isize) -> i32 {
+        let mut process = 0;
+        // SAFETY: `window` is the one Windows is telling of; a window gone meanwhile only makes the calls fail.
+        unsafe {
+            GetWindowThreadProcessId(window, &mut process);
+            if process as isize == of && IsWindowVisible(window) != 0 {
+                ShowWindowAsync(window, 0); // SW_HIDE
+            }
+        }
+        1
+    }
+    std::thread::spawn(move || {
+        for _ in 0..3000 { // five minutes: they start slowly on a slow computer
+            // SAFETY: `each` has the form EnumWindows asks for, and is called before it returns.
+            unsafe { EnumWindows(each, process as isize) };
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+}
+
 fn start(command: &Value, dir: Option<&str>, group: usize) -> Option<Link> {
     let command: Vec<String> = command.as_array()?.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     let (program, args) = command.split_first()?;
@@ -654,6 +686,8 @@ fn start(command: &Value, dir: Option<&str>, group: usize) -> Option<Link> {
     let helper = args.iter().any(|a| a == HELPER);
     match cmd.spawn() {
         Ok(mut child) => {
+            #[cfg(windows)]
+            hide_windows(child.id());
             let to = child.stdin.take()?;
             let from = BufReader::new(child.stdout.take()?);
             log(&format!("started {program} ({} arguments)", args.len()));

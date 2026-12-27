@@ -455,10 +455,39 @@ final class Names {
 
     static NBTTagCompound parse(String snbt) {
         try {
-            return JsonToNBT.getTagFromJson(snbt);
+            return JsonToNBT.getTagFromJson(quoted(snbt));
         } catch (NBTException e) {
             throw new IllegalArgumentException(snbt, e);
         }
+    }
+
+    /** 26.3's texts as 1.12.2 reads them: in "double" quotes, with no escapes but \\ and \". */
+    static String quoted(String snbt) {
+        StringBuilder out = new StringBuilder();
+        char in = 0; // the quote we are inside of
+        for (int at = 0; at < snbt.length(); at++) {
+            char c = snbt.charAt(at);
+            if (in == 0 ? c == '"' || c == '\'' : c == in) {
+                in = in == 0 ? c : 0;
+                out.append('"');
+                continue;
+            }
+            if (in != 0 && c == '\\') {
+                c = snbt.charAt(++at);
+                int length = c == 'x' ? 2 : c == 'u' ? 4 : c == 'U' ? 8 : 0;
+                if (length > 0) {
+                    out.appendCodePoint(Integer.parseInt(snbt.substring(at + 1, at + 1 + length), 16));
+                    at += length;
+                    continue;
+                }
+                c = c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c == 's' ? ' ' : c == 'b' ? '\b' : c == 'f' ? '\f' : c;
+            }
+            if (in != 0 && (c == '"' || c == '\\')) {
+                out.append('\\');
+            }
+            out.append(c);
+        }
+        return out.toString();
     }
 
     static JsonElement json(String text) {

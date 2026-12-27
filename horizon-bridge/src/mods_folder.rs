@@ -1,6 +1,6 @@
 //! The folder players drop mod jars into. What the jars add must be known before the game starts, so
 //! when the folder is not as it was last prepared, the game closes, `scripts/test_mods.py` prepares
-//! it in a window of its own (no compiling) and starts the game again. While a world is open the player
+//! it (no compiling) behind a small window of its progress and starts the game again. While a world is open the player
 //! is told instead, and says when (`/addmods restart`): the same world then opens again. `browser` finds
 //! and downloads mods.
 
@@ -114,7 +114,7 @@ fn start_preparing(last: &Value, world: Option<&str>) -> std::io::Result<()> {
         prepare.args(["--world", world]);
     }
     #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut prepare, 0x10); // a console window of its own
+    std::os::windows::process::CommandExt::creation_flags(&mut prepare, 0x0800_0000); // no console: it shows a window itself
     prepare.spawn().map(|_| ())
 }
 

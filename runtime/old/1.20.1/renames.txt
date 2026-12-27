@@ -196,3 +196,6 @@ put layers => private static JsonArray layers(ArmorItem armor, ItemStack stack, 
 # A mod's portal says `handleInsidePortal` and leaves the waiting to the game.
 processPortalCooldown\(\); => handleNetherPortal();
 \|\| state\.getBlock\(\) instanceof net\.minecraft\.world\.level\.block\.Portal\) \{ // asked by Rust => ) {
+
+[Hidden.java]
+        Minecraft minecraft = new Minecraft\( =>         FabricBuses.give();\n        Minecraft minecraft = new Minecraft(

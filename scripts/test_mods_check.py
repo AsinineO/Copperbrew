@@ -202,4 +202,20 @@ with tempfile.TemporaryDirectory() as folder:
     with zipfile.ZipFile(jar) as z:
         assert json.loads(z.read("data/a/worldgen/biome/b.json"))["has_precipitation"] is True
 
+assert horizon_pack.as_horizon_reads("data/a/recipe/b.json", b"\xef\xbb\xbf{}") == b"{}"
+assert horizon_pack.as_horizon_reads("assets/a/blockstates/b.json", b'{"uvlock": "true", "when": {"down": "true"}}') \
+    == b'{"uvlock": true, "when": {"down": "true"}}'
+
+with tempfile.TemporaryDirectory() as folder:
+    for package, version in {"cpw/mods/fml/common/Mod": "1.7.10", "net/minecraftforge/fml/common/Mod": "1.12.2", "other": None}.items():
+        jar = Path(folder) / f"{version}.jar"
+        with zipfile.ZipFile(jar, "w") as z:
+            z.writestr("mcmod.info", "[]")
+            z.writestr("a/B.class", package)
+        assert test_mods.version_by_code(jar) == version
+
+log = """Failed to create mod instance. ModID: cataclysm
+Caused by: java.lang.ClassNotFoundException: top.api.ICurioItem"""
+assert test_mods.NotStarted(log).mods == {"cataclysm"} and test_mods.NotStarted(log).classes == {"top/api/ICurioItem.class"}
+
 print("ok")

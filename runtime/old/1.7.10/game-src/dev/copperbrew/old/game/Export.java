@@ -118,7 +118,8 @@ final class Export {
 
     void warn(String what, Throwable e) {
         StackTraceElement[] trace = e.getStackTrace();
-        warnings.add(what + ": " + e + (trace.length > 0 ? " at " + trace[0] : ""));
+        warnings.add(what + ": " + e + (trace.length > 0 ? " at " + trace[0] : "")
+            + java.util.Arrays.stream(trace).filter(f -> !f.getClassName().startsWith("java.")).findFirst().map(f -> " from " + f).orElse(""));
     }
 
     private JsonObject build() {

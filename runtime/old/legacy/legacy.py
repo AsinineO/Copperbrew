@@ -101,6 +101,19 @@ def minecraft_named(build, minecraft, client, base, universal, classpath, names)
     return out
 
 
+def languages(build, minecraft, client, assets):
+    """The one of the game's separate files this needs: the list of languages, without which mods that ask
+    for the language in use get none."""
+    index = build.listing(minecraft, client)["assetIndex"]
+    said = json.loads(build.get(index["url"], index["sha1"]))["objects"]["pack.mcmeta"]
+    file = assets / "objects" / said["hash"][:2] / said["hash"]
+    if not file.exists():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(build.get(f"https://resources.download.minecraft.net/{said['hash'][:2]}/{said['hash']}", said["hash"]))
+    (assets / "indexes").mkdir(exist_ok=True)
+    (assets / "indexes" / f"{minecraft}.json").write_text(json.dumps({"objects": {"pack.mcmeta": said}}), encoding="utf-8")
+
+
 def main(build, minecraft):
     """The engine of one of these versions, as build.main makes the others'."""
     base = build.OLD / minecraft
@@ -142,8 +155,9 @@ def main(build, minecraft):
     command = [str(build.runtime_8()), "-XX:+IgnoreUnrecognizedVMOptions",
                "-XX:InitiatingHeapOccupancyPercent=45",  # its own default: Java 8 looks later than it says, and then stops the game
                f"-Djava.library.path={natives}", f"-Dcopperbrew.later.java={build.tool('java')}",
-               "-Dcopperbrew.later=" + build.later(), "-Dfml.ignoreInvalidMinecraftCertificates=true", "-Dfml.ignorePatchDiscrepancies=true",
+               f"-Dcopperbrew.assets={base / 'assets'}", "-Dcopperbrew.later=" + build.later(), "-Dfml.ignoreInvalidMinecraftCertificates=true", "-Dfml.ignorePatchDiscrepancies=true",
                "-cp", os.pathsep.join(map(str, [launch, game, *classpath, shipped])),
                "dev.copperbrew.old.Start", "--tweakClass", "dev.copperbrew.tweak.Tweaker", "--version", minecraft,
-               "--accessToken", "0", "--gameDir", "{game}", "--assetsDir", "{game}/assets"]
+               "--accessToken", "0", "--gameDir", "{game}", "--assetsDir", str(base / "assets")]
+    languages(build, minecraft, client, base / "assets")
     (base / "command.json").write_text(json.dumps(command, indent=1), encoding="utf-8")

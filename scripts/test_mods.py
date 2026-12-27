@@ -22,6 +22,7 @@ itself, so the first start after a change is slower.
 """
 import argparse
 import concurrent.futures
+import ctypes
 import filecmp
 import hashlib
 import json
@@ -31,9 +32,11 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import zipfile
+from ctypes import wintypes
 from pathlib import Path
 
 import legacy_layer
@@ -103,6 +106,61 @@ pause
 
 def say(text):
     print(text, flush=True)
+    SAID.append(text)
+
+
+SAID = []  # what was said, for the window
+
+
+def in_a_window(work):
+    """Runs `work` behind a small window of the last thing said, from Play until the game's own window is there. It
+    stays, with the reason, if that fails."""
+    import tkinter
+    from tkinter import ttk
+    WORK.mkdir(parents=True, exist_ok=True)
+    sys.stdout = sys.stderr = open(WORK / "preparing.log", "w", encoding="utf-8", errors="replace")
+    ended = []
+
+    def run():
+        try:
+            work()
+            ended.append(None)
+        except SystemExit as e:
+            ended.append("\n".join(SAID[-12:]) if e.code else None)
+        except BaseException as e:
+            import traceback
+            traceback.print_exc()
+            ended.append("\n".join([*SAID[-8:], f"{type(e).__name__}: {str(e)[-400:]}"]))
+        sys.stdout.flush()
+
+    root = tkinter.Tk()
+    root.title("Horizon: getting your mods ready")
+    root.configure(bg="#1e1e1e", padx=24, pady=20)
+    root.resizable(False, False)
+    root.protocol("WM_DELETE_WINDOW", lambda: root.destroy() if ended else root.iconify())
+    tkinter.Label(root, text="Getting your mods ready", bg="#1e1e1e", fg="white", font=("Segoe UI", 15)).pack(anchor="w")
+    step = tkinter.Label(root, bg="#1e1e1e", fg="#bbbbbb", font=("Segoe UI", 10), width=70, wraplength=560, justify="left", anchor="w")
+    step.pack(anchor="w", pady=(6, 12))
+    bar = ttk.Progressbar(root, mode="indeterminate", length=560)
+    bar.pack()
+    bar.start(15)
+
+    def look():
+        if ended and ended[0] is None:
+            root.destroy()
+        elif ended:
+            bar.stop()
+            root.deiconify()
+            step.configure(text="The game could not be started with these mods:\n\n" + ended[0])
+        else:
+            steps = [s.strip(" -\n") for s in SAID if s.startswith("- ") or s.startswith("Starting")]
+            step.configure(text=steps[-1][:200] if steps else "Looking at the mods folder...")
+            root.after(200, look)
+
+    look()
+    threading.Thread(target=run, daemon=True).start()
+    root.mainloop()
+    os._exit(1 if not ended or ended[0] else 0)
 
 
 def once(ask):
@@ -152,9 +210,12 @@ class NotStarted(SystemExit):
         super().__init__(1)
         self.mods = set(re.findall(r"mixin/FATAL\] Mixin \w+ for mod (\S+) failed|Mod ID: '(\S+?)'"
                                    r"|provided by '(\S+?)'|from mod (\S+?) fail"
-                                   r"|Mod (?:§.)*([\w-]+)(?:§.)* is incompatible with", log))
+                                   r"|Mod (?:§.)*([\w-]+)(?:§.)* is incompatible with"
+                                   r"|Failed to create mod instance\. ModID: ([\w-]+)"
+                                   r"|Caught exception from (?:.+ \((\w+)\)|(\w+))\s", log))
         self.mods = {name for found in self.mods for name in found if name}
         self.files = set(re.findall(r"Error transforming file (.+?\.jar)", log))
+        self.classes = {name.replace(".", "/") + ".class" for name in re.findall(r"(?:ClassNotFoundException|NoClassDefFoundError): ([\w.$/]+)", log)}
 
 
 @once
@@ -186,11 +247,17 @@ def by_engine(jars, notes):
     engines = sorted((p.parent.name for p in OLD_ENGINES.glob("*/command.json")), key=lambda v: [int(n) for n in v.split(".")], reverse=True)
     if not (jars and engines and SCAN.exists()):
         return {}
-    old = {c["file"]: c["era"]["version"] for c in scan(jars)["checks"] if c["era"]["kind"] == "older"}
+    checks = scan(jars)["checks"]
+    old = {c["file"]: c["era"]["version"] for c in checks if c["era"]["kind"] == "older"}
+    unsaid = {c["file"] for c in checks if c["era"]["kind"] == "unknown"}
+    by_code = {j.name: v for j in jars if j.name in unsaid and (v := version_by_code(j)) in engines}
     left = [j for j in jars if j.name in old]
     fits = {v: {c["file"] for c in told["checks"] if c["era"]["kind"] in ("native", "unknown")}
             for v, told in zip(engines, at_once(lambda v: scan(left, v), engines))} if left else {}
     found = {}
+    for jar in jars:
+        if jar.name in by_code:
+            found.setdefault(by_code[jar.name], []).append(jar)
     for jar in left:
         # Forge and NeoForge parted ways after 1.20.1. Fabric's run where Connector does.
         kind = loader_of(jar)
@@ -209,6 +276,21 @@ def by_engine(jars, notes):
                 found[version].remove(jar)
             found[version] += connector(version)
     return dict(zip(newest, at_once(lambda version: usable(sorted(found[version], key=lambda j: j.name), notes, version), newest)))
+
+
+def version_by_code(jar):
+    """The Minecraft of an old Forge mod whose file does not say it: Forge's own classes moved between the two."""
+    with zipfile.ZipFile(jar) as z:
+        if "mcmod.info" not in z.namelist():
+            return None
+        for name in z.namelist():
+            if name.endswith(".class"):
+                code = z.read(name)
+                if b"cpw/mods/fml/" in code:
+                    return "1.7.10"
+                if b"net/minecraftforge/fml/" in code:
+                    return "1.12.2"
+    return None
 
 
 def at_once(ask, of):
@@ -234,6 +316,7 @@ def engine_command(engine, game="game", start="command.json"):
 def without_newer(engines, jars, notes):
     """`engines` without the mods that are there for a newer Minecraft too (`jars` are 26.3's), unless another
     mod of their own version needs them; and, of those left, the ones whose newer version the game shows."""
+    undeclared = json.loads(UNDECLARED.read_text(encoding="utf-8")) if UNDECLARED.exists() else []
     # Botania's became botania. Each engine keeps its own jars for Fabric's mods.
     ids = lambda jar: set() if jar.parent.name == "connector" else {mod.lower() for mod in mod_ids(jar)}
     there = {mod for jar in jars for mod in ids(jar)}
@@ -243,7 +326,7 @@ def without_newer(engines, jars, notes):
         while True:
             needed = {d["id"].lower() for c in checks[version] if c["file"] in {j.name for j in those}
                       for d in c["deps"] if d["required"]}
-            twice = [j for j in those if ids(j) and ids(j) <= there and not ids(j) & needed]
+            twice = [j for j in those if ids(j) and ids(j) <= there and not ids(j) & needed and j.name not in undeclared]
             if not twice:
                 break
             notes.update({j.name: "its version for a newer Minecraft is there too" for j in twice})
@@ -252,6 +335,28 @@ def without_newer(engines, jars, notes):
         shown += [j for j in those if not ids(j) or not ids(j) <= there]
         there |= {mod for jar in those for mod in ids(jar)}
     return left, shown
+
+
+UNDECLARED = WORK / "undeclared.json"  # jars other mods needed without saying so
+
+
+def put_back(version, failed, those, notes):
+    """The jars left out for a newer version of theirs that hold a class this engine's mods did not find."""
+    back = []
+    for jar in DROP.glob("*.jar") if failed.classes else []:
+        if notes.get(jar.name, "").startswith("its version for a newer") and jar not in those:
+            with zipfile.ZipFile(jar) as z:
+                if failed.classes & set(z.namelist()):
+                    back.append(jar)
+    back = by_engine(back, {}).get(version, [])
+    back = [j for j in back if j.parent == DROP]
+    if back:
+        say(f"  {version}: its mods need " + ", ".join(j.name for j in back) + " too")
+        known = json.loads(UNDECLARED.read_text(encoding="utf-8")) if UNDECLARED.exists() else []
+        UNDECLARED.write_text(json.dumps(sorted({*known, *(j.name for j in back)})), encoding="utf-8")
+        for jar in back:
+            del notes[jar.name]
+    return back
 
 
 @once
@@ -283,7 +388,7 @@ def no_update_checks(config):
     new = config / "fml.toml"
     if new.exists():
         was = new.read_text(encoding="utf-8")
-        now = re.sub(r"(?m)^(\s*versionCheck\s*=\s*)true", r"\1false", was)
+        now = re.sub(r"(?m)^(\s*(?:versionCheck|splashscreen)\s*=\s*)true", r"\1false", was)  # nor its window of progress
         if "versionCheck" not in now:
             now = "versionCheck = false\n" + now
         if now != was:
@@ -343,9 +448,10 @@ def usable(jars, notes, minecraft="26.3"):
                     f"{d['id']} {d['requirement']}" + (f" (found {d['status']['version']})" if "version" in d["status"] else "")
                     for d in needs) + ": put that mod in the folder too"
         added = lambda j: (DROP / j.name if (DROP / j.name).exists() else j).stat().st_mtime
-        # The same mod twice, once every jar left can run: the one added last is meant.
+        # The same mod twice, once every jar left can run: the one added last is meant, but in a game with mods of
+        # both loaders Forge's, which serves both (runtime/old/1.20.1, FabricBuses).
         newest = {}
-        for jar in [] if out else sorted(jars, key=added, reverse=True):
+        for jar in [] if out else sorted(jars, key=lambda j: (loader_of(j) != "fabric" or for_forge_too(j), added(j)), reverse=True):
             for mod in next((j["mods"] for j in found["jars"] if j["file"] == jar.name), []):
                 if newest.setdefault(mod["id"], jar.name) != jar.name:
                     out[jar.name] = f"another version of it is there: {newest[mod['id']]}"
@@ -469,14 +575,44 @@ def game_running():
     return "horizon-client" in out
 
 
-def play(world=None):
-    """Starts the test instance on its Copperbrew build, named outright: the launcher's Play ignores it."""
+def windows(process=None):
+    """The visible windows, of one process if given: each and its process's number."""
+    user, found = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(window, _):
+        pid = wintypes.DWORD()
+        user.GetWindowThreadProcessId(wintypes.HWND(window), ctypes.byref(pid))
+        if process in (None, pid.value) and user.IsWindowVisible(wintypes.HWND(window)):
+            found.append((window, pid.value))
+        return True
+
+    user.EnumWindows(look, 0)
+    return found
+
+
+def game_window():
+    """Whether the game's own window is on the screen."""
+    listed = subprocess.run(["tasklist", "/FI", "IMAGENAME eq horizon-client.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
+    games = {int(pid) for pid in re.findall(r'"horizon-client.exe","(\d+)"', listed)}
+    return any(pid in games for _, pid in windows())
+
+
+def play(world=None, until_seen=False):
+    """Starts the test instance on its Copperbrew build, named outright; waits for its end, or `until_seen`."""
     version = pinned_version()
     if not version:
         say('There is no Copperbrew build to play yet. Run "Build test game.bat" first.'); sys.exit(1)
-    say(f"Starting {version} (the first start after a build takes a minute or two)")
-    sys.exit(subprocess.run([str(LAUNCHER), "play", "--instance", INSTANCE.name, "--version", version,
-                             *(["--world", world] if world else [])]).returncode)
+    say("Starting the game (the first start with other mods takes a few minutes)")
+    game = subprocess.Popen([str(LAUNCHER), "play", "--instance", INSTANCE.name, "--version", version,
+                             *(["--world", world] if world else [])], stdout=sys.stdout, stderr=sys.stderr)
+    while until_seen and game.poll() is None:
+        if game_window():
+            return
+        time.sleep(0.5)
+    if code := game.wait():
+        say(f"The game closed while it was starting (exit {code}).")
+    sys.exit(code)
 
 
 def jar_list(folder):
@@ -574,8 +710,15 @@ def run_export(command, cwd, export, label):
     say(f"- {label}: starting the mods once to read what they add (a few minutes)")
     log = WORK / f"export-{label.lower()}.log"
     with open(log, "w", encoding="utf-8", errors="replace") as f:
-        r = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
-                           timeout=1800)
+        r = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+        end = time.time() + 1800
+        while r.poll() is None:
+            if time.time() > end:
+                r.kill()
+                raise subprocess.TimeoutExpired(command[0], 1800)
+            for window, _ in windows(r.pid):  # the hidden games' own, as the bridge does (`hide_windows`)
+                ctypes.windll.user32.ShowWindowAsync(wintypes.HWND(window), 0)
+            time.sleep(0.1)
     lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
     for l in lines:
         if l.startswith("skipped patch "):
@@ -588,9 +731,11 @@ def run_export(command, cwd, export, label):
     if not export.exists():
         say(f"  {label} export failed (exit {r.returncode}); from {log}:")
         at = next((i for i, l in enumerate(lines) if l.startswith("FAILED ")), len(lines) - 20)
-        for l in lines[max(at - 10, 0):at + 15]:
+        for l in [*lines[max(at - 10, 0):at + 15], *(l for l in lines[at + 15:] if "Caused by: " in l)]:
             say(f"    {l[:220]}")
-        raise NotStarted("\n".join(lines))
+        # The console may lack what the game's own log says of a mod that failed.
+        own = [f for f in (Path(cwd) / "logs" / "latest.log", Path(cwd) / "logs" / "fml-client-latest.log") if f.exists()]
+        raise NotStarted("\n".join([*lines, *(f.read_text(encoding="utf-8", errors="replace") for f in own)]))
     if (OLD_ENGINES / label).is_dir():
         export.write_text(json.dumps(older_data.exported(json.loads(export.read_text(encoding="utf-8")))), encoding="utf-8")
     stamp.write_text(made_from(command_as_given, cwd), encoding="utf-8")
@@ -647,7 +792,14 @@ def start_engine(version, those, export, notes):
         return True
 
     failed = []
-    if starts(those) or not (failed[0].mods or failed[0].files) and starts(those):  # some starts fail by chance
+    if starts(those):
+        return those
+    if back := put_back(version, failed[0], those, notes):
+        those = [*those, *back]
+        failed.clear()
+        if starts(those):
+            return those
+    if not (failed[0].mods or failed[0].files) and starts(those):  # some starts fail by chance
         return those
     before = jars_last_time() or {}
     now = jar_list(DROP)
@@ -689,19 +841,11 @@ def main():
     for name in [name for name in os.environ if name.startswith("HORIZON_")]:
         del os.environ[name]
     if args.from_game:
-        say("The mods in the folder changed. Getting them ready; the game then starts again by itself.\n")
-        wait_for_exit(args.from_game)
-        try:
+        def work():
+            wait_for_exit(args.from_game)
             prepare(args)
-            play(args.world)
-        except BaseException as e:  # the window must stay to be read
-            if isinstance(e, SystemExit) and not e.code:
-                raise
-            if not isinstance(e, SystemExit):
-                import traceback
-                traceback.print_exc()
-            input("\nThe game could not be started with these mods; the reason is above. Press Enter to close.")
-            raise
+            play(args.world, until_seen=True)
+        in_a_window(work)
     if args.play:
         # Done here rather than by the game, a changed folder costs one start of the game less.
         if jars_last_time() not in (None, jar_list(DROP)) and not game_running():

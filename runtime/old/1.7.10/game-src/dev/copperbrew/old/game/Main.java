@@ -39,7 +39,7 @@ public final class Main {
         }
         org.lwjgl.opengl.Display.setLocation(-32000, -32000);
         Minecraft minecraft = new Minecraft(new Session("Player", "00000000000000000000000000000000", "", "legacy"), 854, 480, false, false, folder,
-                new File(folder, "assets"), new File(folder, "resourcepacks"), Proxy.NO_PROXY, "1.7.10", com.google.common.collect.HashMultimap.create(), "1.7.10");
+                new File(System.getProperty("copperbrew.assets")), new File(folder, "resourcepacks"), Proxy.NO_PROXY, "1.7.10", com.google.common.collect.HashMultimap.create(), "1.7.10");
         minecraft.running = true;
         minecraft.startGame();
         Hidden.window();

@@ -44,7 +44,7 @@ public final class Main {
         Minecraft minecraft = new Minecraft(new GameConfiguration(
                 new GameConfiguration.UserInformation(new Session("Player", "00000000000000000000000000000000", "", "legacy"), none, none, Proxy.NO_PROXY),
                 new GameConfiguration.DisplayInformation(854, 480, false, false),
-                new GameConfiguration.FolderInformation(folder, new File(folder, "resourcepacks"), new File(folder, "assets"), null),
+                new GameConfiguration.FolderInformation(folder, new File(folder, "resourcepacks"), new File(System.getProperty("copperbrew.assets")), "1.12.2"),
                 new GameConfiguration.GameInformation(false, "1.12.2", "release"),
                 new GameConfiguration.ServerInformation(null, 0)));
         minecraft.running = true;

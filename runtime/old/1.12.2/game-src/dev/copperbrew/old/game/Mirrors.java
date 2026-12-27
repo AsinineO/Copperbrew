@@ -186,7 +186,7 @@ final class Mirrors {
 
     private static JsonArray drawn(Minecraft minecraft, EntityLivingBase host, List<Entity> with) {
         var all = minecraft.renderManager;
-        all.renderViewEntity = minecraft.player;
+        all.cacheActiveRenderInfo(minecraft.world, minecraft.fontRenderer, minecraft.player, null, minecraft.gameSettings, 1);
         all.setRenderPosition(host.posX, host.posY, host.posZ);
         all.setRenderShadow(false);
         JsonArray ops = new JsonArray();

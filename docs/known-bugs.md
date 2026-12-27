@@ -562,6 +562,19 @@ dimension nobody had been in was opened only by chance, so a portal's first trip
   packing 170 s to 31 s. 274 of 275 packed jars came out byte for byte the same, the other by a known change.
 - **All versions start at once**: from the title into a world went from 2 min 20 s to about 1 min 35 s.
 
+## Speed and memory (27 December 2026)
+
+Measured with all test mods in one game, on a Ryzen 9 5900X.
+
+- **A tick takes about 25 ms in a new world, 29 ms in the busy one** that took 45 ms before (`/tick sprint 400`). Of it about
+  4 ms is ours, the rest Horizon's own and the scripts of data packs: Horizon takes about 40 microseconds
+  for each command, whatever it does, and Incendium, Enchantencore and Katter's Structures run hundreds a tick.
+- **Opening a world takes about 95 s after the title**, about 45 s of it Horizon reading tags and recipes, which it does several
+  times over (7,800 tag files, 35,600 recipe files).
+- **Horizon keeps a copy of every biome's data for each dimension** (606 biomes, 48 dimensions: about 525 MB).
+- Java 8 (1.12.2, 1.7.10) gives memory back only after a full collection, which stops that version's mods for 0.6 s:
+  once after entering a world, then at most every 10 minutes.
+
 ## Windows into other dimensions (27 December 2026)
 
 With Immersive Portals among the mods, every portal is a window one walks through: vanilla's, its own, and other
@@ -585,8 +598,23 @@ that follows each line of sight through them (`portal.wgsl`), `portals.rs` learn
 
 - Launcher 0.2.111 starts the plain nightly for an instance set to a Copperbrew build when its only
   native mods are project folders: `resolve_version` counts `.hmod` files alone. Horizon fixed it in
-  cd71dd2927 (launcher 0.2.126). Until the launcher has updated itself, `Play test game.bat`
-  (`scripts/test_mods.py --play`) names the build.
+  cd71dd2927 (launcher 0.2.126). **Worked around:** the bridge is in the instance as a `.hmod`, so plain Play
+  works (checked again 27 December, with nothing changed and with a jar added).
+
+## Forty more mods (27 December 2026)
+
+- **Fixed for every mod:** a library another mod needs without declaring it is put back when a class of it is missing;
+  data files that begin with a BOM; `"uvlock": "true"`; 1.12.2 reading 26.3's single-quoted text; drawings an old mod
+  keeps as OpenGL lists; models larger than Horizon's limit; old Forge jars that do not name their Minecraft;
+  creatures of no category named "Villager".
+- **Open: Architectury in 1.20.1 is one edition for all.** A Forge mod that needs its registers filled at once
+  (Vinery, Artifacts) wants Forge's, a Fabric mod that reads them back at once (Earth2Java) wants Fabric's; both
+  cannot be there. Fabric's is kept when both are in the folder and the Forge ones are left out.
+- **Open: 11 of 33,649 creative items have no picture**: Blood Magic `inversion_pillar_cap` and `spectral` (none in
+  Java either), BuildCraft's robot, facade and used-up brush, Immersive Engineering's drill and revolver, Tinkers'
+  slime wings, three of Scape and Run's doors.
+- **Limit: the first start after the mods changed takes about 100 s more.** Horizon writes a row for each of the
+  847,755 block states (1.3 GB in `gameplay-facts.json`); later starts read it back.
 
 ## JEI (Fabric, added to the mixed test game 20 December 2026)
 

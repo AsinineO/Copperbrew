@@ -125,15 +125,18 @@ final class OldModels {
 
     /** Every face of a block's model with nothing around it, the side it is hidden from and its tint. */
     static void faces(BlockState state, Faces out) {
-        faces(state, null, out);
+        faces(state, null, null, out);
     }
 
-    static void faces(BlockState state, net.minecraft.world.level.BlockAndTintGetter around, Faces out) {
+    /** The same among neighbours, of one side only unless that is null. */
+    static void faces(BlockState state, net.minecraft.world.level.BlockAndTintGetter around, Direction only, Faces out) {
         var model = Minecraft.getInstance().getBlockRenderer().getBlockModel(state);
         var data = around == null ? net.neoforged.neoforge.client.model.data.ModelData.EMPTY
                 : model.getModelData(around, net.minecraft.core.BlockPos.ZERO, state, net.neoforged.neoforge.client.model.data.ModelData.EMPTY);
-        List<Direction> sides = new ArrayList<>(List.of(Direction.values()));
-        sides.add(null);
+        List<Direction> sides = new ArrayList<>(only == null ? List.of(Direction.values()) : List.of(only));
+        if (only == null) {
+            sides.add(null);
+        }
         for (Direction side : sides) {
             for (var quad : model.getQuads(state, side, RandomSource.create(42), data, null)) {
                 out.add(OldDraw.of(quad), side, quad.getTintIndex(), quad.isShade());

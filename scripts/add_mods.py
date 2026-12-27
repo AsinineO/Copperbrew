@@ -25,7 +25,7 @@ import webbrowser
 import zipfile
 from pathlib import Path
 
-from test_mods import WORK, mod_ids
+from test_mods import WORK, by_engine, loader_of, mod_ids, scan
 
 API = "https://api.modrinth.com/v2/"
 FILES = "https://cdn.modrinth.com/"
@@ -57,8 +57,17 @@ def plain(name):
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
-def there(folder):
-    """The ids of the mods in the folder; those of a jar seen before are remembered."""
+def there(folder, run=None, new=None):
+    """The ids of the mods in the folder, or of those in it that the jar `new`, of this row of RUNS, can use: a
+    library for another Minecraft or loader, or too old for it, is of no use to it. Those of a jar seen before are remembered."""
+    if run:
+        jars = list(folder.glob("*.jar"))
+        old = by_engine(jars, {})
+        own = old.get(run[0][0]) or [] if run[0][0].startswith("1.") else {*jars} - {j for those in old.values() for j in those}
+        own = [jar for jar in own if jar.parent == folder and loader_of(jar) == run[1]]
+        old = {need["id"] for told in (scan([*own, new], run[0][0])["checks"] if new else []) if told["file"] == new.name
+               for need in told["deps"] if need["required"] and need["status"]["kind"] == "wrong-version"}
+        return {mod for jar in own for mod in mod_ids(jar)} - old
     known, now = WORK / "mod-ids.json", {}
     before = json.loads(known.read_text(encoding="utf-8")) if known.exists() else {}
     for jar in folder.glob("*.jar"):
@@ -116,11 +125,11 @@ def version_for(project, among):
 
 
 def get(folder, among, projects):
-    have, seen, names, wrong = there(folder), set(), [], []
+    seen, names, wrong = set(), [], []
     for at, project in enumerate(projects):
         tell(said=f"Downloading {project} ({at + 1} of {len(projects)})...")
         try:
-            new, missing = get_one(folder, among, project, have, seen)
+            new, missing = get_one(folder, among, project, seen)
             names += new
             if missing:
                 wrong.append(f"{project} needs mods Modrinth has no fitting version of ({', '.join(missing)})")
@@ -131,12 +140,12 @@ def get(folder, among, projects):
                         *(["Press Play with them: this world opens again with them."] if names else [])]))
 
 
-def get_one(folder, among, project, have, seen):
+def get_one(folder, among, project, seen):
     """Downloads one mod and those it needs, all or none; answers the files' names, and what it needs that is not there."""
     version, run = version_for(project, among)
     if not version:
         raise ValueError("no version of it runs here")
-    done, wanted, missing = {}, [(version, True)], []
+    done, wanted, missing, have = {}, [(version, True)], [], set()
     seen.add(version["project_id"])
     try:
         while wanted:
@@ -152,6 +161,7 @@ def get_one(folder, among, project, have, seen):
             part.write_bytes(data)
             done[part] = folder / name
             ids = mod_ids(part)
+            have = there(folder, run, part) if asked_for else have
             if (folder / name).exists() or not asked_for and ids and ids <= have:
                 part.unlink()  # there already
                 del done[part]
@@ -165,7 +175,6 @@ def get_one(folder, among, project, have, seen):
                 else:
                     missing.append(asked("project/" + need["project_id"])["title"])
         for part, jar in done.items():
-            have |= mod_ids(part)
             part.rename(jar)
         return [jar.name for jar in done.values()], missing
     finally:

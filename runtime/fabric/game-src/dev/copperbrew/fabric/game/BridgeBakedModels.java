@@ -188,8 +188,20 @@ final class BridgeBakedModels {
                     }
                     default -> { }
                 }
-            } else if (own(e.getValue())) {
+            } else if (own(e.getValue()) || (e.getKey().equals("from") || e.getKey().equals("to")) && beyond(e.getValue())) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    /** An element's corner Horizon refuses a model for; some mods lift that limit of Minecraft's. */
+    private static boolean beyond(JsonElement corner) {
+        if (corner.isJsonArray()) {
+            for (JsonElement v : corner.getAsJsonArray()) {
+                if (v.isJsonPrimitive() && v.getAsJsonPrimitive().isNumber() && (v.getAsFloat() < -16 || v.getAsFloat() > 32)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -211,7 +223,7 @@ final class BridgeBakedModels {
             Faces faces = new Faces();
             boolean ambientOcclusion = collect(model, BlockAndTintGetter.EMPTY, BlockPos.ZERO, state,
                     (quad, side) -> faces.add(quad, side, quad.materialInfo().tintIndex(), null));
-            joined(state, faces, (which, around, textures, quads) -> {
+            joined(state, faces, (which, around, only, textures, quads) -> {
                 Faces there = new Faces(textures, quads);
                 collect(which == state ? model : unbaked.get(which).bake(which, BridgeItemModels.baker()), around, BlockPos.ZERO, which, (quad, side) -> there.add(quad, side, quad.materialInfo().tintIndex(), null));
             });

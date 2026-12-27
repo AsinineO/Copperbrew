@@ -183,7 +183,7 @@ final class Models {
             minecraft.renderEngine.bindTexture(item.getSpriteNumber() == 0 ? TextureMap.locationBlocksTexture : TextureMap.locationItemsTexture);
             if (solid) {
                 GL11.glTranslatef(0.5f, 0.5f, 0.5f);
-                GL11.glRotatef(-90, 0, 1, 0);
+                GL11.glRotatef(90, 0, 1, 0); // 1.7.10 turns it by -90 and looks from the south west, 26.3 from the north east
             } else {
                 GL11.glTranslatef(0, 1, 0);
                 GL11.glScalef(1 / 16f, -1 / 16f, 1 / 16f);

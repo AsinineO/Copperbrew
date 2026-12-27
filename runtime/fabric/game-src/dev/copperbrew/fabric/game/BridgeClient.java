@@ -361,6 +361,40 @@ public final class BridgeClient {
             throw new IllegalStateException(e);
         }
         minecraft.player = this.player;
+        placeCamera();
+        mirror();
+        tellAdvancements();
+    }
+
+    /**
+     * {@code work} with a world and a player in the window, which mods' drawing code reads: none is open while
+     * their models are described.
+     */
+    static void inWorld(Runnable work) {
+        var minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.player != null) {
+            work.run();
+            return;
+        }
+        var level = minecraft.level;
+        try {
+            var client = early != null ? early : new BridgeClient(null);
+            client.player = new StandInPlayer(client);
+            client.placeCamera();
+            minecraft.level = client.clientLevel;
+            minecraft.player = client.player;
+        } catch (Exception | LinkageError e) {
+            System.err.println("Copperbrew: the mods' models are drawn without a world: " + e);
+        }
+        try {
+            work.run();
+        } finally {
+            minecraft.player = null;
+            minecraft.level = level;
+        }
+    }
+
+    private void placeCamera() {
         if (camera == null) {
             // The game renderer only for its camera, which stands at the player's eyes.
             camera = new net.minecraft.client.Camera();
@@ -375,8 +409,6 @@ public final class BridgeClient {
                 throw new IllegalStateException(e);
             }
         }
-        mirror();
-        tellAdvancements();
     }
 
     /** A client that joins is told every advancement; mods load what theirs unlock on it (Patchouli its books). */

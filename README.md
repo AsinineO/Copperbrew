@@ -16,10 +16,11 @@ hfc, Horizon, Pumpkin and Ristretto into `../upstream` at the commits Copperbrew
 
 Put mod jars (Fabric, Forge or NeoForge, for Minecraft 26.3 to 26.1, 1.21.1, 1.20.1, 1.16.5, 1.12.2
 or 1.7.10) in `../test-mods` (made by
-`python scripts/test_mods.py --setup`, with the mods tested so far) and start the game. The bridge
+`python scripts/test_mods.py --setup`, with the mods tested so far) and press Play. The bridge
 sees that the folder changed (`horizon-bridge/src/mods_folder.rs`), closes the game, and has
 `scripts/test_mods.py` read what the mods add, pack it into the `copperbrew-test` instance and start
-the game again. Nothing is compiled: Horizon reads a native mod's assets, data and manifest from
+the game again. A small window shows the progress until the game's own is there, and the reason if a
+mod keeps it from starting; there is no script to run. Nothing is compiled: Horizon reads a native mod's assets, data and manifest from
 files beside the game at each start, so only a change to `horizon-bridge` itself needs a build
 (`Build test game.bat`, or the script without arguments, does it when needed).
 
@@ -36,8 +37,10 @@ blocks, items and creatures when it starts, so a mod that adds any cannot join w
 CurseForge button opens CurseForge in the web browser, and mods that arrive in the Downloads folder
 in the next 20 minutes are copied in: CurseForge lets programs search it only with a key of their own.
 
-The launcher's Play button works from launcher 0.2.126; before that it starts plain Horizon, so use
-`Play test game.bat` (`--play`).
+Press Play in the Horizon launcher, with the `copperbrew-test` instance chosen. The bridge is in that
+instance's `horizon-native-mods` as one `.hmod` file, which every launcher counts as a mod (a project
+folder there is not counted before launcher 0.2.126). It is built for the Horizon build the instance
+names, from 20 December 2026 on: an older one lacks parts of the mod interface it uses.
 
 ## Runtime
 

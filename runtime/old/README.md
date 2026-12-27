@@ -14,3 +14,7 @@ window beside the game, and answer the same requests from Horizon as the 26.3 fr
 - `VERSION/leave-out.txt`: shared files that version has no use for.
 
 `python build.py check` tests the rules' own code.
+
+`no-gl/` is the OpenGL these games draw with: a library that answers every call and draws nothing, as
+nothing they draw is seen. It is built with `rustc` by `build.py` and saves each game the memory and
+processor time of a graphics driver.

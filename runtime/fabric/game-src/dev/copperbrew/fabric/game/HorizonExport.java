@@ -763,7 +763,7 @@ public final class HorizonExport {
             warnings.add("the loader's tags and the mods' ingredients not read: " + e);
         }
         try {
-            root.add("baked_models", BridgeBakedModels.describe(new java.util.HashSet<>(namespaces), warnings));
+            BridgeClient.inWorld(() -> root.add("baked_models", BridgeBakedModels.describe(new java.util.HashSet<>(namespaces), warnings)));
         } catch (RuntimeException | LinkageError e) {
             warnings.add("the mods' own model kinds not read: " + e);
         }

@@ -91,7 +91,7 @@ def sha512(path):
     return h.hexdigest()
 
 
-# The block properties Horizon nightly-2026-12-13 accepts (newer builds add ignited_by_lava,
+# The block properties Horizon accepts, as of nightly-2026-12-13 (newer builds add ignited_by_lava,
 # replaceable, instrument and skip_same_block_faces). The game refuses a whole mod over one unknown
 # key, so the others are left out for this build.
 NIGHTLY_2026_12_13 = ["hardness", "explosion_resistance", "light", "dynamic_light", "requires_tool",
@@ -644,11 +644,12 @@ def java_structures(jars, mod, dimensions):
 
 # The vanilla mobs Horizon lets a mod's living type copy, by the creature's category: a monster's
 # body counts with the monsters (spawning cap, despawning far from players), an animal's with the
-# creatures. The body's own tick is off, so only these show: its box, health and category.
+# creatures. The body's own tick is off, so only these show: its box, health and category. Not a villager's: it is
+# named for its trade, whatever it is a copy of.
 BODY_TEMPLATES = {"monster": "minecraft:zombie", "creature": "minecraft:wolf", "ambient": "minecraft:wolf",
                   "water_creature": "minecraft:wolf", "water_ambient": "minecraft:wolf",
                   "underground_water_creature": "minecraft:wolf", "axolotls": "minecraft:wolf",
-                  "misc": "minecraft:villager"}
+                  "misc": "minecraft:wolf"}
 
 
 def creature_bodies(export, mod):
@@ -659,7 +660,7 @@ def creature_bodies(export, mod):
     n = 0
     for c in export.get("creatures", []):
         ns, path = c["id"].split(":", 1)
-        template = BODY_TEMPLATES.get(c.get("category", "misc"), "minecraft:villager")
+        template = BODY_TEMPLATES.get(c.get("category", "misc"), BODY_TEMPLATES["misc"])
         if not c.get("living", True):
             template = "minecraft:parrot"
         body = {"template": template, "width": max(0.1, c["width"]), "height": max(0.1, c["height"]),
@@ -1653,12 +1654,12 @@ def baked_models(exports, mod, faces):
                                    "tints": [{"type": "minecraft:constant", "value": tint} for tint in drawn["tints"]]}
             write_json(file, definition)
             count += 1
-        # The whole faces that look different beside their own kind, one picture for each way to join: Horizon draws
-        # OptiFine's connected textures.
+        # The whole faces that look different beside their own kind: Horizon draws OptiFine's connected textures.
         for look, joined in baked.get("joined", {}).items():
             numbers = [pictures.setdefault(tile, len(pictures)) for tile in joined["tiles"]]
+            whole = "".join(f"ctm.{case}={at}\n" for case, at in joined["whole"].items())
             (mod / "assets" / "copperbrew_bridge" / "textures" / "block" / "joined" / f"{look}.png").write_bytes(base64.b64decode(joined["tiles"][0]))
-            (place / f"{look}.properties").write_bytes(f"matchTiles=copperbrew_bridge:block/joined/{look}\nmethod=ctm\ntiles={' '.join(map(str, numbers))}\nconnect={joined['connect']}\n".encode())
+            (place / f"{look}.properties").write_bytes(f"matchTiles=copperbrew_bridge:block/joined/{look}\nmethod=ctm_compact\ntiles={' '.join(map(str, numbers))}\nconnect={joined['connect']}\n{whole}".encode())
     for tile, n in pictures.items():
         (place / f"{n}.png").write_bytes(base64.b64decode(tile))
     faces.write_bytes(every)
@@ -1783,13 +1784,22 @@ def unreadable(jar):
         return [n for n in z.namelist() if n.startswith("data/") and n.endswith(".json") and not readable(z.read(n))]
 
 
+def as_horizon_reads(name, data):
+    """A file as Horizon reads it, where the older Minecraft a mod is for was less strict: a mark some editors
+    begin a text with (BOM), and "true" for true in models and blockstates."""
+    data = data.removeprefix(b"\xef\xbb\xbf")
+    if re.fullmatch(r"assets/[^/]+/(blockstates|models)/.*\.json", name):
+        data = re.sub(rb'("(?:uvlock|shade|ambientocclusion)"\s*:\s*)"(true|false)"', rb"\1\2", data)
+    return data
+
+
 def copied(jar, replaced, store):
     """Puts Horizon's copy of a jar in `store`, without code and the files `replaced`; answers its name there."""
     staging = store / f"staging-{os.getpid()}.jar"
     with opened(jar) as z, zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as out:
         for info in z.infolist():
             if info.filename not in replaced and not info.filename.endswith((".class", ".jar")):
-                out.writestr(info, z.read(info.filename))
+                out.writestr(info, as_horizon_reads(info.filename, z.read(info.filename)))
     digest = sha512(staging)
     target = store / f"{digest}.jar"
     if target.exists():
@@ -1964,7 +1974,7 @@ def main():
             replaced |= set(bad[about])
             # The mods' title screens, never shown here: huge pictures the game would hold in memory all along.
             replaced |= {n for n in z.namelist() if re.fullmatch(r"assets/[^/]+/textures/(.*/)?panorama[^/]*(/.*)?\.png", n)}
-        stamp = f"{about} {hashlib.sha1('|'.join(sorted(replaced)).encode()).hexdigest()}"
+        stamp = f"{about} {hashlib.sha1('|'.join(['as read 2', *sorted(replaced)]).encode()).hexdigest()}"
         digest = known.get(stamp)
         if not digest or not (store / f"{digest}.jar").exists():
             digest = many.submit(copied, jar, replaced, store)

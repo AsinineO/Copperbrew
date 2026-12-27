@@ -37,6 +37,8 @@ public final class Gl {
     private static boolean recording;
     private static FloatBuffer buffer;
     private static final List<Object> MARKS = new ArrayList<>();
+    /** The marks inside drawings kept as lists, which later recordings meet again: numbered below 0, and kept for good. */
+    private static final List<Object> LISTED = new ArrayList<>();
     /** What the drawing code last said of the switches it does not get while recording. */
     private static final Map<Integer, Boolean> SWITCHES = new HashMap<>();
     private static boolean textured;
@@ -48,6 +50,11 @@ public final class Gl {
     }
 
     static void mark(Object mark) {
+        if (GL11.glGetInteger(GL11.GL_LIST_INDEX) != 0) {
+            LISTED.add(mark);
+            GL11.glPassThrough(-LISTED.size());
+            return;
+        }
         GL11.glPassThrough(MARKS.size());
         MARKS.add(mark);
     }
@@ -154,7 +161,8 @@ public final class Gl {
             int token = (int) buffer.get(i++);
             switch (token) {
                 case GL11.GL_PASS_THROUGH_TOKEN: {
-                    Object mark = MARKS.get((int) buffer.get(i++));
+                    int at = (int) buffer.get(i++);
+                    Object mark = at < 0 ? LISTED.get(-at - 1) : MARKS.get(at);
                     if (mark instanceof Texture) {
                         now = ((Texture) mark).id;
                     } else if (mark instanceof Culled) {
